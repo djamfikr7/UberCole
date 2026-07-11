@@ -1,0 +1,31 @@
+{
+  "name": "ubercole",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Enterprise-grade Uber Clone platform — local-first, no paid cloud services.",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "echo \"Run dev from individual app/package workspaces\" && exit 0",
+    "build": "echo \"Run build from individual app/package workspaces\" && exit 0",
+    "lint": "eslint . --ext .ts,.tsx --max-warnings 0",
+    "typecheck": "tsc --noEmit",
+    "test": "echo \"Run tests from individual app/package workspaces\" && exit 0",
+    "test:e2e": "echo \"E2E tests not yet configured\" && exit 0",
+    "db:migrate": "echo \"Run db:migrate from apps/backend\" && exit 0",
+    "db:seed": "echo \"Run db:seed from apps/backend\" && exit 0",
+    "docker:up": "docker compose -f infrastructure/docker-compose.yml up -d",
+    "docker:down": "docker compose -f infrastructure/docker-compose.yml down"
+  },
+  "devDependencies": {
+    "typescript": "^5.4.0",
+    "prettier": "^3.2.0",
+    "eslint": "^8.57.0",
+    "tsx": "^4.7.0"
+  }
+}

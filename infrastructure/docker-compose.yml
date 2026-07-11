@@ -1,0 +1,113 @@
+version: "3.9"
+
+services:
+  # ─── PostgreSQL + PostGIS ───────────────────────────────────
+  postgres:
+    image: postgis/postgis:16-3.4
+    container_name: ubercole-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ubercole
+      POSTGRES_PASSWORD: ubercole
+      POSTGRES_DB: ubercole
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ubercole"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # ─── Redis ─────────────────────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    container_name: ubercole-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  # ─── MinIO (S3-compatible storage) ─────────────────────────
+  minio:
+    image: minio/minio:latest
+    container_name: ubercole-minio
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ubercole
+      MINIO_ROOT_PASSWORD: ubercole123
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio-data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+  # ─── OSRM (Routing engine) ─────────────────────────────────
+  osrm:
+    image: osrm/osrm-backend:v5.27.1
+    container_name: ubercole-osrm
+    restart: unless-stopped
+    ports:
+      - "5000:5000"
+    volumes:
+      - ./osrm-data:/data
+    command: >
+      sh -c "if [ -f /data/planet-latest.osrm ]; then
+        osrm-routed --algorithm mld /data/planet-latest.osrm;
+      else
+        echo 'OSRM: No map data. Run scripts/prepare-osrm.sh first';
+        sleep 3600;
+      fi"
+
+  # ─── Valhalla (Alternative routing) ─────────────────────────
+  valhalla:
+    image: gisops/valhalla:latest
+    container_name: ubercole-valhalla
+    restart: unless-stopped
+    ports:
+      - "8002:8002"
+    volumes:
+      - ./valhalla-data:/custom_files
+    environment:
+      thread_count: 4
+      serve_champions: false
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8002/status"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  # ─── Photon (Geocoding + search) ───────────────────────────
+  photon:
+    image: komoot/photon-api:latest
+    container_name: ubercole-photon
+    restart: unless-stopped
+    ports:
+      - "2322:2322"
+    volumes:
+      - ./photon-data:/photon/photon_data
+    command: >
+      sh -c "if [ -d /photon/photon_data ]; then
+        java -jar photon.jar -data /photon/photon_data;
+      else
+        echo 'Photon: No data. Download from http://download1.bbbike.org/osm/photon/';
+        sleep 3600;
+      fi"
+
+volumes:
+  postgres-data:
+  redis-data:
+  minio-data:

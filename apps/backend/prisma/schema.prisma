@@ -1,0 +1,656 @@
+// UberCole — Prisma Schema
+// Enterprise-grade Uber Clone database schema
+// Uses PostgreSQL + PostGIS extension
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─── Enums ─────────────────────────────────────────────────
+
+enum UserRole {
+  RIDER
+  DRIVER
+  ADMIN
+  DISPATCHER
+}
+
+enum UserStatus {
+  ACTIVE
+  SUSPENDED
+  PENDING
+  DELETED
+}
+
+enum TripStatus {
+  REQUESTED
+  MATCHING
+  MATCHED
+  DRIVER_ARRIVING
+  ARRIVED
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED_BY_RIDER
+  CANCELLED_BY_DRIVER
+  CANCELLED_BY_SYSTEM
+  NO_DRIVER_FOUND
+}
+
+enum VehicleType {
+  ECONOMY
+  COMFORT
+  PREMIUM
+  XL
+  LUX
+  BIKE
+}
+
+enum VehicleStatus {
+  ACTIVE
+  INACTIVE
+  PENDING
+  REJECTED
+}
+
+enum PaymentMethod {
+  CASH
+  WALLET
+  CARD
+}
+
+enum PaymentStatus {
+  PENDING
+  PROCESSING
+  SUCCESS
+  FAILED
+  REFUNDED
+}
+
+enum DriverStatus {
+  ONLINE
+  OFFLINE
+  BUSY
+  ON_TRIP
+}
+
+enum DocumentType {
+  DRIVERS_LICENSE
+  VEHICLE_INSURANCE
+  VEHICLE_REGISTRATION
+  PROFILE_PHOTO
+  VEHICLE_PHOTO
+}
+
+enum DocumentStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  EXPIRED
+}
+
+enum PromoType {
+  PERCENTAGE
+  FIXED
+  FREE_RIDE
+}
+
+// ─── User & Auth ───────────────────────────────────────────
+
+model User {
+  id            String      @id @default(cuid())
+  email         String?     @unique
+  phone         String?     @unique
+  passwordHash  String
+  fullName      String
+  avatarUrl     String?
+  role          UserRole    @default(RIDER)
+  status        UserStatus  @default(ACTIVE)
+  isVerified    Boolean     @default(false)
+  emailVerified Boolean     @default(false)
+  phoneVerified Boolean     @default(false)
+
+  // Relations
+  riderProfile  RiderProfile?
+  driverProfile DriverProfile?
+  adminProfile  AdminProfile?
+  refreshTokens RefreshToken[]
+  tripsAsRider  Trip[]      @relation("RiderTrips")
+  ratingsGiven   Rating[]   @relation("RatingGiver")
+  ratingsReceived Rating[] @relation("RatingReceiver")
+  notifications  Notification[]
+  wallet         Wallet?
+  supportTickets SupportTicket[]
+  messagesSent   Message[]  @relation("MessageSender")
+  conversations  Conversation[] @relation("UserConversations")
+
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+  deletedAt     DateTime?
+
+  @@index([role, status])
+  @@index([phone])
+}
+
+model RefreshToken {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  token     String   @unique
+  expiresAt DateTime
+  revoked   Boolean  @default(false)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([userId])
+  @@index([token])
+}
+
+model RiderProfile {
+  id           String   @id @default(cuid())
+  userId       String   @unique
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  savedPlaces  SavedPlace[]
+  // Preferences
+  preferredVehicleType VehicleType @default(ECONOMY)
+  // Stats
+  totalTrips   Int      @default(0)
+  totalSpent   Decimal  @default(0) @db.Decimal(12, 2)
+  ratingAvg    Float    @default(5.0)
+
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+}
+
+model DriverProfile {
+  id             String   @id @default(cuid())
+  userId         String   @unique
+  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  status         DriverStatus @default(OFFLINE)
+  
+  // Vehicle (one driver can have multiple vehicles, active one is referenced)
+  vehicles       Vehicle[]
+  activeVehicleId String?
+  activeVehicle   Vehicle? @relation("ActiveVehicle", fields: [activeVehicleId], references: [id])
+  
+  // Documents
+  documents      DriverDocument[]
+  
+  // Location (from realtime updates)
+  currentLat     Float?
+  currentLng     Float?
+  currentHeading Float?
+  currentZoneId  String?
+  
+  // Stats
+  totalTrips     Int      @default(0)
+  totalEarnings  Decimal   @default(0) @db.Decimal(12, 2)
+  ratingAvg      Float     @default(5.0)
+  acceptanceRate Float    @default(0)
+  cancellationRate Float @default(0)
+  
+  // Schedule
+  onlineHours    Json?
+  
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@index([status, currentZoneId])
+}
+
+model AdminProfile {
+  id          String   @id @default(cuid())
+  userId      String   @unique
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  permissions Json     @default("[]")
+  
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+// ─── Vehicles ──────────────────────────────────────────────
+
+model Vehicle {
+  id          String        @id @default(cuid())
+  driverId    String
+  driver      DriverProfile @relation(fields: [driverId], references: [id], onDelete: Cascade)
+  
+  make        String
+  model       String
+  year        Int
+  color       String
+  plateNumber String        @unique
+  
+  type        VehicleType   @default(ECONOMY)
+  status      VehicleStatus @default(PENDING)
+  
+  // Capacity
+  seats       Int           @default(4)
+  hasAC       Boolean       @default(true)
+  allowsPets  Boolean       @default(false)
+  
+  // Dimensions (for XL/luxury)
+  isXL        Boolean       @default(false)
+  isLuxury    Boolean       @default(false)
+  
+  // The active driver relation (reverse)
+  activeForDriver DriverProfile? @relation("ActiveVehicle")
+  
+  // Photos
+  photoUrls   String[]
+  
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  @@index([driverId, status])
+  @@index([type, status])
+}
+
+model DriverDocument {
+  id          String         @id @default(cuid())
+  driverId    String
+  driver      DriverProfile  @relation(fields: [driverId], references: [id], onDelete: Cascade)
+  
+  type        DocumentType
+  status      DocumentStatus @default(PENDING)
+  fileUrl     String
+  // Review
+  reviewedBy  String?
+  reviewedAt  DateTime?
+  rejectionReason String?
+  
+  // Metadata
+  expiryDate  DateTime?
+  
+  createdAt   DateTime       @default(now())
+  updatedAt   DateTime       @updatedAt
+
+  @@index([driverId, type])
+}
+
+// ─── Trips ─────────────────────────────────────────────────
+
+model Trip {
+  id          String       @id @default(cuid())
+  
+  // Participants
+  riderId     String
+  rider       User         @relation("RiderTrips", fields: [riderId], references: [id])
+  driverId    String?
+  driver      DriverProfile? @relation(fields: [driverId], references: [id])
+  
+  // Locations
+  pickupLat       Float
+  pickupLng       Float
+  pickupAddress   String
+  destinationLat  Float
+  destinationLng  Float
+  destinationAddress String
+  
+  // Route
+  routeEncoded  String?   // Encoded polyline
+  distanceMeters Float?
+  estimatedDurationSec Int?
+  actualDurationSec   Int?
+  
+  // Vehicle & Pricing
+  vehicleType  VehicleType @default(ECONOMY)
+  fareEstimate Decimal    @db.Decimal(12, 2)
+  fareFinal    Decimal?   @db.Decimal(12, 2)
+  surgeMultiplier Float  @default(1.0)
+  baseFare     Decimal   @db.Decimal(12, 2)
+  distanceFare  Decimal   @db.Decimal(12, 2)
+  timeFare     Decimal   @db.Decimal(12, 2)
+  surgeFare    Decimal   @db.Decimal(12, 2)
+  promoDiscount Decimal?  @db.Decimal(12, 2)
+  
+  // Status & Timing
+  status      TripStatus @default(REQUESTED)
+  requestedAt DateTime   @default(now())
+  matchedAt   DateTime?
+  driverArrivedAt DateTime?
+  startedAt   DateTime?
+  completedAt DateTime?
+  cancelledAt DateTime?
+  cancelReason String?
+  
+  // Payment
+  paymentMethod PaymentMethod @default(CASH)
+  paymentStatus PaymentStatus @default(PENDING)
+  paymentId   String?
+  
+  // Promo
+  promoCode   String?
+  
+  // Ratings
+  riderRating Int?  @db.SmallInt
+  driverRating Int? @db.SmallInt
+  
+  // Conversations
+  conversationId String?
+  
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  // Relations
+  payment     Payment?
+  ratings      Rating[]
+  conversation Conversation?
+
+  @@index([riderId, status])
+  @@index([driverId, status])
+  @@index([status, requestedAt])
+}
+
+// ─── Pricing ───────────────────────────────────────────────
+
+model PricingRule {
+  id          String       @id @default(cuid())
+  vehicleType VehicleType
+  baseFare    Decimal      @db.Decimal(12, 2)
+  perKmRate   Decimal      @db.Decimal(12, 2)
+  perMinRate  Decimal      @db.Decimal(12, 2)
+  minFare     Decimal      @db.Decimal(12, 2)
+  bookingFee  Decimal      @db.Decimal(12, 2)
+  cancellationFee Decimal  @db.Decimal(12, 2)
+  
+  surgeEnabled Boolean     @default(true)
+  maxSurgeMultiplier Float @default(3.0)
+  
+  // Time-based modifiers
+  nightSurcharge Decimal?  @db.Decimal(12, 2)
+  nightSurchargeStartHour Int @default(22)
+  nightSurchargeEndHour   Int @default(5)
+  
+  // Geography
+  cityId      String?
+  
+  isActive    Boolean      @default(true)
+  effectiveFrom DateTime
+  effectiveTo   DateTime?
+  
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+
+  @@index([vehicleType, cityId, isActive])
+  @@index([effectiveFrom, effectiveTo])
+}
+
+model SurgeZone {
+  id          String   @id @default(cuid())
+  name        String
+  zoneGeo     String   @db.Text  // GeoJSON polygon
+  multiplier  Float    @default(1.0)
+  isActive    Boolean  @default(true)
+  
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+// ─── Payments & Wallet ─────────────────────────────────────
+
+model Wallet {
+  id          String   @id @default(cuid())
+  userId      String   @unique
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  balance     Decimal  @default(0) @db.Decimal(12, 2)
+  currency    String   @default("USD")
+  
+  transactions WalletTransaction[]
+  
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+model WalletTransaction {
+  id          String   @id @default(cuid())
+  walletId    String
+  wallet      Wallet   @relation(fields: [walletId], references: [id], onDelete: Cascade)
+  
+  type        String   // TOP_UP, TRIP_PAYMENT, TRIP_EARNING, REFUND, WITHDRAWAL, BONUS
+  amount      Decimal  @db.Decimal(12, 2)
+  balanceAfter Decimal @db.Decimal(12, 2)
+  
+  description String?
+  tripId      String?
+  reference   String?
+  
+  createdAt   DateTime @default(now())
+
+  @@index([walletId, createdAt])
+}
+
+model Payment {
+  id          String         @id @default(cuid())
+  tripId      String          @unique
+  trip        Trip            @relation(fields: [tripId], references: [id])
+  
+  method      PaymentMethod
+  status       PaymentStatus  @default(PENDING)
+  amount       Decimal        @db.Decimal(12, 2)
+  currency     String         @default("USD")
+  
+  // External payment (for card)
+  provider     String?
+  providerPaymentId String?
+  providerResponse  Json?
+  
+  // Settlement
+  driverEarning Decimal?     @db.Decimal(12, 2)
+  platformFee   Decimal?     @db.Decimal(12, 2)
+  
+  failedReason  String?
+  
+  createdAt   DateTime       @default(now())
+  updatedAt   DateTime       @updatedAt
+
+  @@index([status, createdAt])
+}
+
+// ─── Promotions ────────────────────────────────────────────
+
+model Promotion {
+  id          String    @id @default(cuid())
+  code        String    @unique
+  type        PromoType
+  value       Float     // percentage (0-100) or fixed amount
+  maxDiscount Decimal?  @db.Decimal(12, 2)
+  maxUses     Int       @default(100)
+  usesCount   Int       @default(0)
+  perUserLimit Int      @default(1)
+  
+  validFrom   DateTime
+  validTo     DateTime
+  isActive    Boolean   @default(true)
+  
+  // Restrictions
+  applicableVehicleTypes VehicleType[]
+  minTripFare  Decimal?  @db.Decimal(12, 2)
+  cityId       String?
+  
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([code])
+  @@index([validFrom, validTo, isActive])
+}
+
+model UsedPromotion {
+  id          String    @id @default(cuid())
+  promotionId String
+  promotion   Promotion @relation(fields: [promotionId], references: [id], onDelete: Cascade)
+  userId      String
+  tripId      String?
+  discountApplied Decimal @db.Decimal(12, 2)
+  
+  createdAt   DateTime  @default(now())
+
+  @@unique([promotionId, userId])
+}
+
+// ─── Ratings & Reviews ─────────────────────────────────────
+
+model Rating {
+  id          String   @id @default(cuid())
+  tripId      String
+  trip        Trip     @relation(fields: [tripId], references: [id], onDelete: Cascade)
+  
+  fromUserId  String
+  fromUser    User     @relation("RatingGiver", fields: [fromUserId], references: [id])
+  
+  toUserId    String
+  toUser      User     @relation("RatingReceiver", fields: [toUserId], references: [id])
+  
+  score       Int      @db.SmallInt  // 1-5
+  comment     String?
+  
+  createdAt   DateTime @default(now())
+
+  @@index([toUserId])
+}
+
+// ─── Notifications ─────────────────────────────────────────
+
+model Notification {
+  id          String   @id @default(cuid())
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  type        String   // RIDE_MATCHED, RIDE_ARRIVING, TRIP_COMPLETE, PROMO, SYSTEM, etc.
+  title       String
+  body        String
+  data        Json?
+  
+  readAt      DateTime?
+  
+  createdAt   DateTime @default(now())
+
+  @@index([userId, readAt])
+}
+
+// ─── Messaging ─────────────────────────────────────────────
+
+model Conversation {
+  id          String   @id @default(cuid())
+  tripId      String   @unique
+  trip        Trip?     @relation(fields: [tripId], references: [id])
+  
+  participantIds String[]
+  
+  participants User[]  @relation("UserConversations")
+  messages    Message[]
+  
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+model Message {
+  id          String   @id @default(cuid())
+  conversationId String
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  
+  senderId    String
+  sender      User     @relation("MessageSender", fields: [senderId], references: [id])
+  
+  content     String
+  type        String   @default("text")  // text, image, location, system
+  
+  readAt      DateTime?
+  
+  createdAt   DateTime @default(now())
+
+  @@index([conversationId, createdAt])
+}
+
+// ─── Support ──────────────────────────────────────────────
+
+model SupportTicket {
+  id          String   @id @default(cuid())
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  subject     String
+  description String
+  category    String   // TRIP_ISSUE, PAYMENT, ACCOUNT, VEHICLE, OTHER
+  priority    String   @default("medium")  // low, medium, high, urgent
+  status      String   @default("open")  // open, in_progress, resolved, closed
+  
+  assignedTo  String?
+  
+  tripId      String?
+  messages    SupportMessage[]
+  
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([status, priority])
+}
+
+model SupportMessage {
+  id          String   @id @default(cuid())
+  ticketId    String
+  ticket      SupportTicket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  
+  senderId    String?
+  senderRole  String   // user, admin, system
+  content     String
+  
+  createdAt   DateTime @default(now())
+
+  @@index([ticketId, createdAt])
+}
+
+// ─── Saved Places ──────────────────────────────────────────
+
+model SavedPlace {
+  id          String   @id @default(cuid())
+  riderId     String
+  rider       RiderProfile @relation(fields: [riderId], references: [id], onDelete: Cascade)
+  
+  label       String   // Home, Work, etc.
+  address     String
+  lat         Float
+  lng         Float
+  
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([riderId])
+}
+
+// ─── Analytics Events ──────────────────────────────────────
+
+model AnalyticsEvent {
+  id          String   @id @default(cuid())
+  userId      String?
+  eventType   String
+  eventData   Json
+  userAgent   String?
+  platform    String?
+  ipAddress   String?
+  createdAt   DateTime @default(now())
+
+  @@index([eventType, createdAt])
+  @@index([userId, createdAt])
+}
+
+// ─── Audit Log (Admin actions) ─────────────────────────────
+
+model AuditLog {
+  id          String   @id @default(cuid())
+  adminId     String
+  action      String
+  resource    String
+  resourceId  String?
+  changes     Json?
+  ipAddress   String?
+  
+  createdAt   DateTime @default(now())
+
+  @@index([adminId, createdAt])
+  @@index([resource, createdAt])
+}

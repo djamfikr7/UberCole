@@ -1,0 +1,172 @@
+/**
+ * UberCole Backend — Fastify Server Entry Point
+ * 
+ * Enterprise-grade ride-hailing backend:
+ * - Fastify REST API (modular route structure)
+ * - Socket.IO realtime (driver/rider location, trip events)
+ * - BullMQ job queues (matching, notifications, billing)
+ * - Prisma ORM (PostgreSQL)
+ * - Zod validation on all inputs
+ * - JWT auth with refresh tokens
+ */
+
+import Fastify from 'fastify';
+import cors from '@fastify/cors';
+import helmet from '@fastify/helmet';
+import jwt from '@fastify/jwt';
+import rateLimit from '@fastify/rate-limit';
+import swagger from '@fastify/swagger';
+import swaggerUi from '@fastify/swagger-ui';
+import { createServer } from 'http';
+import { Server as SocketIOServer } from 'socket.io';
+import { PrismaClient } from '@prisma/client';
+import Redis from 'ioredis';
+import { Queue, QueueEvents } from 'bullmq';
+import { logger } from './utils/logger.js';
+import { authRoutes } from './routes/auth.routes.js';
+import { tripRoutes } from './routes/trip.routes.js';
+import { userRoutes } from './routes/user.routes.js';
+import { driverRoutes } from './routes/driver.routes.js';
+import { pricingRoutes } from './routes/pricing.routes.js';
+import { walletRoutes } from './routes/wallet.routes.js';
+import { ratingRoutes } from './routes/rating.routes.js';
+import { adminRoutes } from './routes/admin.routes.js';
+import { notificationRoutes } from './routes/notification.routes.js';
+import { healthRoutes } from './routes/health.routes.js';
+import { setupSocketHandlers } from './realtime/socket.handlers.js';
+
+// ─── Environment ──────────────────────────────────────────
+const PORT = parseInt(process.env.PORT || '3001', 10);
+const SOCKET_IO_PORT = parseInt(process.env.SOCKET_IO_PORT || '3002', 10);
+const JWT_SECRET = process.env.JWT_SECRET || 'ubercole-dev-jwt-secret-change-me';
+const JWT_REFRESH_SECRET = process.env.JWT_REFRESH_SECRET || 'ubercole-dev-refresh-secret-change-me';
+const DATABASE_URL = process.env.DATABASE_URL || '';
+const REDIS_URL = process.env.REDIS_URL || 'redis://localhost:6379';
+
+// ─── Shared Services ──────────────────────────────────────
+export const prisma = new PrismaClient({
+  log: process.env.NODE_ENV === 'development' ? ['query', 'info', 'warn', 'error'] : ['error'],
+});
+
+export const redis = new Redis(REDIS_URL, {
+  maxRetriesPerRequest: null,
+  enableReadyCheck: true,
+});
+
+// Shared BullMQ queues
+export const queues = {
+  matching: new Queue('matching', { connection: redis }),
+  notifications: new Queue('notifications', { connection: redis }),
+  billing: new Queue('billing', { connection: redis }),
+};
+
+// ─── Fastify App ──────────────────────────────────────────
+async function startServer() {
+  const fastify = Fastify({
+    logger: logger,
+  });
+
+  // --- Plugins ---
+  await fastify.register(helmet);
+  await fastify.register(cors, {
+    origin: process.env.CORS_ORIGIN?.split(',') || ['http://localhost:3000', 'http://localhost:8081', 'http://localhost:8082'],
+    credentials: true,
+  });
+  await fastify.register(jwt, {
+    secret: JWT_SECRET,
+    sign: { expiresIn: '15m' },
+  });
+  await fastify.register(rateLimit, {
+    max: 100,
+    timeWindow: '1 minute',
+  });
+  await fastify.register(swagger, {
+    openapi: {
+      info: {
+        title: 'UberCole API',
+        description: 'Enterprise ride-hailing platform API',
+        version: '0.1.0',
+      },
+      servers: [{ url: `http://localhost:${PORT}`, description: 'Local dev' }],
+    },
+  });
+  await fastify.register(swaggerUi, {
+    routePrefix: '/docs',
+  });
+
+  // --- Decorate with shared services ---
+  fastify.decorate('prisma', prisma);
+  fastify.decorate('redis', redis);
+  fastify.decorate('queues', queues);
+  fastify.decorate('jwtRefreshSecret', JWT_REFRESH_SECRET);
+
+  // --- Auth decorator (JWT verification) ---
+  fastify.decorate('authenticate', async (request: any, reply: any) => {
+    try {
+      const token = request.headers.authorization?.replace('Bearer ', '');
+      if (!token) {
+        return reply.status(401).send({ error: 'UNAUTHORIZED', message: 'Missing token' });
+      }
+      const payload = fastify.jwt.verify(token);
+      request.user = payload;
+    } catch (err) {
+      return reply.status(401).send({ error: 'UNAUTHORIZED', message: 'Invalid or expired token' });
+    }
+  });
+
+  fastify.decorate('authorize', (roles: string[]) => {
+    return async (request: any, reply: any) => {
+      await (fastify as any).authenticate(request, reply);
+      if (!roles.includes(request.user?.role)) {
+        return reply.status(403).send({ error: 'FORBIDDEN', message: 'Insufficient permissions' });
+      }
+    };
+  });
+
+  // --- Routes ---
+  await fastify.register(healthRoutes, { prefix: '/health' });
+  await fastify.register(authRoutes, { prefix: '/api/v1/auth' });
+  await fastify.register(userRoutes, { prefix: '/api/v1/users' });
+  await fastify.register(driverRoutes, { prefix: '/api/v1/drivers' });
+  await fastify.register(tripRoutes, { prefix: '/api/v1/trips' });
+  await fastify.register(pricingRoutes, { prefix: '/api/v1/pricing' });
+  await fastify.register(walletRoutes, { prefix: '/api/v1/wallet' });
+  await fastify.register(ratingRoutes, { prefix: '/api/v1/ratings' });
+  await fastify.register(adminRoutes, { prefix: '/api/v1/admin' });
+  await fastify.register(notificationRoutes, { prefix: '/api/v1/notifications' });
+
+  // --- Start HTTP ---
+  await fastify.listen({ port: PORT, host: '0.0.0.0' });
+  logger.info(`🚀 UberCole API running on http://localhost:${PORT}`);
+  logger.info(`📚 API docs at http://localhost:${PORT}/docs`);
+
+  // --- Socket.IO (separate port) ---
+  const httpServer = createServer();
+  const io = new SocketIOServer(httpServer, {
+    cors: {
+      origin: '*',
+      methods: ['GET', 'POST'],
+    },
+  });
+  setupSocketHandlers(io, prisma, redis);
+  httpServer.listen(SOCKET_IO_PORT, () => {
+    logger.info(`🔌 Socket.IO realtime server on http://localhost:${SOCKET_IO_PORT}`);
+  });
+
+  // --- Graceful Shutdown ---
+  const shutdown = async (signal: string) => {
+    logger.info(`${signal} received, shutting down gracefully...`);
+    await fastify.close();
+    await prisma.$disconnect();
+    await redis.quit();
+    io.close();
+    process.exit(0);
+  };
+  process.on('SIGINT', () => shutdown('SIGINT'));
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+}
+
+startServer().catch((err) => {
+  logger.error('Failed to start server:', err);
+  process.exit(1);
+});

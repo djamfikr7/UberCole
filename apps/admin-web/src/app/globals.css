@@ -1,0 +1,25 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --color-brand-primary: 14 165 233;
+  --color-brand-secondary: 16 185 129;
+  --color-brand-danger: 239 68 68;
+  --color-surface-bg: 248 250 252;
+  --color-surface-card: 255 255 255;
+  --color-text-primary: 15 23 42;
+  --color-text-secondary: 71 85 105;
+  --color-border-default: 226 232 240;
+}
+
+.dark {
+  --color-brand-primary: 14 165 233;
+  --color-surface-bg: 15 23 42;
+  --color-surface-card: 30 41 59;
+  --color-text-primary: 241 245 249;
+  --color-text-secondary: 148 163 184;
+  --color-border-default: 51 65 85;
+}
+
+html, body { height: 100%; }

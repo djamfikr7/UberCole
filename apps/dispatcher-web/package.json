@@ -1,0 +1,43 @@
+{
+  "name": "@ubercole/dispatcher-web",
+  "version": "0.0.1",
+  "private": true,
+  "description": "UberCole Dispatcher Web Dashboard — Next.js 15 + MapLibre GL",
+  "scripts": {
+    "dev": "next dev -p 3010",
+    "build": "next build",
+    "start": "next start -p 3010",
+    "lint": "next lint",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@ubercole/api": "*",
+    "@ubercole/shared": "*",
+    "@ubercole/types": "*",
+    "@ubercole/ui": "*",
+    "@ubercole/utils": "*",
+    "next": "^15.1.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "maplibre-gl": "^4.7.0",
+    "socket.io-client": "^4.8.0",
+    "lucide-react": "^0.474.0",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
+    "tailwind-merge": "^2.6.0",
+    "zod": "^3.24.0",
+    "zustand": "^5.0.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "typescript": "^5.7.0",
+    "tailwindcss": "^3.4.0",
+    "tailwindcss-animate": "^1.0.7",
+    "postcss": "^8.4.0",
+    "autoprefixer": "^10.4.0",
+    "eslint": "^8.57.0",
+    "eslint-config-next": "^15.1.0"
+  }
+}

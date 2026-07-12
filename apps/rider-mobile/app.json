@@ -1,0 +1,66 @@
+{
+  "expo": {
+    "name": "UberCole Rider",
+    "slug": "ubercole-rider",
+    "version": "0.0.1",
+    "orientation": "portrait",
+    "scheme": "ubercole",
+    "userInterfaceStyle": "automatic",
+    "splash": {
+      "image": "./assets/splash.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#0EA5E9"
+    },
+    "assetBundlePatterns": ["**/*"],
+    "ios": {
+      "supportsTablet": false,
+      "bundleIdentifier": "com.ubercole.rider",
+      "associatedDomains": ["applinks:ubercole.app"],
+      "infoPlist": {
+        "NSLocationWhenInUseUsageDescription": "UberCole uses your location to match you with nearby drivers and show your ride on the map.",
+        "NSCameraUsageDescription": "UberCole uses the camera for profile photos and document upload.",
+        "NSPhotoLibraryUsageDescription": "UberCole uses your photo library to select profile photos."
+      }
+    },
+    "android": {
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#0EA5E9"
+      },
+      "package": "com.ubercole.rider",
+      "permissions": [
+        "ACCESS_COARSE_LOCATION",
+        "ACCESS_FINE_LOCATION",
+        "CAMERA",
+        "READ_EXTERNAL_STORAGE"
+      ]
+    },
+    "web": {
+      "favicon": "./assets/favicon.png",
+      "bundler": "metro"
+    },
+    "plugins": [
+      "expo-router",
+      "expo-secure-store",
+      "expo-image-picker",
+      [
+        "expo-notifications",
+        {
+          "icon": "./assets/notification-icon.png",
+          "color": "#0EA5E9"
+        }
+      ],
+      [
+        "expo-location",
+        {
+          "locationAlwaysAndWhenInUsePermission": "Allow UberCole to use your location."
+        }
+      ]
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "ubercole-rider"
+      }
+    }
+  }
+}

@@ -1,0 +1,139 @@
+/**
+ * api-client.ts — HTTP fetch wrapper for UberCole Rider Mobile.
+ *
+ * Features:
+ *  - Reads JWT access token from expo-secure-store on every request.
+ *  - Auto-attempts refresh on 401 (calls POST /auth/refresh).
+ *  - Sets Authorization: Bearer <token> header.
+ *  - Base URL reads EXPO_PUBLIC_API_URL with localhost fallback.
+ *
+ * Every endpoint is relative to /api/v1.
+ */
+
+import * as SecureStore from 'expo-secure-store';
+
+const TOKEN_KEY = 'ubercole_access_token';
+const REFRESH_KEY = 'ubercole_refresh_token';
+
+const BASE_URL =
+  process.env.EXPO_PUBLIC_API_URL || 'http://localhost:3001';
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+async function getAccessToken(): Promise<string | null> {
+  return SecureStore.getItemAsync(TOKEN_KEY);
+}
+
+async function getRefreshToken(): Promise<string | null> {
+  return SecureStore.getItemAsync(REFRESH_KEY);
+}
+
+export async function setTokens(
+  accessToken: string,
+  refreshToken: string,
+): Promise<void> {
+  await SecureStore.setItemAsync(TOKEN_KEY, accessToken);
+  await SecureStore.setItemAsync(REFRESH_KEY, refreshToken);
+}
+
+export async function clearTokens(): Promise<void> {
+  await SecureStore.deleteItemAsync(TOKEN_KEY);
+  await SecureStore.deleteItemAsync(REFRESH_KEY);
+}
+
+// ---------------------------------------------------------------------------
+// Refresh logic
+// ---------------------------------------------------------------------------
+
+async function tryRefresh(): Promise<string | null> {
+  const refreshToken = await getRefreshToken();
+  if (!refreshToken) return null;
+
+  try {
+    const res = await fetch(`${BASE_URL}/api/v1/auth/refresh`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refreshToken }),
+    });
+
+    if (!res.ok) return null;
+
+    const data = await res.json();
+    await setTokens(data.accessToken, data.refreshToken);
+    return data.accessToken;
+  } catch {
+    return null;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Main request function
+// ---------------------------------------------------------------------------
+
+interface ApiRequestOptions {
+  method?: string;
+  body?: unknown;
+  headers?: Record<string, string>;
+  // Skip auth header (for login/register)
+  noAuth?: boolean;
+}
+
+export interface ApiResponse<T = unknown> {
+  ok: boolean;
+  status: number;
+  data: T;
+  error?: string;
+}
+
+export async function apiRequest<T = unknown>(
+  path: string,
+  opts: ApiRequestOptions = {},
+): Promise<ApiResponse<T>> {
+  const { method = 'GET', body, headers = {}, noAuth = false } = opts;
+
+  const url = `${BASE_URL}/api/v1${path}`;
+
+  const reqHeaders: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...headers,
+  };
+
+  if (!noAuth) {
+    const token = await getAccessToken();
+    if (token) {
+      reqHeaders['Authorization'] = `Bearer ${token}`;
+    }
+  }
+
+  // First attempt
+  let res = await fetch(url, {
+    method,
+    headers: reqHeaders,
+    body: body != null ? JSON.stringify(body) : undefined,
+  });
+
+  // Auto-refresh on 401
+  if (res.status === 401 && !noAuth) {
+    const newToken = await tryRefresh();
+    if (newToken) {
+      reqHeaders['Authorization'] = `Bearer ${newToken}`;
+      res = await fetch(url, {
+        method,
+        headers: reqHeaders,
+        body: body != null ? JSON.stringify(body) : undefined,
+      });
+    }
+  }
+
+  const json = await res.json().catch(() => ({}));
+  const ok = res.status >= 200 && res.status < 300;
+
+  return {
+    ok,
+    status: res.status,
+    data: json as T,
+    error: !ok ? (json.message || json.error || `HTTP ${res.status}`) : undefined,
+  };
+}

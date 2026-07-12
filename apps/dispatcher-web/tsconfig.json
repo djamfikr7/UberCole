@@ -1,0 +1,41 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "baseUrl": ".",
+    "composite": false,
+    "declaration": false,
+    "declarationMap": false,
+    "incremental": true,
+    "jsx": "preserve",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "noEmit": true,
+    "plugins": [
+      {
+        "name": "next"
+      }
+    ],
+    "sourceMap": false,
+    "paths": {
+      "@/*": ["./src/*"],
+      "@ubercole/api": ["../../packages/api/src/index.ts"],
+      "@ubercole/api/*": ["../../packages/api/src/*"],
+      "@ubercole/shared": ["../../packages/shared/src/index.ts"],
+      "@ubercole/shared/*": ["../../packages/shared/src/*"],
+      "@ubercole/types": ["../../packages/types/src/index.ts"],
+      "@ubercole/types/*": ["../../packages/types/src/*"],
+      "@ubercole/ui": ["../../packages/ui/src/index.ts"],
+      "@ubercole/ui/*": ["../../packages/ui/src/*"],
+      "@ubercole/utils": ["../../packages/utils/src/index.ts"],
+      "@ubercole/utils/*": ["../../packages/utils/src/*"]
+    }
+  },
+  "include": [
+    "next-env.d.ts",
+    "**/*.ts",
+    "**/*.tsx",
+    ".next/types/**/*.ts"
+  ],
+  "exclude": ["node_modules", ".next"]
+}

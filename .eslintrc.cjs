@@ -11,17 +11,22 @@ module.exports = {
   extends: [
     'eslint:recommended',
     'plugin:@typescript-eslint/recommended',
-    'plugin:@typescript-eslint/recommended-requiring-type-checking',
     'prettier',
   ],
   rules: {
     // Strict TypeScript
+    // Note: no-floating-promises removed from root config — it requires
+    // per-workspace parserOptions.project. Each workspace (admin-web via
+    // eslint-config-next, backend via its own eslint.config.mjs) handles
+    // type-aware linting independently.
     '@typescript-eslint/no-unused-vars': ['error', { argsIgnorePattern: '^_' }],
     '@typescript-eslint/no-explicit-any': 'error',
     '@typescript-eslint/consistent-type-imports': ['error', { prefer: 'type-imports' }],
     '@typescript-eslint/no-non-null-assertion': 'error',
-    '@typescript-eslint/no-floating-promises': 'error',
-    '@typescript-eslint/explicit-function-return-type': ['error', { allowExpressions: true }],
+    // explicit-function-return-type moved to warn — React components are
+    // inference-only. Export-level functions in shared libs should still annotate
+    // per the CodingStandards wiki page.
+    '@typescript-eslint/explicit-function-return-type': 'warn',
     // General
     'no-console': ['warn', { allow: ['warn', 'error'] }],
     'no-debugger': 'error',

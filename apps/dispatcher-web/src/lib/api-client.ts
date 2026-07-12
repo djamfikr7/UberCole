@@ -8,13 +8,14 @@ export class ApiError extends Error {
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const token = typeof window !== 'undefined' ? localStorage.getItem('dispatcher_access_token') : null;
+  const bodyPayload: string | null = body !== null ? JSON.stringify(body) : null;
   const res = await fetch(`${API_URL}${path}`, {
     method,
     headers: {
       'Content-Type': 'application/json',
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
     },
-    body: body ? JSON.stringify(body) : undefined,
+    ...(bodyPayload !== null ? { body: bodyPayload } : {}),
   });
   const text = await res.text();
   const json = text ? JSON.parse(text) : {};

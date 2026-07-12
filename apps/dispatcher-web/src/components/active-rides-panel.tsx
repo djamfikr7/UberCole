@@ -17,7 +17,7 @@ export function ActiveRidesPanel() {
 
   useEffect(() => {
     const socket = getSocket();
-    socket.on('trip:status', (data: any) => {
+    socket.on('trip:status', (data: { tripId: string; status: string }) => {
       setRides((prev) => prev.map((r) => r.id === data.tripId ? { ...r, status: data.status } : r));
     });
     // Initial fetch would come from /api/v1/trips?status=active

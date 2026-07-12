@@ -50,7 +50,9 @@ export function startMatchingWorker(io: SocketIOServer, prisma: PrismaClient, re
       }
 
       // Filter by vehicle class and status in DB
-      const candidateDriverIds = nearbyDriverIds.map(r => r[0]);
+      const candidateDriverIds = nearbyDriverIds
+        .map(r => r[0])
+        .filter((x): x is string => x != null);
       const eligibleDrivers = await prisma.driverProfile.findMany({
         where: {
           userId: { in: candidateDriverIds },

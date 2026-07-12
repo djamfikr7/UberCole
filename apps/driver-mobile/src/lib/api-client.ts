@@ -7,13 +7,17 @@ export class ApiError extends Error {
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const SecureStore = (await import('expo-secure-store')).default;
   const token = (await SecureStore.getItemAsync('driver_access_token')) ?? '';
+  // Use null (not undefined) for body so the fetch signature is satisfied
+  // under exactOptionalPropertyTypes (BodyInit | null).
+  const bodyPayload: string | null = body !== null ? JSON.stringify(body) : null;
+
   const res = await fetch(`${API_URL}${path}`, {
     method,
     headers: {
       'Content-Type': 'application/json',
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
     },
-    body: body ? JSON.stringify(body) : undefined,
+    body: bodyPayload,
   });
   const json = res.status === 204 ? {} : await res.json();
   if (!res.ok) {

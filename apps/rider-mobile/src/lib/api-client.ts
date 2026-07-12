@@ -15,8 +15,10 @@ import * as SecureStore from 'expo-secure-store';
 const TOKEN_KEY = 'ubercole_access_token';
 const REFRESH_KEY = 'ubercole_refresh_token';
 
-const BASE_URL =
-  process.env.EXPO_PUBLIC_API_URL || 'http://localhost:3001';
+// process.env is available at runtime via Metro bundler/Expo — cast to
+  // Record<string, string> so TypeScript accepts it without @types/node.
+  const BASE_URL =
+  (process.env as Record<string, string>).EXPO_PUBLIC_API_URL || 'http://localhost:3001';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -107,11 +109,14 @@ export async function apiRequest<T = unknown>(
     }
   }
 
-  // First attempt
+  // First attempt. Use null (not undefined) for body so the fetch signature
+  // is satisfied under exactOptionalPropertyTypes (BodyInit | null).
+  const bodyPayload: string | null = body !== null ? JSON.stringify(body) : null;
+
   let res = await fetch(url, {
     method,
     headers: reqHeaders,
-    body: body != null ? JSON.stringify(body) : undefined,
+    body: bodyPayload,
   });
 
   // Auto-refresh on 401
@@ -122,7 +127,7 @@ export async function apiRequest<T = unknown>(
       res = await fetch(url, {
         method,
         headers: reqHeaders,
-        body: body != null ? JSON.stringify(body) : undefined,
+        body: bodyPayload,
       });
     }
   }

@@ -31,7 +31,7 @@ export function DispatchMap() {
     if (!containerRef.current) return;
     const map = new maplibregl.Map({
       container: containerRef.current,
-      style: OSM_STYLE as any,
+      style: OSM_STYLE as unknown as maplibregl.StyleSpecification,
       center: [-73.99, 40.74], // NYC by default
       zoom: 11,
     });

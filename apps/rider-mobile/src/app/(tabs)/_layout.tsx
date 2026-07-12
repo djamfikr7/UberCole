@@ -8,19 +8,15 @@
 import { Tabs } from 'expo-router';
 import { Platform } from 'react-native';
 
-// Tab icon components (inline Text-based icons to avoid Lucide dep for now)
+// Tab icon components — placeholder empty circles until Lucide icons are wired.
+// Kept as actual components (not <Platform />) because Platform is a module,
+// not a JSX element. Platform.OS is still used below for iOS sizing.
 type TabIconProps = { color: string; size: number };
 
 function HomeIcon({ color, size }: TabIconProps) {
-  return (
-    <Platform
-      select={{
-        default: () => null,
-        ios: () => null,
-        android: () => null,
-      }}
-    />
-  );
+  void color;
+  void size;
+  return null;
 }
 
 export default function TabsLayout() {

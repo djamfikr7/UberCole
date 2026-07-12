@@ -11,11 +11,11 @@ import { useState } from 'react';
 import {
   View,
   Text,
-  TextInput,
   TouchableOpacity,
   StyleSheet,
 } from 'react-native';
-import MapView, { PROVIDER_DEFAULT, Marker, Region } from 'react-native-maps';
+import MapView, { PROVIDER_DEFAULT, Marker } from 'react-native-maps';
+import type { Region } from 'react-native-maps';
 import { useTripStore } from '../../store/trip-store';
 
 const DEFAULT_REGION: Region = {
@@ -26,7 +26,9 @@ const DEFAULT_REGION: Region = {
 };
 
 export default function HomeScreen() {
-  const [searchText, setSearchText] = useState('');
+  // searchText/setSearchText reserved for the upcoming R-007 location search screen.
+  const [, setSearchText] = useState('');
+  void setSearchText;
   const pickup = useTripStore((s) => s.pickup);
   const dropoff = useTripStore((s) => s.dropoff);
   const currentTrip = useTripStore((s) => s.currentTrip);
@@ -71,7 +73,7 @@ export default function HomeScreen() {
                 longitude: pickup.longitude,
               }}
               title="Pickup"
-              description={pickup.address}
+              {...(pickup.address !== null ? { description: pickup.address } : {})}
               pinColor="#0EA5E9"
             />
           )}
@@ -82,7 +84,7 @@ export default function HomeScreen() {
                 longitude: dropoff.longitude,
               }}
               title="Drop-off"
-              description={dropoff.address}
+              {...(dropoff.address !== null ? { description: dropoff.address } : {})}
               pinColor="#EF4444"
             />
           )}

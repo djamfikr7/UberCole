@@ -1,17 +1,19 @@
 import { useEffect, useState } from 'react';
 import { View, Text, Switch, StyleSheet, TouchableOpacity, ScrollView } from 'react-native';
-import { useDriverStore } from '../../../store/driver-store';
+import { useDriverStore } from '../../store/driver-store';
 import { io } from 'socket.io-client';
 
 export default function DriverDashboard() {
   const { status, setStatus, currentOffer, acceptOffer, declineOffer } = useDriverStore();
-  const [earnings, setEarnings] = useState({ today: 0, week: 0, trips: 0 });
+  const [earnings] = useState({ today: 0, week: 0, trips: 0 });
 
   useEffect(() => {
     // Listen for incoming offers
-    const socket = io((process.env.EXPO_PUBLIC_SOCKET_URL as string) || 'http://localhost:3002', { transports: ['websocket'] });
-    socket.on('trip:offer', (data: any) => {
-      useDriverStore.setState({ currentOffer: data });
+    const socketUrl: string =
+      (process.env.EXPO_PUBLIC_SOCKET_URL as string | undefined) || 'http://localhost:3002';
+    const socket = io(socketUrl, { transports: ['websocket'] });
+    socket.on('trip:offer', (data: unknown) => {
+      useDriverStore.setState({ currentOffer: data as never });
     });
     return () => { socket.disconnect(); };
   }, []);
@@ -36,8 +38,8 @@ export default function DriverDashboard() {
       {currentOffer && (
         <View style={s.offerCard}>
           <Text style={s.offerTitle}>New Ride Request</Text>
-          <Text>From: {currentOffer.pickupAddress ?? 'pickup location'}</Text>
-          <Text>To: {currentOffer.destinationAddress ?? 'destination'}</Text>
+          <Text>{currentOffer?.pickupAddress ?? 'pickup location'}</Text>
+          <Text>{currentOffer?.destinationAddress ?? 'destination'}</Text>
           <View style={s.offerActions}>
             <TouchableOpacity style={[s.actionBtn, s.acceptBtn]} onPress={acceptOffer}>
               <Text style={s.actionText}>Accept</Text>

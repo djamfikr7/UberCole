@@ -62,7 +62,7 @@ interface AuthState {
 // Store
 // ---------------------------------------------------------------------------
 
-export const useAuthStore = create<AuthState>()((set, get) => ({
+export const useAuthStore = create<AuthState>()((set) => ({
   user: null,
   isLoading: true,
   isAuthenticating: false,
@@ -117,8 +117,9 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
 
       set({ error: error || 'Login failed', isAuthenticating: false });
       return false;
-    } catch (e: any) {
-      set({ error: e.message || 'Network error', isAuthenticating: false });
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : 'Network error';
+      set({ error: msg, isAuthenticating: false });
       return false;
     }
   },
@@ -148,8 +149,9 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
 
       set({ error: error || 'Registration failed', isAuthenticating: false });
       return false;
-    } catch (e: any) {
-      set({ error: e.message || 'Network error', isAuthenticating: false });
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : 'Network error';
+      set({ error: msg, isAuthenticating: false });
       return false;
     }
   },

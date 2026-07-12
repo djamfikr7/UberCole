@@ -14,7 +14,7 @@
     "verbatimModuleSyntax": false,
     "noUnusedLocals": false,
     "noUnusedParameters": false,
-    "types": ["expo-router", "react", "react-native"]
+    "types": ["expo-router", "react", "react-native", "node"]
   },
   "include": [
     "**/*.ts",

@@ -1,10 +1,14 @@
 /**
  * UberCole Pricing Routes
  * Fare estimate, pricing rules CRUD (admin), surge zones
+ *
+ * Fare calculation is delegated to services/pricing.service.ts
+ * (per wiki/modules/Pricing.md hexagonal architecture).
  */
 
-import { FastifyInstance, FastifyPluginAsync } from 'fastify';
+import type { FastifyInstance, FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
+import { calculateFareEstimate } from '../services/pricing.service';
 
 const fareEstimateSchema = z.object({
   pickupLat: z.number().min(-90).max(90),
@@ -12,6 +16,9 @@ const fareEstimateSchema = z.object({
   destinationLat: z.number().min(-90).max(90),
   destinationLng: z.number().min(-180).max(180),
   vehicleType: z.enum(['ECONOMY', 'COMFORT', 'PREMIUM', 'XL', 'LUX', 'BIKE']).default('ECONOMY'),
+  riderTripCount: z.number().int().min(0).optional(),
+  promoCode: z.string().optional(),
+  userId: z.string().optional(),
 });
 
 const pricingRuleSchema = z.object({
@@ -28,60 +35,76 @@ const pricingRuleSchema = z.object({
 });
 
 export const pricingRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) => {
-  const { prisma } = fastify as any;
+  const { prisma, authenticate, authorize } = fastify as unknown as {
+    prisma: import('@prisma/client').PrismaClient;
+    authenticate: (req: unknown) => void;
+    authorize: (roles: string[]) => (req: unknown) => void;
+  };
 
-  // GET /pricing/estimate — public fare calculator
+  // POST /pricing/estimate — public fare calculator
   fastify.post('/estimate', async (request, reply) => {
     const parseResult = fareEstimateSchema.safeParse(request.body);
-    if (!parseResult.success) return reply.status(400).send({ error: 'VALIDATION_ERROR', details: parseResult.error.flatten() });
+    if (!parseResult.success) {
+      return reply.status(400).send({ error: 'VALIDATION_ERROR', details: parseResult.error.flatten() });
+    }
 
-    const { pickupLat, pickupLng, destinationLat, destinationLng, vehicleType } = parseResult.data;
-
-    // Haversine distance
-    const R = 6371e3;
-    const toRad = (d: number) => d * Math.PI / 180;
-    const dLat = toRad(destinationLat - pickupLat);
-    const dLng = toRad(destinationLng - pickupLng);
-    const a = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(pickupLat)) * Math.cos(toRad(destinationLat)) * Math.sin(dLng / 2) ** 2;
-    const distanceMeters = R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-    const estimatedDurationSec = Math.round((distanceMeters / 30000) * 3600);
-
-    const pricing = await prisma.pricingRule.findFirst({ where: { vehicleType, isActive: true } });
-    const baseFare = pricing?.baseFare ?? 1.5;
-    const perKm = pricing?.perKmRate ?? 0.85;
-    const perMin = pricing?.perMinRate ?? 0.18;
-    const minFare = pricing?.minFare ?? 3.0;
-
-    let fare = baseFare + (distanceMeters / 1000) * perKm + (estimatedDurationSec / 60) * perMin;
-    fare = Math.max(fare, minFare);
-
-    return reply.send({
-      distanceMeters: Math.round(distanceMeters),
-      estimatedDurationSec,
-      vehicleType,
-      fareEstimate: Math.round(fare * 100) / 100,
-      currency: 'USD',
-    });
+    const result = await calculateFareEstimate(prisma, parseResult.data);
+    return reply.send(result);
   });
 
   // GET /pricing/rules — list all pricing rules
-  fastify.get('/rules', { preHandler: [(fastify as any).authenticate] }, async (_request, reply) => {
-    const rules = await prisma.pricingRule.findMany({ where: { isActive: true }, orderBy: { vehicleType: 'asc' } });
+  fastify.get('/rules', { preHandler: [authenticate] }, async (_request, reply) => {
+    const rules = await prisma.pricingRule.findMany({
+      where: { isActive: true },
+      orderBy: { vehicleType: 'asc' },
+    });
     return reply.send({ rules });
   });
 
   // POST /pricing/rules — admin create
-  fastify.post('/rules', { preHandler: [(fastify as any).authorize(['ADMIN'])] }, async (request, reply) => {
+  fastify.post('/rules', { preHandler: [authorize(['ADMIN'])] }, async (request, reply) => {
     const parseResult = pricingRuleSchema.safeParse(request.body);
-    if (!parseResult.success) return reply.status(400).send({ error: 'VALIDATION_ERROR', details: parseResult.error.flatten() });
+    if (!parseResult.success) {
+      return reply.status(400).send({ error: 'VALIDATION_ERROR', details: parseResult.error.flatten() });
+    }
 
-    const rule = await prisma.pricingRule.create({ data: { ...parseResult.data, effectiveFrom: new Date() } });
+    const rule = await prisma.pricingRule.create({
+      data: { ...parseResult.data, effectiveFrom: new Date() },
+    });
     return reply.status(201).send({ rule });
   });
 
-  // GET /pricing/surge-zones
+  // GET /pricing/surge-zones — list active surge zones
   fastify.get('/surge-zones', async (_request, reply) => {
     const zones = await prisma.surgeZone.findMany({ where: { isActive: true } });
     return reply.send({ surgeZones: zones });
+  });
+
+  // POST /pricing/promo/validate — validate a promo code for a given fare
+  fastify.post('/promo/validate', async (request, reply) => {
+    const schema = z.object({
+      code: z.string().min(1),
+      userId: z.string().min(1),
+      tripFare: z.number().positive(),
+      vehicleType: z.enum(['ECONOMY', 'COMFORT', 'PREMIUM', 'XL', 'LUX', 'BIKE']),
+    });
+    const parseResult = schema.safeParse(request.body);
+    if (!parseResult.success) {
+      return reply.status(400).send({ error: 'VALIDATION_ERROR', details: parseResult.error.flatten() });
+    }
+
+    const { code, userId, tripFare, vehicleType } = parseResult.data;
+    const { validatePromo } = await import('../services/pricing.service');
+    const result = await validatePromo(prisma, code, userId, tripFare, vehicleType);
+
+    if (!result.valid) {
+      return reply.status(422).send({ valid: false, error: result.error });
+    }
+    return reply.send({
+      valid: true,
+      promoId: result.promoId,
+      discountRate: Math.round(result.discountRate * 10000) / 10000,
+      fixedDiscount: result.fixedDiscount,
+    });
   });
 };

@@ -1,7 +1,7 @@
 ---
 title: Pricing
 status: draft
-last_updated: 2026-07-11
+last_updated: 2026-07-12
 parent_module: Pricing
 ---
 
@@ -46,28 +46,43 @@ src/
 
 ## Database
 
-Prisma models: see `apps/backend/prisma/schema.prisma` — relevant models documented inline.
-
-```prisma
-model Xxx {
-  id String @id @default(cuid())
-  // ...
-}
-```
+Prisma models: `apps/backend/prisma/schema.prisma` — relevant models: `PricingRule`, `SurgeZone`, `Promotion`, `UsedPromotion`.
 
 ## API
 
 REST endpoints (versioned `/api/v1/...`):
 
-| Method | Path | Description |
+|| Method | Path | Description |
 |--------|------|-------------|
-| GET | /api/v1/pricing | List |
-| POST | /api/v1/pricing | Create |
-| GET | /api/v1/pricing/:id | Detail |
-| PATCH | /api/v1/pricing/:id | Update |
-| DELETE | /api/v1/pricing/:id | Soft delete |
+| POST | /api/v1/pricing/estimate | Fare estimate for a trip |
+| GET | /api/v1/pricing/rules | List pricing rules (admin) |
+| POST | /api/v1/pricing/rules | Create pricing rule (admin) |
+| GET | /api/v1/pricing/surge-zones | List active surge zones |
+| POST | /api/v1/pricing/promo/validate | Validate a promo code |
 
-Errors follow [[../../APIStandards#error-format]].
+## Implementation
+
+**Service layer:** `apps/backend/src/services/pricing.service.ts`
+**Routes:** `apps/backend/src/routes/pricing.routes.ts`
+**Tests:** `apps/backend/src/services/pricing.service.test.ts` (Vitest, 13 tests)
+
+**Fare formula (per wiki/BusinessRules.md):**
+```
+Fare = (Base + DistanceKm × DistanceRate + TimeMin × TimeRate + BookingFee + NightSurcharge)
+       × SurgeMultiplier
+       × (1 - PromoDiscount)
+```
+Clamped to `minFare` AFTER surge + promo (industry standard).
+
+**Features implemented:**
+- Haversine distance between coordinates
+- Duration estimate at 30 km/h average urban speed
+- Per-vehicle-type pricing rules (baseFare, perKmRate, perMinRate, bookingFee, minFare)
+- Night surcharge window (22:00–05:00 default, configurable per rule)
+- Surge multiplier: bounding-box check against active `SurgeZone` GeoJSON polygons; capped at `maxSurgeMultiplier`
+- **Surge disabled for new users** (first 3 trips, per BusinessRules.md)
+- Promo validation: PERCENTAGE (capped at maxDiscount), FIXED, FREE_RIDE (capped $10); per-user limit + global cap enforced
+- Full fare breakdown (base fare, distance, time, booking fee, night surcharge, surge, promo, min fare floor)
 
 ## State Machine
 

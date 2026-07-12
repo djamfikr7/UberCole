@@ -96,3 +96,36 @@ Timestamped entries for all wiki changes. Append a new entry here when adding/ed
 - POST /api/v1/trips/:id/rate (rating + average update)
 
 **Pending:** Frontend scaffolds for 4 apps (3 parallel subagents in-flight)
+
+---
+
+## 2026-07-11 — Frontend Scaffolds Complete | Loop Iteration
+
+**Summary:** All 4 frontend apps now have functional source trees.
+
+**frontend/scaffolds:**
+
+| App | Stack | Key Files |
+|-----|-------|-----------|
+| admin-web | Next.js 15 + Shadcn UI + Tailwind | Dashboard, Login, Button/Card/Input, useAuth store |
+| dispatcher-web | Next.js 15 + MapLibre GL | dispatch-map.tsx (live OSM + driver markers), ActiveRidesPanel |
+| rider-mobile | Expo SDK 51 + nativewind | (auth)/login+register, (tabs)/home with MapView, expo-secure-store |
+| driver-mobile | Expo SDK 51 + nativewind | (tabs)/dashboard with offer accept/decline, online toggle, Socket.IO |
+
+**Backend tsc state:** ✓ 0 errors
+**Total commits:** 4
+**Total tracked files:** 118
+**Sub-agents used:** 5 dispatched, 2 timed out (absorbed manually)
+
+**What each app can do today (out of the box, when wired up):**
+- Login → redirects to role-specific dashboard
+- Real-time Socket.IO for: driver location (dispatcher), trip:offer (driver), trip:status updates
+- Map rendering via OSM tiles + MapLibre (web) and react-native-maps (mobile)
+- JWT access + refresh token lifecycle
+
+**Next iteration (loop step):**
+- Add app-level routing (e.g., admin-web users/drivers/promotions screens)
+- Add pricing engine integration
+- Add API contract tests
+- Add ESLint tuning for backend
+- Add production Docker image builds

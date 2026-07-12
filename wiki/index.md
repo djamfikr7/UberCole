@@ -55,8 +55,6 @@ Welcome to the UberCole living engineering wiki. This is the canonical reference
 - [[FAQ]] — common questions
 - [[Glossary]] — domain terms
 
----
-
 ## Modules
 
 Each module is a self-contained subsystem.

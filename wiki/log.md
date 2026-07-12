@@ -58,3 +58,41 @@ Timestamped entries for all wiki changes. Append a new entry here when adding/ed
 - Prisma schema (32 models: User, RiderProfile, DriverProfile, Vehicle, Trip, Pricing, Wallet, etc.)
 - Shared types package
 - Design system docs (ScreenRegistry, DesignTokens, PatternLibrary)
+
+---
+
+## 2026-07-11 — Backend Loop Pass + Testing + CI | System Scaffold
+
+**Summary:** Backend implementation loop — wrote, built, type-checked, fixed, committed.
+
+**Backend completed:**
+- 10 REST route files (auth, user, driver, trip, pricing, wallet, rating, admin, notification, health)
+- Socket.IO realtime handlers (driver location, trip status, chat messages)
+- BullMQ matching worker (5-driver cascade with 30s timeout)
+- Prisma schema (32 models) — `prisma generate` succeeds
+- Seed script (admin/rider/driver + 6 pricing tiers + promotion code)
+- `npm install` passed
+- `npx tsc --noEmit` — **0 errors** ✓
+
+**Testing:**
+- `auth.routes.test.ts` — 8 integration test cases (register, login, refresh rotation, validation)
+- `vitest.config.ts` — coverage thresholds at 80% lines
+
+**CI/CD:**
+- `.github/workflows/ci.yml` — 3 jobs: quality (lint+typecheck+build), test (Postgres+Redis services, prisma migrate, test), security (npm audit)
+
+**Auth API endpoints implemented (per [[Modules/Authentication|Authentication module spec]]):**
+- POST /api/v1/auth/register (email OR phone + password, Argon2id hashing)
+- POST /api/v1/auth/login (JWT access 15m + refresh 7d with rotation)
+- POST /api/v1/auth/refresh (token rotation revokes old)
+- POST /api/v1/auth/logout (revokes refresh tokens)
+- GET /api/v1/auth/me (current user profile)
+
+**Trip API endpoints (per [[Modules/Trips|Trips module spec]]):**
+- POST /api/v1/trips (fare estimate + matching queue)
+- GET /api/v1/trips (paginated list with role-based filter)
+- GET /api/v1/trips/:id (detail with authz)
+- POST /api/v1/trips/:id/cancel (state-machine guarded)
+- POST /api/v1/trips/:id/rate (rating + average update)
+
+**Pending:** Frontend scaffolds for 4 apps (3 parallel subagents in-flight)

@@ -13,8 +13,8 @@ import { authRoutes } from '../../src/routes/auth.routes.js';
 import { PrismaClient } from '@prisma/client';
 
 const prisma = new PrismaClient({
-  datasources: { default: { url: process.env.TEST_DATABASE_URL || 'postgresql://ubercole:ubercole@localhost:5432/ubercole_test' } },
-});
+  datasources: { db: { url: process.env.TEST_DATABASE_URL || 'postgresql://ubercole:ubercole@localhost:5432/ubercole_test' } },
+} as any);
 
 let app: FastifyInstance;
 

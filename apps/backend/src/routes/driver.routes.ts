@@ -114,7 +114,7 @@ export const driverRoutes: FastifyPluginAsync = async (fastify: FastifyInstance)
     if (!driver) return reply.status(404).send({ error: 'DRIVER_PROFILE_NOT_FOUND' });
 
     const now = new Date();
-    let startDate = new Date();
+    const startDate = new Date();
     if (period === 'daily') startDate.setDate(now.getDate() - 1);
     else if (period === 'weekly') startDate.setDate(now.getDate() - 7);
     else if (period === 'monthly') startDate.setMonth(now.getMonth() - 1);

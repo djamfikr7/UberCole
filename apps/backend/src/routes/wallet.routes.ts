@@ -61,7 +61,7 @@ export const walletRoutes: FastifyPluginAsync = async (fastify: FastifyInstance)
     if (!parseResult.success) return reply.status(400).send({ error: 'VALIDATION_ERROR', details: parseResult.error.flatten() });
 
     const { amount } = parseResult.data;
-    let wallet = await prisma.wallet.findUnique({ where: { userId: (request.user as any).userId } });
+    const wallet = await prisma.wallet.findUnique({ where: { userId: (request.user as any).userId } });
     if (!wallet) return reply.status(404).send({ error: 'WALLET_NOT_FOUND' });
     if (Number(wallet.balance) < amount) return reply.status(422).send({ error: 'INSUFFICIENT_FUNDS' });
 

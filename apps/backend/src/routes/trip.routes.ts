@@ -151,7 +151,7 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
     const skip = (parseInt(page) - 1) * parseInt(limit);
     const take = parseInt(limit);
 
-    let where: any = {};
+    const where: any = {};
     if (role === 'RIDER') where.riderId = userId;
     else if (role === 'DRIVER') {
       const driverProfile = await prisma.driverProfile.findUnique({ where: { userId } });

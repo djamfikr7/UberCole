@@ -9,6 +9,7 @@
 import type { FastifyInstance, FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
 import { calculateFareEstimate } from '../services/pricing.service';
+import { validatePromo } from '../services/promotions.service';
 
 const fareEstimateSchema = z.object({
   pickupLat: z.number().min(-90).max(90),
@@ -87,24 +88,29 @@ export const pricingRoutes: FastifyPluginAsync = async (fastify: FastifyInstance
       userId: z.string().min(1),
       tripFare: z.number().positive(),
       vehicleType: z.enum(['ECONOMY', 'COMFORT', 'PREMIUM', 'XL', 'LUX', 'BIKE']),
+      isFirstTrip: z.boolean().optional().default(false),
     });
     const parseResult = schema.safeParse(request.body);
     if (!parseResult.success) {
       return reply.status(400).send({ error: 'VALIDATION_ERROR', details: parseResult.error.flatten() });
     }
 
-    const { code, userId, tripFare, vehicleType } = parseResult.data;
-    const { validatePromo } = await import('../services/pricing.service');
-    const result = await validatePromo(prisma, code, userId, tripFare, vehicleType);
+    const { code, userId, tripFare, vehicleType, isFirstTrip } = parseResult.data;
+    const result = await validatePromo(prisma, code, userId, {
+      tripFare,
+      vehicleType,
+      isFirstTrip,
+    });
 
     if (!result.valid) {
-      return reply.status(422).send({ valid: false, error: result.error });
+      return reply.status(422).send({ valid: false, error: result.error, message: result.message });
     }
     return reply.send({
       valid: true,
-      promoId: result.promoId,
-      discountRate: Math.round(result.discountRate * 10000) / 10000,
-      fixedDiscount: result.fixedDiscount,
+      code: result.promotion.code,
+      type: result.promotion.type,
+      discountApplied: Math.round(result.discountApplied * 100) / 100,
+      capped: result.capped,
     });
   });
 };

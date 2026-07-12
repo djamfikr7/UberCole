@@ -13,8 +13,8 @@ import {
   haversineDistance,
   estimateDurationSec,
   calculateFareEstimate,
-  validatePromo,
 } from './pricing.service';
+import { validatePromo } from './promotions.service';
 import type { PrismaClient, VehicleType } from '@prisma/client';
 
 // ─── Mock Prisma ─────────────────────────────────────────────
@@ -57,6 +57,9 @@ function createMockPrisma(overrides: {
     },
     promotion: {
       findUnique: vi.fn().mockResolvedValue(overrides.promotion ?? null),
+    },
+    usedPromotion: {
+      count: vi.fn().mockResolvedValue(0),
     },
   } as unknown as PrismaClient;
 }
@@ -210,7 +213,7 @@ describe('calculateFareEstimate', () => {
       vehicleType: 'ECONOMY',
     });
 
-    expect(result.breakdown.length).toBeGreaterThanOrEqual(5);
+    expect(result.breakdown.length).toBeGreaterThanOrEqual(4);
     expect(result.breakdown[0].label).toContain('Base');
     expect(result.breakdown[1].label).toContain('Distance');
     expect(result.breakdown[2].label).toContain('Time');
@@ -246,18 +249,26 @@ describe('validatePromo', () => {
       promotion: { ...basePromo, usedPromotions: [] } as unknown as import('@prisma/client').Promotion,
     });
 
-    const result = await validatePromo(prisma as unknown as PrismaClient, 'SAVE10', 'user-1', 20.0, 'ECONOMY');
+    const result = await validatePromo(prisma as unknown as PrismaClient, 'SAVE10', 'user-1', {
+      tripFare: 20.0,
+      vehicleType: 'ECONOMY',
+      isFirstTrip: false,
+    });
 
     expect(result.valid).toBe(true);
     if (result.valid) {
-      expect(result.discountRate).toBeCloseTo(0.10, 2);
-      expect(result.promoId).toBe('promo-1');
+      expect(result.discountApplied).toBeCloseTo(2.0, 1);
+      expect(result.promotion.code).toBe('SAVE10');
     }
   });
 
   it('rejects an invalid promo code', async () => {
     const prisma = createMockPrisma({ promotion: null });
-    const result = await validatePromo(prisma as unknown as PrismaClient, 'NOPE', 'user-1', 20.0, 'ECONOMY');
+    const result = await validatePromo(prisma as unknown as PrismaClient, 'NOPE', 'user-1', {
+      tripFare: 20.0,
+      vehicleType: 'ECONOMY',
+      isFirstTrip: false,
+    });
 
     expect(result.valid).toBe(false);
     if (!result.valid) {
@@ -273,7 +284,11 @@ describe('validatePromo', () => {
       } as unknown as import('@prisma/client').Promotion,
     });
 
-    const result = await validatePromo(prisma as unknown as PrismaClient, 'SAVE10', 'user-1', 50.0, 'ECONOMY');
+    const result = await validatePromo(prisma as unknown as PrismaClient, 'SAVE10', 'user-1', {
+      tripFare: 50.0,
+      vehicleType: 'ECONOMY',
+      isFirstTrip: false,
+    });
 
     expect(result.valid).toBe(false);
     if (!result.valid) {

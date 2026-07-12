@@ -1,16 +1,21 @@
 /**
  * UberCole Trip Routes
- * 
+ *
  * Core ride-hailing flow:
- * - POST   /trips         — rider requests a trip
- * - GET    /trips         — list trips (rider: own trips, driver: assigned trips, admin: all)
- * - GET    /trips/:id     — get trip details
- * - POST   /trips/:id/cancel — cancel trip
+ * - POST   /trips          — rider requests a trip
+ * - GET    /trips          — list trips (rider: own, driver: assigned, admin: all)
+ * - GET    /trips/:id      — trip details
+ * - POST   /trips/:id/cancel — cancel
  * - POST   /trips/:id/rate — rate the other party
  */
 
-import { FastifyInstance, FastifyPluginAsync } from 'fastify';
+import type { FastifyInstance, FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
+import { calculateFareEstimate } from '../services/pricing.service.js';
+import { validatePromo, lockPromoForUser } from '../services/promotions.service.js';
+import type { VehicleType } from '@prisma/client';
+
+// ─── Zod Schemas ────────────────────────────────────────────
 
 const createTripSchema = z.object({
   pickupLat: z.number().min(-90).max(90),
@@ -21,7 +26,7 @@ const createTripSchema = z.object({
   destinationAddress: z.string().min(3).max(500),
   vehicleType: z.enum(['ECONOMY', 'COMFORT', 'PREMIUM', 'XL', 'LUX', 'BIKE']).default('ECONOMY'),
   paymentMethod: z.enum(['CASH', 'WALLET', 'CARD']).default('CASH'),
-  promoCode: z.string().optional(),
+  promoCode: z.string().max(50).optional(),
 });
 
 const cancelTripSchema = z.object({
@@ -33,12 +38,18 @@ const rateTripSchema = z.object({
   comment: z.string().max(500).optional(),
 });
 
+// ─── Routes ────────────────────────────────────────────────
+
 export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) => {
-  const { prisma, redis, queues } = fastify as any;
+  const { prisma } = fastify as unknown as {
+    prisma: import('@prisma/client').PrismaClient;
+    authenticate: (req: unknown) => void;
+  };
+  const authenticate = (fastify as unknown as { authenticate: (req: unknown) => void }).authenticate;
 
   // POST /trips — Request a new trip (rider only)
-  fastify.post('/', { preHandler: [(fastify as any).authenticate] }, async (request, reply) => {
-    if ((request.user as any).role !== 'RIDER') {
+  fastify.post('/', { preHandler: [authenticate] }, async (request, reply) => {
+    if ((request.user as { role: string }).role !== 'RIDER') {
       return reply.status(403).send({ error: 'FORBIDDEN', message: 'Only riders can request trips' });
     }
 
@@ -51,7 +62,7 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
     }
 
     const data = parseResult.data;
-    const riderId = (request.user as any).userId;
+    const riderId = (request.user as { userId: string }).userId;
 
     // Check for active trip
     const activeTrip = await prisma.trip.findFirst({
@@ -68,107 +79,141 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       });
     }
 
-    // Calculate fare estimate (simplified — real logic in pricing service)
-    const { distanceMeters, estimatedDurationSec, fareEstimate } = await calculateFare(
-      prisma,
-      data.pickupLat, data.pickupLng,
-      data.destinationLat, data.destinationLng,
-      data.vehicleType
-    );
+    // Check rider trip count (for new-user surge suppression)
+    const riderTripCount = await prisma.trip.count({
+      where: { riderId, status: 'COMPLETED' },
+    });
 
-    // Apply promo code if provided
-    let promoDiscount = null;
+    // Compute fare using pricing service (includes surge, booking fee, night surcharge)
+    const fareResult = await calculateFareEstimate(prisma, {
+      pickupLat: data.pickupLat,
+      pickupLng: data.pickupLng,
+      destinationLat: data.destinationLat,
+      destinationLng: data.destinationLng,
+      vehicleType: data.vehicleType as VehicleType,
+      riderTripCount,
+    });
+
+    // Validate + optionally lock promo
+    let promoDiscount = 0;
+    let promoCode: string | null = null;
     if (data.promoCode) {
-      const promo = await prisma.promotion.findFirst({
-        where: {
-          code: data.promoCode,
-          isActive: true,
-          validFrom: { lte: new Date() },
-          validTo: { gte: new Date() },
-          usesCount: { lt: prisma.promotion.fields.maxUses },
-        },
+      const promoResult = await validatePromo(prisma, data.promoCode, riderId, {
+        tripFare: fareResult.fareEstimate,
+        vehicleType: data.vehicleType as VehicleType,
+        isFirstTrip: riderTripCount < 3,
       });
 
-      if (promo) {
-        if (promo.type === 'PERCENTAGE') {
-          promoDiscount = fareEstimate.mul(promo.value / 100);
-          if (promo.maxDiscount && promoDiscount > promo.maxDiscount) {
-            promoDiscount = promo.maxDiscount;
-          }
-        } else if (promo.type === 'FIXED') {
-          promoDiscount = promo.value;
-        }
+      if (promoResult.valid) {
+        promoDiscount = Math.round(promoResult.discountApplied * 100) / 100;
+        promoCode = promoResult.promotion.code;
       }
     }
 
-    // Create trip
-    const trip = await prisma.trip.create({
-      data: {
-        riderId,
-        pickupLat: data.pickupLat,
-        pickupLng: data.pickupLng,
-        pickupAddress: data.pickupAddress,
-        destinationLat: data.destinationLat,
-        destinationLng: data.destinationLng,
-        destinationAddress: data.destinationAddress,
-        vehicleType: data.vehicleType,
-        paymentMethod: data.paymentMethod,
-        distanceMeters,
-        estimatedDurationSec,
-        fareEstimate,
-        baseFare: fareEstimate, // Simplified
-        distanceFare: 0,
-        timeFare: 0,
-        surgeFare: 0,
-        surgeMultiplier: 1.0,
-        promoCode: data.promoCode || null,
-        promoDiscount,
-        status: 'MATCHING',
-      },
+    // Persist trip atomically with promo lock
+    const trip = await prisma.$transaction(async (tx) => {
+      // Create trip
+      const newTrip = await tx.trip.create({
+        data: {
+          riderId,
+          pickupLat: data.pickupLat,
+          pickupLng: data.pickupLng,
+          pickupAddress: data.pickupAddress,
+          destinationLat: data.destinationLat,
+          destinationLng: data.destinationLng,
+          destinationAddress: data.destinationAddress,
+          vehicleType: data.vehicleType,
+          paymentMethod: data.paymentMethod,
+          distanceMeters: fareResult.distanceMeters,
+          estimatedDurationSec: fareResult.estimatedDurationSec,
+          fareEstimate: fareResult.fareEstimate,
+          baseFare: fareResult.breakdown.find((b) => b.label.startsWith('Base'))?.amount ?? fareResult.baseFare,
+          distanceFare:
+            fareResult.breakdown.find((b) => b.label.startsWith('Distance'))?.amount ?? 0,
+          timeFare: fareResult.breakdown.find((b) => b.label.startsWith('Time'))?.amount ?? 0,
+          surgeFare: fareResult.surgeFareAdjustment,
+          surgeMultiplier: fareResult.surgeMultiplier,
+          promoCode,
+          promoDiscount,
+          status: 'MATCHING',
+        },
+      });
+
+      // Lock promo for this rider if one was applied
+      if (promoCode && promoDiscount > 0) {
+        await lockPromoForUser(tx, {
+          promoCode,
+          userId: riderId,
+          tripId: newTrip.id,
+          discountApplied: promoDiscount,
+        });
+      }
+
+      return newTrip;
     });
 
     // Enqueue matching job
-    await queues.matching.add('find-driver', {
+    await (fastify as unknown as { queues: { matching: { add: (name: string, data: unknown) => Promise<void> } } }).queues.matching.add('find-driver', {
       tripId: trip.id,
       pickupLat: data.pickupLat,
       pickupLng: data.pickupLng,
       vehicleType: data.vehicleType,
-    }, {
-      removeOnComplete: true,
-      removeOnFail: 60000,
     });
 
     return reply.status(201).send({
       trip,
+      fare: {
+        estimate: fareResult.fareEstimate,
+        breakdown: fareResult.breakdown,
+        surge: fareResult.surgeMultiplier,
+        promoDiscount,
+      },
       message: 'Searching for available drivers...',
     });
   });
 
   // GET /trips — List trips
-  fastify.get('/', { preHandler: [(fastify as any).authenticate] }, async (request, reply) => {
-    const { role, userId } = (request as any).user as { role: string; userId: string };
-    const { status, page = '1', limit = '20' } = request.query as any;
-    const skip = (parseInt(page) - 1) * parseInt(limit);
-    const take = parseInt(limit);
+  fastify.get('/', { preHandler: [authenticate] }, async (request, reply) => {
+    const { role, userId } = request.user as { role: string; userId: string };
+    const { status, page = '1', limit = '20' } = (request.query as { status?: string; page?: string; limit?: string }) ?? {};
+    const skip = (parseInt(page ?? '1') - 1) * parseInt(limit ?? '20');
+    const take = parseInt(limit ?? '20');
 
-    const where: any = {};
-    if (role === 'RIDER') where.riderId = userId;
-    else if (role === 'DRIVER') {
+    const where: Record<string, unknown> = {};
+    if (role === 'RIDER') {
+      where.riderId = userId;
+    } else if (role === 'DRIVER') {
       const driverProfile = await prisma.driverProfile.findUnique({ where: { userId } });
-      where.driverId = driverProfile?.id;
+      if (driverProfile) where.driverId = driverProfile.id;
     }
     if (status) where.status = status;
 
     const [trips, total] = await Promise.all([
-      prisma.trip.findMany({ where, skip, take, orderBy: { requestedAt: 'desc' }, include: { rider: { select: { fullName: true, phone: true } } } }),
+      prisma.trip.findMany({
+        where,
+        skip,
+        take,
+        orderBy: { requestedAt: 'desc' },
+        include: {
+          rider: { select: { fullName: true, phone: true } },
+        },
+      }),
       prisma.trip.count({ where }),
     ]);
 
-    return reply.send({ trips, pagination: { page: parseInt(page), limit: take, total, pages: Math.ceil(total / take) } });
+    return reply.send({
+      trips,
+      pagination: {
+        page: parseInt(page ?? '1'),
+        limit: take,
+        total,
+        pages: Math.ceil(total / take),
+      },
+    });
   });
 
   // GET /trips/:id — Trip details
-  fastify.get('/:id', { preHandler: [(fastify as any).authenticate] }, async (request, reply) => {
+  fastify.get('/:id', { preHandler: [authenticate] }, async (request, reply) => {
     const { id } = request.params as { id: string };
     const trip = await prisma.trip.findUnique({
       where: { id },
@@ -182,8 +227,7 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
 
     if (!trip) return reply.status(404).send({ error: 'NOT_FOUND', message: 'Trip not found' });
 
-    // Authorization check
-    const { role, userId } = (request as any).user as { role: string; userId: string };
+    const { role, userId } = request.user as { role: string; userId: string };
     if (role === 'RIDER' && trip.riderId !== userId) {
       return reply.status(403).send({ error: 'FORBIDDEN' });
     }
@@ -192,9 +236,9 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
   });
 
   // POST /trips/:id/cancel — Cancel trip
-  fastify.post('/:id/cancel', { preHandler: [(fastify as any).authenticate] }, async (request, reply) => {
+  fastify.post('/:id/cancel', { preHandler: [authenticate] }, async (request, reply) => {
     const { id } = request.params as { id: string };
-    const parseResult = cancelTripSchema.safeParse(request.body || {});
+    const parseResult = cancelTripSchema.safeParse(request.body ?? {});
     const { reason } = parseResult.success ? parseResult.data : { reason: undefined };
 
     const trip = await prisma.trip.findUnique({ where: { id } });
@@ -205,7 +249,7 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       return reply.status(409).send({ error: 'CANNOT_CANCEL', message: 'Trip cannot be cancelled at this stage' });
     }
 
-    const { role, userId } = (request as any).user as { role: string; userId: string };
+    const { role, userId } = request.user as { role: string; userId: string };
     const cancelStatus = role === 'DRIVER' ? 'CANCELLED_BY_DRIVER' : 'CANCELLED_BY_RIDER';
 
     const updated = await prisma.trip.update({
@@ -213,19 +257,11 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       data: { status: cancelStatus, cancelledAt: new Date(), cancelReason: reason },
     });
 
-    // Notify via realtime + push notification
-    await queues.notifications.add('trip-cancelled', {
-      tripId: id,
-      cancelledBy: role,
-      riderId: trip.riderId,
-      driverId: trip.driverId,
-    });
-
     return reply.send({ trip: updated });
   });
 
   // POST /trips/:id/rate — Rate trip
-  fastify.post('/:id/rate', { preHandler: [(fastify as any).authenticate] }, async (request, reply) => {
+  fastify.post('/:id/rate', { preHandler: [authenticate] }, async (request, reply) => {
     const { id } = request.params as { id: string };
     const parseResult = rateTripSchema.safeParse(request.body);
     if (!parseResult.success) return reply.status(400).send({ error: 'VALIDATION_ERROR', details: parseResult.error.flatten() });
@@ -235,29 +271,25 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
     if (!trip) return reply.status(404).send({ error: 'NOT_FOUND' });
     if (trip.status !== 'COMPLETED') return reply.status(409).send({ error: 'TRIP_NOT_COMPLETED' });
 
-    const { userId, role } = (request as any).user as { userId: string; role: string };
+    const { userId, role } = request.user as { userId: string; role: string };
     const toUserId = role === 'RIDER' ? trip.driverId : trip.riderId;
     if (!toUserId) return reply.status(400).send({ error: 'NO_TARGET' });
 
-    // Check if already rated
     const existing = await prisma.rating.findFirst({ where: { tripId: id, fromUserId: userId } });
     if (existing) return reply.status(409).send({ error: 'ALREADY_RATED' });
 
-    // Create rating
     const rating = await prisma.rating.create({
       data: { tripId: id, fromUserId: userId, toUserId, score, comment },
     });
 
-    // Update trip
     if (role === 'RIDER') {
       await prisma.trip.update({ where: { id }, data: { riderRating: score } });
     } else {
       await prisma.trip.update({ where: { id }, data: { driverRating: score } });
     }
 
-    // Update average rating on target user's profile
     const ratings = await prisma.rating.findMany({ where: { toUserId } });
-    const avg = ratings.reduce((sum: number, r: any) => sum + r.score, 0) / ratings.length;
+    const avg = ratings.reduce((sum, r) => sum + r.score, 0) / ratings.length;
     if (role === 'RIDER') {
       await prisma.driverProfile.updateMany({ where: { userId: toUserId }, data: { ratingAvg: avg } });
     } else {
@@ -267,52 +299,3 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
     return reply.send({ rating });
   });
 };
-
-// --- Fare calculation helper (simplified MVP) ---
-
-async function calculateFare(
-  prisma: any,
-  pickupLat: number, pickupLng: number,
-  destLat: number, destLng: number,
-  vehicleType: string
-): Promise<{ distanceMeters: number; estimatedDurationSec: number; fareEstimate: any }> {
-  // Haversine distance
-  const R = 6371e3;
-  const toRad = (deg: number) => deg * Math.PI / 180;
-  const dLat = toRad(destLat - pickupLat);
-  const dLng = toRad(destLng - pickupLng);
-  const a = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(pickupLat)) * Math.cos(toRad(destLat)) * Math.sin(dLng / 2) ** 2;
-  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-  const distanceMeters = R * c;
-
-  // Estimated duration (assume 30 km/h average speed)
-  const estimatedDurationSec = Math.round((distanceMeters / 30000) * 3600);
-
-  // Get pricing rule
-  const pricing = await prisma.pricingRule.findFirst({
-    where: { vehicleType, isActive: true },
-  });
-
-  if (!pricing) {
-    // Default fallback
-    const fareEstimate = (3.0 + (distanceMeters / 1000) * 0.8 + (estimatedDurationSec / 60) * 0.2);
-    return { distanceMeters: Math.round(distanceMeters), estimatedDurationSec, fareEstimate: Math.round(fareEstimate * 100) / 100 };
-  }
-
-  const baseFare = pricing.baseFaire || 3.0;
-  const perKm = pricing.perKmRate || 0.8;
-  const perMin = pricing.perMinRate || 0.2;
-  const minFare = pricing.minFare || 3.0;
-
-  const distanceKm = distanceMeters / 1000;
-  const durationMin = estimatedDurationSec / 60;
-
-  let fare = baseFare + (distanceKm * perKm) + (durationMin * perMin);
-  fare = Math.max(fare, minFare);
-
-  return {
-    distanceMeters: Math.round(distanceMeters),
-    estimatedDurationSec,
-    fareEstimate: Math.round(fare * 100) / 100,
-  };
-}

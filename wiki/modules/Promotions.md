@@ -1,7 +1,7 @@
 ---
 title: Promotions
 status: draft
-last_updated: 2026-07-11
+last_updated: 2026-07-12
 parent_module: Promotions
 ---
 
@@ -46,14 +46,11 @@ src/
 
 ## Database
 
-Prisma models: see `apps/backend/prisma/schema.prisma` — relevant models documented inline.
+Prisma models: `apps/backend/prisma/schema.prisma` — relevant models: `Promotion`, `UsedPromotion`.
 
-```prisma
-model Xxx {
-  id String @id @default(cuid())
-  // ...
-}
-```
+**Promotion** — code definitions (type: PERCENTAGE/FIXED/FREE_RIDE, value, maxDiscount, maxUses, perUserLimit, validFrom/To, applicableVehicleTypes, minTripFare, isActive, cityId).
+
+**UsedPromotion** — per-user redemption record, unique constraint on `(promotionId, userId)`. Links to Trip via `tripId`.
 
 ## API
 
@@ -61,22 +58,42 @@ REST endpoints (versioned `/api/v1/...`):
 
 | Method | Path | Description |
 |--------|------|-------------|
-| GET | /api/v1/promotions | List |
-| POST | /api/v1/promotions | Create |
-| GET | /api/v1/promotions/:id | Detail |
-| PATCH | /api/v1/promotions/:id | Update |
-| DELETE | /api/v1/promotions/:id | Soft delete |
+| POST | /api/v1/promotions/validate | Rider: validate promo before trip (pre-lock) |
+| GET | /api/v1/promotions/lookup/:code | Public: check if code exists + is active |
+| GET | /api/v1/promotions | Admin: list all promos |
+| POST | /api/v1/promotions | Admin: create promo |
+| PATCH | /api/v1/promotions/:id | Admin: update |
+| DELETE | /api/v1/promotions/:id | Admin: soft-delete (isActive=false) |
+| POST | /api/v1/pricing/promo/validate | Fare estimate + promo validation combo |
 
 Errors follow [[../../APIStandards#error-format]].
 
+## Implementation
+
+**Service layer:** `apps/backend/src/services/promotions.service.ts`
+**Routes:** `apps/backend/src/routes/promotion.routes.ts`
+**Trip integration:** `apps/backend/src/routes/trip.routes.ts` (POST /trips accepts `promoCode`, validates, locks atomically via `$transaction`)
+
+**Business rules enforced (per wiki/BusinessRules.md):**
+- One promo per trip
+- Promo is LOCKED ONCE VALIDATED (not after trip completion) — `UsedPromotion` record created atomically with `Trip` in a `$transaction`
+- PERCENTAGE: X% off, capped at `maxDiscount`
+- FIXED: flat $$ off, capped at trip fare
+- FREE_RIDE: capped at $10
+- Max uses per user + global enforced
+- Vehicle type eligibility check
+- Min trip fare check
+- First-trip FREE_RIDE conflict (can't stack)
+- Global `usesCount` incremented atomically on lock
+
 ## State Machine
 
-Where applicable, the entity lifecycle is:
+Promo lifecycle (application-level, not DB state machine):
 
 ```
-NEW → ACTIVE → (TEMP_INACTIVE) → ARCHIVED → DELETED
-   ↓       ↓           ↓
- [audit logging of all transitions]
+INACTIVE → ACTIVE → LOCKED (UsedPromotion created) → REDEEMED (trip completed)
+                ↓
+            EXPIRED (validTo passed) / ARCHIVED (admin soft-delete)
 ```
 
 Triggers: explicit user actions, system events (cancellation, expiry), or scheduled jobs.

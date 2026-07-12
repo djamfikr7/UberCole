@@ -3,25 +3,21 @@
  *
  * Implements the MVP fare formula per wiki/BusinessRules.md:
  *
- *   Fare = (Base + DistanceKm × DistanceRate + TimeMin × TimeRate + BookingFee)
- *           × SurgeMultiplier
- *           × (1 - PromoDiscount)
+ *   RawFare = (Base + DistanceKm × DistanceRate + TimeMin × TimeRate + BookingFee + NightSurcharge)
+ *             × SurgeMultiplier
+ *             Then clamped to `minFare`.
  *
- * Then clamped to `minFare` (AFTER surge + promo, per industry standard).
+ * NOTE: Promo discounts are NOT applied here — call promotions.service.validatePromo
+ * separately after getting the raw fare. This keeps pricing and promotions concerns separated.
  *
  * Business rules enforced (see wiki/BusinessRules.md):
  *  - Surge capped at `maxSurgeMultiplier` (default 3.0x)
  *  - Surge disabled for new users (first 3 trips)
  *  - Night surcharge added to base if hour is within nightSurcharge window
- *  - Promo: PERCENTAGE (capped at maxDiscount), FIXED, or FREE_RIDE (capped $10)
- *  - One promo per trip
  *  - Booking fee is flat, added before surge
- *
- * Domain-only: no Fastify/HTTP, no Prisma directly. Callers pass the data in.
  */
 
-import type { PrismaClient } from '@prisma/client';
-import type { VehicleType } from '@prisma/client';
+import type { PrismaClient, VehicleType } from '@prisma/client';
 
 // ─── Types ───────────────────────────────────────────────────
 
@@ -33,10 +29,6 @@ export interface FareEstimateInput {
   vehicleType: VehicleType;
   /** Rider's trip count — surge is disabled for first 3 trips. */
   riderTripCount?: number;
-  /** Optional promo code to validate + apply. */
-  promoCode?: string;
-  /** Rider's userId — needed for promo per-user-limit check. */
-  userId?: string;
 }
 
 export interface FareEstimateResult {
@@ -131,7 +123,6 @@ function isPointInGeoJsonBbox(lat: number, lng: number, geojsonStr: string): boo
       type: string;
       coordinates: number[][][] | number[][][][];
     };
-    // Flatten all coordinates to find bbox
     const coords = flattenCoords(geo.coordinates);
     if (coords.length === 0) return false;
 
@@ -149,126 +140,38 @@ function isPointInGeoJsonBbox(lat: number, lng: number, geojsonStr: string): boo
   }
 }
 
-function flattenCoords(coords: unknown): number[][] {
-  const result: number[][] = [];
-  if (!Array.isArray(coords)) return result;
-  for (const item of coords) {
-    if (Array.isArray(item) && item.length >= 2 && typeof item[0] === 'number') {
-      result.push([item[0] as number, item[1] as number]);
-    } else if (Array.isArray(item)) {
-      result.push(...flattenCoords(item));
-    }
-  }
-  return result;
-}
-
-// ─── Promo validation ────────────────────────────────────────
-
-export type PromoResult =
-  | { valid: true; discountRate: number; fixedDiscount: number; promoId: string }
-  | { valid: false; error: string };
-
 /**
- * Validates a promo code and returns the discount rate (0-1) + fixed amount.
- *
- * Rules (per wiki/BusinessRules.md):
- *  - One promo per trip
- *  - PERCENTAGE: X% off, capped at maxDiscount
- *  - FIXED: flat $$ off
- *  - FREE_RIDE: first trip free, capped at $10
- *  - Max uses per user + global enforced
- *  - Promo locked once validated
+ * Recursively flattens GeoJSON coordinates into [lng, lat] pairs.
  */
-export async function validatePromo(
-  prisma: PrismaClient,
-  code: string,
-  userId: string,
-  tripFareBeforePromo: number,
-  vehicleType: VehicleType,
-): Promise<PromoResult> {
-  const promo = await prisma.promotion.findUnique({
-    where: { code },
-    include: { usedPromotions: { where: { userId } } },
-  });
-
-  if (!promo || !promo.isActive) {
-    return { valid: false, error: 'PROMO_NOT_FOUND' };
-  }
-
-  const now = new Date();
-  if (now < promo.validFrom || now > promo.validTo) {
-    return { valid: false, error: 'PROMO_EXPIRED' };
-  }
-
-  if (promo.usesCount >= promo.maxUses) {
-    return { valid: false, error: 'PROMO_MAX_USES_REACHED' };
-  }
-
-  if (promo.usedPromotions.length >= promo.perUserLimit) {
-    return { valid: false, error: 'PROMO_USER_LIMIT_REACHED' };
-  }
-
-  // Vehicle type eligibility
-  if (
-    promo.applicableVehicleTypes.length > 0 &&
-    !promo.applicableVehicleTypes.includes(vehicleType)
-  ) {
-    return { valid: false, error: 'PROMO_NOT_APPLICABLE_TO_VEHICLE' };
-  }
-
-  // Min trip fare check
-  if (promo.minTripFare && tripFareBeforePromo < Number(promo.minTripFare)) {
-    return { valid: false, error: 'PROMO_MIN_FARE_NOT_MET' };
-  }
-
-  switch (promo.type) {
-    case 'PERCENTAGE': {
-      const pct = Math.min(promo.value, 100) / 100;
-      let discount = tripFareBeforePromo * pct;
-      if (promo.maxDiscount) {
-        discount = Math.min(discount, Number(promo.maxDiscount));
+function flattenCoords(coords: number[][][] | number[][][][]): [number, number][] {
+  const result: [number, number][] = [];
+  function recurse(arr: number[] | number[][] | number[][][] | number[][][][]): void {
+    if (Array.isArray(arr)) {
+      if (arr.length > 0 && typeof arr[0] === 'number') {
+        // [lng, lat] pair
+        result.push([(arr as number[])[0], (arr as number[])[1]]);
+      } else {
+        for (const sub of arr as number[][]) {
+          recurse(sub);
+        }
       }
-      return {
-        valid: true,
-        discountRate: discount / tripFareBeforePromo,
-        fixedDiscount: 0,
-        promoId: promo.id,
-      };
     }
-    case 'FIXED': {
-      const discount = Math.min(promo.value, tripFareBeforePromo);
-      return {
-        valid: true,
-        discountRate: discount / tripFareBeforePromo,
-        fixedDiscount: discount,
-        promoId: promo.id,
-      };
-    }
-    case 'FREE_RIDE': {
-      const cap = 10; // wiki: capped at $10
-      const discount = Math.min(tripFareBeforePromo, cap);
-      return {
-        valid: true,
-        discountRate: discount / tripFareBeforePromo,
-        fixedDiscount: discount,
-        promoId: promo.id,
-      };
-    }
-    default:
-      return { valid: false, error: 'PROMO_UNKNOWN_TYPE' };
   }
+  recurse(coords);
+  return result;
 }
 
 // ─── Main fare calculation ───────────────────────────────────
 
 /**
- * Calculate a fare estimate per the MVP formula in wiki/BusinessRules.md.
+ * Calculate a raw fare estimate per the MVP formula in wiki/BusinessRules.md.
  *
- *   Fare = (Base + DistanceKm × DistanceRate + TimeMin × TimeRate + BookingFee + NightSurcharge)
- *           × SurgeMultiplier
- *           × (1 - PromoDiscount)
+ *   RawFare = (Base + DistanceKm × DistanceRate + TimeMin × TimeRate + BookingFee + NightSurcharge)
+ *             × SurgeMultiplier
+ *             Then clamped to `minFare`.
  *
- * Then clamped to `minFare` (AFTER surge + promo).
+ * NOTE: Promo discounts are NOT applied here — call promotions.service.validatePromo
+ * separately after getting the raw fare. This keeps pricing and promotions concerns separated.
  */
 export async function calculateFareEstimate(
   prisma: PrismaClient,
@@ -324,38 +227,13 @@ export async function calculateFareEstimate(
     surgeMultiplier = Math.max(surgeMultiplier, 1.0);
   }
 
-  // 5. Subtotal (pre-surge, pre-promo)
+  // 5. Subtotal and fare (no promo — promotions are applied by the caller)
   const subtotal = baseFare + distanceFare + timeFare + bookingFee + nightSurcharge;
   const surgeFareAdjustment = subtotal * (surgeMultiplier - 1.0);
   const afterSurge = subtotal * surgeMultiplier;
+  const fareEstimate = Math.max(afterSurge, minFare);
 
-  // 6. Promo
-  let promoDiscount = 0;
-  let promoCode: string | undefined;
-  if (input.promoCode && input.userId) {
-    const promo = await validatePromo(
-      prisma,
-      input.promoCode,
-      input.userId,
-      afterSurge,
-      vehicleType,
-    );
-    if (promo.valid) {
-      promoDiscount = promo.fixedDiscount > 0
-        ? promo.fixedDiscount
-        : afterSurge * promo.discountRate;
-      promoCode = input.promoCode;
-    }
-    // If invalid, we silently ignore — the estimate still returns without promo.
-    // The actual error surfaces on trip creation, not on estimate.
-  }
-
-  const afterPromo = Math.max(afterSurge - promoDiscount, 0);
-
-  // 7. Apply minFare (AFTER surge + promo)
-  const fareEstimate = Math.max(afterPromo, minFare);
-
-  // 8. Build breakdown
+  // 6. Build breakdown
   const breakdown: FareLineItem[] = [
     { label: 'Base fare', amount: round2(baseFare) },
     { label: `Distance (${distanceKm.toFixed(2)} km)`, amount: round2(distanceFare) },
@@ -371,10 +249,9 @@ export async function calculateFareEstimate(
       amount: round2(surgeFareAdjustment),
     });
   }
-  if (promoDiscount > 0) {
-    breakdown.push({ label: `Promo ${promoCode ?? ''}`, amount: -round2(promoDiscount) });
+  if (fareEstimate === minFare && afterSurge < minFare) {
+    breakdown.push({ label: 'Minimum fare applied', amount: 0 });
   }
-  breakdown.push({ label: 'Minimum fare floor', amount: round2(minFare) });
 
   return {
     distanceMeters: Math.round(distanceMeters),
@@ -387,8 +264,8 @@ export async function calculateFareEstimate(
     nightSurcharge: round2(nightSurcharge),
     surgeMultiplier,
     surgeFareAdjustment: round2(surgeFareAdjustment),
-    promoDiscount: round2(promoDiscount),
-    promoCode,
+    promoDiscount: 0,
+    promoCode: undefined,
     fareEstimate: round2(fareEstimate),
     minFare: round2(minFare),
     currency: 'USD',

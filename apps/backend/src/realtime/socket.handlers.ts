@@ -23,7 +23,7 @@ export function setupSocketHandlers(io: SocketIOServer, prisma: PrismaClient, re
     
     try {
       // Verify JWT (simplified — in production use fastify.jwt)
-      const decoded = JSON.parse(Buffer.from(token.split('.')[1], 'base64').toString());
+      const decoded = JSON.parse(Buffer.from((token.split(".")[1] ?? ""), "base64").toString());
       socket.data.userId = decoded.userId;
       socket.data.role = decoded.role;
       next();
@@ -109,7 +109,7 @@ export function setupSocketHandlers(io: SocketIOServer, prisma: PrismaClient, re
       const { tripId, status } = data;
       
       // Update trip
-      const trip = await prisma.trip.update({
+      await prisma.trip.update({
         where: { id: tripId },
         data: { status: status as any },
       });

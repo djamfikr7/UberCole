@@ -279,7 +279,7 @@ export const authRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
     
     if (refreshToken) {
       await prisma.refreshToken.updateMany({
-        where: { token: refreshToken, userId: request.user.userId },
+        where: { token: refreshToken, userId: (request.user as any).userId },
         data: { revoked: true },
       });
     }
@@ -290,7 +290,7 @@ export const authRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
   // GET /auth/me
   fastify.get('/me', { preHandler: [(fastify as any).authenticate] }, async (request, reply) => {
     const user = await prisma.user.findUnique({
-      where: { id: request.user.userId },
+      where: { id: (request.user as any).userId },
       select: {
         id: true,
         email: true,

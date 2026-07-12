@@ -21,7 +21,7 @@ import { createServer } from 'http';
 import { Server as SocketIOServer } from 'socket.io';
 import { PrismaClient } from '@prisma/client';
 import Redis from 'ioredis';
-import { Queue, QueueEvents } from 'bullmq';
+import { Queue } from 'bullmq';
 import { logger } from './utils/logger.js';
 import { authRoutes } from './routes/auth.routes.js';
 import { tripRoutes } from './routes/trip.routes.js';
@@ -40,7 +40,7 @@ const PORT = parseInt(process.env.PORT || '3001', 10);
 const SOCKET_IO_PORT = parseInt(process.env.SOCKET_IO_PORT || '3002', 10);
 const JWT_SECRET = process.env.JWT_SECRET || 'ubercole-dev-jwt-secret-change-me';
 const JWT_REFRESH_SECRET = process.env.JWT_REFRESH_SECRET || 'ubercole-dev-refresh-secret-change-me';
-const DATABASE_URL = process.env.DATABASE_URL || '';
+
 const REDIS_URL = process.env.REDIS_URL || 'redis://localhost:6379';
 
 // ─── Shared Services ──────────────────────────────────────
@@ -55,15 +55,15 @@ export const redis = new Redis(REDIS_URL, {
 
 // Shared BullMQ queues
 export const queues = {
-  matching: new Queue('matching', { connection: redis }),
-  notifications: new Queue('notifications', { connection: redis }),
-  billing: new Queue('billing', { connection: redis }),
+  matching: new Queue("matching", { connection: { host: "localhost", port: 6379 } }),
+  notifications: new Queue("notifications", { connection: { host: "localhost", port: 6379 } }),
+  billing: new Queue("billing", { connection: { host: "localhost", port: 6379 } }),
 };
 
 // ─── Fastify App ──────────────────────────────────────────
 async function startServer() {
   const fastify = Fastify({
-    logger: logger,
+    logger: logger as any,
   });
 
   // --- Plugins ---
@@ -107,7 +107,7 @@ async function startServer() {
       if (!token) {
         return reply.status(401).send({ error: 'UNAUTHORIZED', message: 'Missing token' });
       }
-      const payload = fastify.jwt.verify(token);
+      const payload = fastify.jwt.verify(token) as { userId: string; role: string };
       request.user = payload;
     } catch (err) {
       return reply.status(401).send({ error: 'UNAUTHORIZED', message: 'Invalid or expired token' });

@@ -174,7 +174,7 @@ model DriverProfile {
   
   // Vehicle (one driver can have multiple vehicles, active one is referenced)
   vehicles       Vehicle[]
-  activeVehicleId String?
+  activeVehicleId String? @unique
   activeVehicle   Vehicle? @relation("ActiveVehicle", fields: [activeVehicleId], references: [id])
   
   // Documents
@@ -192,6 +192,9 @@ model DriverProfile {
   ratingAvg      Float     @default(5.0)
   acceptanceRate Float    @default(0)
   cancellationRate Float @default(0)
+  
+  // Reverse: trips assigned to this driver
+  driverTrips      Trip[]      @relation("DriverTrips")
   
   // Schedule
   onlineHours    Json?
@@ -281,7 +284,7 @@ model Trip {
   riderId     String
   rider       User         @relation("RiderTrips", fields: [riderId], references: [id])
   driverId    String?
-  driver      DriverProfile? @relation(fields: [driverId], references: [id])
+  driver      DriverProfile? @relation("DriverTrips", fields: [driverId], references: [id])
   
   // Locations
   pickupLat       Float
@@ -474,6 +477,9 @@ model Promotion {
   
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
+
+  // Reverse relations
+  usedPromotions UsedPromotion[]
 
   @@index([code])
   @@index([validFrom, validTo, isActive])

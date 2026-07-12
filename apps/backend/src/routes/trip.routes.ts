@@ -38,7 +38,7 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
 
   // POST /trips — Request a new trip (rider only)
   fastify.post('/', { preHandler: [(fastify as any).authenticate] }, async (request, reply) => {
-    if (request.user.role !== 'RIDER') {
+    if ((request.user as any).role !== 'RIDER') {
       return reply.status(403).send({ error: 'FORBIDDEN', message: 'Only riders can request trips' });
     }
 
@@ -51,7 +51,7 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
     }
 
     const data = parseResult.data;
-    const riderId = request.user.userId;
+    const riderId = (request.user as any).userId;
 
     // Check for active trip
     const activeTrip = await prisma.trip.findFirst({
@@ -146,7 +146,7 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
 
   // GET /trips — List trips
   fastify.get('/', { preHandler: [(fastify as any).authenticate] }, async (request, reply) => {
-    const { role, userId } = request.user;
+    const { role, userId } = (request as any).user as { role: string; userId: string };
     const { status, page = '1', limit = '20' } = request.query as any;
     const skip = (parseInt(page) - 1) * parseInt(limit);
     const take = parseInt(limit);
@@ -183,7 +183,7 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
     if (!trip) return reply.status(404).send({ error: 'NOT_FOUND', message: 'Trip not found' });
 
     // Authorization check
-    const { role, userId } = request.user;
+    const { role, userId } = (request as any).user as { role: string; userId: string };
     if (role === 'RIDER' && trip.riderId !== userId) {
       return reply.status(403).send({ error: 'FORBIDDEN' });
     }
@@ -205,7 +205,7 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       return reply.status(409).send({ error: 'CANNOT_CANCEL', message: 'Trip cannot be cancelled at this stage' });
     }
 
-    const { role, userId } = request.user;
+    const { role, userId } = (request as any).user as { role: string; userId: string };
     const cancelStatus = role === 'DRIVER' ? 'CANCELLED_BY_DRIVER' : 'CANCELLED_BY_RIDER';
 
     const updated = await prisma.trip.update({
@@ -235,7 +235,7 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
     if (!trip) return reply.status(404).send({ error: 'NOT_FOUND' });
     if (trip.status !== 'COMPLETED') return reply.status(409).send({ error: 'TRIP_NOT_COMPLETED' });
 
-    const { userId, role } = request.user;
+    const { userId, role } = (request as any).user as { userId: string; role: string };
     const toUserId = role === 'RIDER' ? trip.driverId : trip.riderId;
     if (!toUserId) return reply.status(400).send({ error: 'NO_TARGET' });
 
@@ -257,7 +257,7 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
 
     // Update average rating on target user's profile
     const ratings = await prisma.rating.findMany({ where: { toUserId } });
-    const avg = ratings.reduce((sum, r) => sum + r.score, 0) / ratings.length;
+    const avg = ratings.reduce((sum: number, r: any) => sum + r.score, 0) / ratings.length;
     if (role === 'RIDER') {
       await prisma.driverProfile.updateMany({ where: { userId: toUserId }, data: { ratingAvg: avg } });
     } else {

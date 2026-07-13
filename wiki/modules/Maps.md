@@ -1,7 +1,7 @@
 ---
 title: Maps
 status: draft
-last_updated: 2026-07-11
+last_updated: 2026-07-13
 parent_module: Maps
 ---
 
@@ -57,17 +57,25 @@ model Xxx {
 
 ## API
 
-REST endpoints (versioned `/api/v1/...`):
+REST endpoints (versioned `/api/v1/maps/...`):
 
-| Method | Path | Description |
-|--------|------|-------------|
-| GET | /api/v1/maps | List |
-| POST | /api/v1/maps | Create |
-| GET | /api/v1/maps/:id | Detail |
-| PATCH | /api/v1/maps/:id | Update |
-| DELETE | /api/v1/maps/:id | Soft delete |
+| Method | Path | Description | Auth |
+|--------|------|-------------|------|
+| GET | /api/v1/maps/geocode?q=...&limit=5&lang=en | Forward geocode (address → coords) | Public |
+| GET | /api/v1/maps/geocode?lat=&lon=&reverse=1 | Reverse geocode (coords → address) | Public |
+| POST | /api/v1/maps/route | Route between two points (OSRM) | Public |
 
-Errors follow [[../../APIStandards#error-format]].
+### POST /maps/route body
+```json
+{ "fromLat": 40.7128, "fromLon": -74.006, "toLat": 40.75, "toLon": -73.97 }
+```
+Response: `{ "distanceMeters": 5300, "durationSeconds": 480 }`
+
+### Environment variables
+- `PHOTON_URL` (default `http://localhost:4000`) — Photon geocoder endpoint
+- `OSRM_URL` (default `http://localhost:5000`) — OSRM routing endpoint
+
+Both services are defined in `infrastructure/docker-compose.yml`.
 
 ## State Machine
 

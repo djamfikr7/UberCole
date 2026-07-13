@@ -1,7 +1,7 @@
 ---
 title: UberCole Wiki Index
-status: draft
-last_updated: 2026-07-11
+last_updated: 2026-07-13
+status: living
 ---
 
 # UberCole Wiki — Source of Truth

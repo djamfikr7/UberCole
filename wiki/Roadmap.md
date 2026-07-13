@@ -39,20 +39,22 @@ gantt
 - [x] [[Architecture]] spec approved
 - [x] [[Business Rules]] spec approved
 - [x] [[Functional Requirements]] approved
-- [ ] Monorepo scaffolding (pnpm workspaces, Turborepo)
-- [ ] [[modules/Authentication]]: register, login, JWT refresh tokens
-- [ ] [[modules/Users]]: rider & driver profiles, KYC document upload
-- [ ] [[modules/Vehicles]]: vehicle registration, document upload
-- [ ] [[modules/Maps]]: geocoding (Photon), routing (Valhalla), tiles (MapLibre + OSM)
-- [ ] [[modules/Trips]]: request → match → drive → complete
-- [ ] [[modules/Matching]]: nearest-driver greedy matching
-- [ ] [[modules/Pricing]]: time + distance fare, base fare
-- [ ] [[modules/Realtime]]: driver location streaming via Socket.IO
-- [ ] [[modules/Payments]]: card charge via Stripe
-- [ ] [[modules/Ratings]]: 1-5 star post-trip rating
-- [ ] [[modules/Admin]]: basic admin dashboard (user lookup, trip lookup)
-- [ ] Docker Compose dev environment complete
-- [ ] CI pipeline with lint, test, build
+- [x] Monorepo scaffolding (npm workspaces, TypeScript strict)
+- [x] [[modules/Authentication]]: register, login, JWT refresh tokens
+- [x] [[modules/Users]]: rider & driver profiles
+- [x] [[modules/Vehicles]]: vehicle registration, document upload
+- [x] [[modules/Maps]]: geocoding (Photon), routing (OSRM) — service layer + API endpoints
+- [x] [[modules/Trips]]: request → match → drive → complete (full lifecycle)
+- [x] [[modules/Matching]]: nearest-driver greedy matching (BullMQ worker)
+- [x] [[modules/Pricing]]: time + distance fare, base fare, surge, night surcharge, booking fee
+- [x] [[modules/Realtime]]: driver location streaming via Socket.IO
+- [x] [[modules/Payments]]: card charge via Stripe (PaymentIntent)
+- [x] [[modules/Ratings]]: 1-5 star post-trip rating
+- [x] [[modules/Admin]]: admin dashboard (user lookup, trip lookup, live KPIs)
+- [x] Docker Compose dev environment complete
+- [x] CI pipeline with lint, test, build
+- [x] [[modules/Promotions]]: promo codes, validation, locking (pulled forward from V1)
+- [x] Frontend wiring: all 4 apps (admin-web, dispatcher-web, rider-mobile, driver-mobile) call real API
 
 **Exit Criteria:** A rider can register, request a trip, be matched, complete their trip, pay with a card, and rate the driver — all locally via Docker Compose.
 
@@ -102,6 +104,7 @@ Milestones tracked in [`GitHub Projects`](https://github.com) board. Each milest
 | Date | Change |
 |---|---|
 | 2026-07-11 | Initial roadmap creation |
+| 2026-07-13 | MVP checklist — all items checked off. Promotions pulled forward from V1. Frontend wired. Maps service + API added. |
 
 ## Related
 

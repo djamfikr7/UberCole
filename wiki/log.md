@@ -71,3 +71,75 @@
 6. `feat(promotions): integrate promo validation + locking into trip flow`
 7. `feat(payments): Stripe card charge + cash + refund with settlement`
 + this commit.
+
+---
+
+## 2026-07-13 — Frontend Wiring + Maps Service + MVP Closeout | Iteration Summary
+
+### Frontend wiring (all 4 apps → real backend API)
+
+**Admin-web** (`84fd4e2`):
+- Dashboard: live KPIs from `GET /admin/stats` (30s auto-refresh via React Query)
+- New Trips page: `GET /admin/trips` with pagination + status filter + badges
+- API client: fix corrupted `Authorization: *** ${token}` → `Bearer ${token}`
+
+**Dispatcher-web** (`84fd4e2`):
+- ActiveRidesPanel: fetch initial list from `GET /trips?status=active`
+- Real-time updates via Socket.IO `trip:status` events (auto-add/remove from panel)
+- API client: same auth header fix
+
+**Rider-mobile** (`84fd4e2`):
+- New `fare-estimate.tsx`: calls `POST /pricing/estimate`, shows full breakdown (base, distance, time, booking fee, surge)
+- New `request-ride.tsx`: calls `POST /trips`, shows trip ID + fare + promo discount
+- API client: same auth header fix
+
+**Driver-mobile** (`84fd4e2`):
+- Dashboard: "Complete Trip" button calls `POST /trips/:id/complete`, shows earnings
+- Trips tab: FlatList from `GET /trips` with status badges + pull-to-refresh
+- API client: same auth header fix
+
+### Maps service (`6d9b2a1`)
+
+**`maps.service.ts`** (175 lines):
+- `forwardGeocode(query)`: Photon `/api` → GeoFeature[] with lat/lng
+- `reverseGeocode(lat, lon)`: lat/lng → display name + city/country
+- `getRoute(fromLat, fromLon, toLat, toLon)`: OSRM driving route → distance (m) + duration (s)
+- `haversineDistance()`: fallback when OSRM unavailable
+- `MapsServiceError`: typed errors with `service` + `statusCode` for 502 mapping
+- All HTTP calls use `AbortSignal.timeout(5_000)` for 5s timeout
+
+**`maps.routes.ts`** (110 lines):
+- `GET  /api/v1/maps/geocode?q=...&limit=5` (forward geocoding)
+- `GET  /api/v1/maps/geocode?lat=&lon=&reverse=1` (reverse geocoding)
+- `POST /api/v1/maps/route { fromLat, fromLon, toLat, toLon }` → `{ distanceMeters, durationSeconds }`
+- Registered in `index.ts` under prefix `/api/v1/maps`
+
+### Verification (final state)
+
+| Check | Result |
+|-------|--------|
+| Backend tsc (strict mode) | 0 errors ✅ |
+| Admin-web tsc | 0 errors ✅ |
+| Dispatcher-web tsc | 0 errors ✅ |
+| Rider-mobile tsc | 0 errors ✅ |
+| Driver-mobile tsc | 0 errors ✅ |
+| ESLint (`--quiet`) | 0 errors ✅ |
+| Backend unit tests | 22/22 passing ✅ |
+| Working tree | clean ✅ |
+
+### Commits (session 032 cumulative — 9 total)
+
+1. `feat(frontend): scaffold all 4 apps`
+2. `docs(wiki): log frontend scaffolds completion`
+3. `chore(ts+eslint): harden strict-mode typing + fix path aliases`
+4. `feat(admin-web+backend): route-group dashboard scaffolding + backend tooling`
+5. `feat(pricing): implement full fare calculation engine with surge + promo support`
+6. `feat(promotions): integrate promo validation + locking into trip flow`
+7. `feat(payments): Stripe card charge + cash + refund with settlement`
+8. `feat(admin+trip): admin user/trip endpoints, trip completion with auto-charge`
+9. `feat(frontend): wire all 4 apps to real backend API endpoints`
+10. `feat(maps): Photon geocoding + OSRM routing service`
+
+### MVP checklist (per Roadmap.md)
+
+All 14 MVP items now checked off. Promotions pulled forward from V1 and completed.

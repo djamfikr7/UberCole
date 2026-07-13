@@ -8,7 +8,7 @@
 
 import { z } from 'zod';
 
-const PHOTON_URL = process.env.PHOTON_URL ?? 'http://localhost:4000';
+const PHOTON_URL = process.env.PHOTON_URL ?? 'http://localhost:2322';
 const OSRM_URL = process.env.OSRM_URL ?? 'http://localhost:5000';
 
 // ─── Types ────────────────────────────────────────────────────────────────────

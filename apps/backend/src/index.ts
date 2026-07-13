@@ -22,7 +22,6 @@ import { Server as SocketIOServer } from 'socket.io';
 import { PrismaClient } from '@prisma/client';
 import Redis from 'ioredis';
 import { Queue } from 'bullmq';
-import { logger } from './utils/logger.js';
 import { authRoutes } from './routes/auth.routes.js';
 import { tripRoutes } from './routes/trip.routes.js';
 import { userRoutes } from './routes/user.routes.js';
@@ -66,7 +65,9 @@ export const queues = {
 // ─── Fastify App ──────────────────────────────────────────
 async function startServer() {
   const fastify = Fastify({
-    logger: logger as any,
+    logger: {
+      level: process.env.LOG_LEVEL || 'info',
+    },
   });
 
   // --- Plugins ---
@@ -143,8 +144,8 @@ async function startServer() {
 
   // --- Start HTTP ---
   await fastify.listen({ port: PORT, host: '0.0.0.0' });
-  logger.info(`🚀 UberCole API running on http://localhost:${PORT}`);
-  logger.info(`📚 API docs at http://localhost:${PORT}/docs`);
+  fastify.log.info(`🚀 UberCole API running on http://localhost:${PORT}`);
+  fastify.log.info(`📚 API docs at http://localhost:${PORT}/docs`);
 
   // --- Socket.IO (separate port) ---
   const httpServer = createServer();
@@ -156,12 +157,13 @@ async function startServer() {
   });
   setupSocketHandlers(io, prisma, redis);
   httpServer.listen(SOCKET_IO_PORT, () => {
-    logger.info(`🔌 Socket.IO realtime server on http://localhost:${SOCKET_IO_PORT}`);
+    fastify.log.info(`🔌 Socket.IO realtime server on http://localhost:${SOCKET_IO_PORT}`);
   });
 
   // --- Graceful Shutdown ---
   const shutdown = async (signal: string) => {
-    logger.info(`${signal} received, shutting down gracefully...`);
+    // eslint-disable-next-line no-console
+    console.log(`${signal} received, shutting down gracefully...`);
     await fastify.close();
     await prisma.$disconnect();
     await redis.quit();
@@ -173,6 +175,7 @@ async function startServer() {
 }
 
 startServer().catch((err) => {
-  logger.error('Failed to start server:', err);
+  // eslint-disable-next-line no-console
+  console.error('Failed to start server:', err);
   process.exit(1);
 });

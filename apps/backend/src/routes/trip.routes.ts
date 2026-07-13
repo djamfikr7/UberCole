@@ -311,7 +311,16 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
     if (trip.status !== 'COMPLETED') return reply.status(409).send({ error: 'TRIP_NOT_COMPLETED' });
 
     const { userId, role } = request.user as { userId: string; role: string };
-    const toUserId = role === 'RIDER' ? trip.driverId : trip.riderId;
+    let toUserId: string | null = null;
+    if (role === 'RIDER') {
+      // driverId on Trip is a DriverProfile.id; Rating.toUserId must be a User.id
+      const driverProfile = trip.driverId
+        ? await prisma.driverProfile.findUnique({ where: { id: trip.driverId }, select: { userId: true } })
+        : null;
+      toUserId = driverProfile?.userId ?? null;
+    } else {
+      toUserId = trip.riderId;
+    }
     if (!toUserId) return reply.status(400).send({ error: 'NO_TARGET' });
 
     const existing = await prisma.rating.findFirst({ where: { tripId: id, fromUserId: userId } });

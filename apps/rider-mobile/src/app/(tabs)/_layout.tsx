@@ -48,6 +48,18 @@ export default function TabsLayout() {
         }}
       />
       <Tabs.Screen
+        name="fare-estimate"
+        options={{
+          title: 'Fare',
+        }}
+      />
+      <Tabs.Screen
+        name="request-ride"
+        options={{
+          title: 'Request',
+        }}
+      />
+      <Tabs.Screen
         name="trips"
         options={{
           title: 'Trips',

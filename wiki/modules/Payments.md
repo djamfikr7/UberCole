@@ -1,7 +1,7 @@
 ---
 title: Payments
 status: draft
-last_updated: 2026-07-11
+last_updated: 2026-07-12
 parent_module: Payments
 ---
 
@@ -46,14 +46,9 @@ src/
 
 ## Database
 
-Prisma models: see `apps/backend/prisma/schema.prisma` — relevant models documented inline.
+Prisma models: `apps/backend/prisma/schema.prisma` — relevant models: `Payment`.
 
-```prisma
-model Xxx {
-  id String @id @default(cuid())
-  // ...
-}
-```
+**Payment** — linked to Trip (unique `tripId`). Fields: `method` (PaymentMethod), `status` (PaymentStatus: PENDING/PROCESSING/SUCCESS/FAILED/REFUNDED), `amount`, `currency`, `provider` (e.g. 'stripe'), `providerPaymentId`, `providerResponse` (JSON), `driverEarning`, `platformFee`, `failedReason`.
 
 ## API
 
@@ -61,13 +56,29 @@ REST endpoints (versioned `/api/v1/...`):
 
 | Method | Path | Description |
 |--------|------|-------------|
-| GET | /api/v1/payments | List |
-| POST | /api/v1/payments | Create |
-| GET | /api/v1/payments/:id | Detail |
-| PATCH | /api/v1/payments/:id | Update |
-| DELETE | /api/v1/payments/:id | Soft delete |
+| POST | /api/v1/payments/charge | Charge a completed trip (rider or system) |
+| POST | /api/v1/payments/webhook | Stripe webhook handler (no auth, raw body) |
+| GET | /api/v1/payments/:tripId | Get payment summary for a trip |
+| POST | /api/v1/payments/:tripId/refund | Admin: refund a trip payment |
 
 Errors follow [[../../APIStandards#error-format]].
+
+## Implementation
+
+**Service layer:** `apps/backend/src/services/payments.service.ts`
+**Routes:** `apps/backend/src/routes/payment.routes.ts`
+**Tests:** `apps/backend/src/services/payments.service.test.ts` (Vitest, 9 tests)
+
+**Payment methods:**
+- **CARD** — Stripe PaymentIntent (create + optional confirm). Webhook updates status to SUCCESS/FAILED.
+- **CASH** — driver-collected. Payment record created as PENDING; driver confirms on app.
+- **WALLET** — V1 stub (deduction from wallet balance not yet wired).
+
+**Settlement:** Driver gets 75% of `fareFinal`, platform keeps 25%.
+
+**Idempotency:** If a Payment already exists with status SUCCESS, `chargeTrip` returns `PAYMENT_ALREADY_PROCESSED`.
+
+**Refunds:** `refundTrip` creates a Stripe refund if the original was a card charge. Sets Payment + Trip status to REFUNDED.
 
 ## State Machine
 

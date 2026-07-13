@@ -29,6 +29,7 @@ import { userRoutes } from './routes/user.routes.js';
 import { driverRoutes } from './routes/driver.routes.js';
 import { pricingRoutes } from './routes/pricing.routes.js';
 import { promotionRoutes } from './routes/promotion.routes.js';
+import { paymentRoutes } from './routes/payment.routes.js';
 import { walletRoutes } from './routes/wallet.routes.js';
 import { ratingRoutes } from './routes/rating.routes.js';
 import { adminRoutes } from './routes/admin.routes.js';
@@ -132,6 +133,7 @@ async function startServer() {
   await fastify.register(tripRoutes, { prefix: '/api/v1/trips' });
   await fastify.register(pricingRoutes, { prefix: '/api/v1/pricing' });
   await fastify.register(promotionRoutes, { prefix: '/api/v1/promotions' });
+  await fastify.register(paymentRoutes, { prefix: '/api/v1/payments' });
   await fastify.register(walletRoutes, { prefix: '/api/v1/wallet' });
   await fastify.register(ratingRoutes, { prefix: '/api/v1/ratings' });
   await fastify.register(adminRoutes, { prefix: '/api/v1/admin' });

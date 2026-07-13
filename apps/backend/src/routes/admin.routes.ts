@@ -17,10 +17,14 @@ const suspendUserSchema = z.object({
 });
 
 export const adminRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) => {
-  const { prisma } = fastify as any;
+  const { prisma } = fastify as unknown as {
+    prisma: import('@prisma/client').PrismaClient;
+    authorize: (roles: string[]) => (req: unknown) => void;
+  };
+  const authorize = (fastify as unknown as { authorize: (roles: string[]) => (req: unknown) => void }).authorize;
 
   // GET /admin/users — list all users
-  fastify.get('/users', { preHandler: [(fastify as any).authorize(['ADMIN'])] }, async (request, reply) => {
+  fastify.get('/users', { preHandler: [authorize(['ADMIN'])] }, async (request, reply) => {
     const { page = '1', limit = '50', role, status, q } = request.query as any;
     const skip = (parseInt(page) - 1) * parseInt(limit);
     const where: any = {};
@@ -33,6 +37,53 @@ export const adminRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
       prisma.user.count({ where }),
     ]);
     return reply.send({ users, pagination: { page: parseInt(page), limit: parseInt(limit), total, pages: Math.ceil(total / parseInt(limit)) } });
+  });
+
+  // GET /admin/users/:id — user detail with latest trips
+  fastify.get('/users/:id', { preHandler: [authorize(['ADMIN'])] }, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const user = await prisma.user.findUnique({
+      where: { id },
+      include: {
+        riderProfile: true,
+        driverProfile: { include: { activeVehicle: true } },
+      },
+    });
+    if (!user) return reply.status(404).send({ error: 'NOT_FOUND' });
+
+    const recentTrips = await prisma.trip.findMany({
+      where: { OR: [{ riderId: id }, { driverId: id }] },
+      take: 10,
+      orderBy: { requestedAt: 'desc' },
+    });
+
+    return reply.send({ user, recentTrips });
+  });
+
+  // GET /admin/trips — all trips (unfiltered admin view)
+  fastify.get('/trips', { preHandler: [authorize(['ADMIN'])] }, async (request, reply) => {
+    const { page = '1', limit = '50', status } = request.query as { page?: string; limit?: string; status?: string };
+    const skip = (parseInt(page ?? '1') - 1) * parseInt(limit ?? '50');
+    const take = parseInt(limit ?? '50');
+
+    const where: Record<string, unknown> = {};
+    if (status) where.status = status;
+
+    const [trips, total] = await Promise.all([
+      prisma.trip.findMany({
+        where,
+        skip,
+        take,
+        orderBy: { requestedAt: 'desc' },
+        include: {
+          rider: { select: { fullName: true, phone: true } },
+          payment: { select: { amount: true, status: true, method: true } },
+        },
+      }),
+      prisma.trip.count({ where }),
+    ]);
+
+    return reply.send({ trips, pagination: { page: parseInt(page ?? '1'), limit: take, total, pages: Math.ceil(total / take) } });
   });
 
   // POST /admin/users/:id/suspend

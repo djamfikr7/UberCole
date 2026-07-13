@@ -235,6 +235,45 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
     return reply.send({ trip });
   });
 
+  // POST /trips/:id/complete — Complete a trip (driver only)
+  fastify.post('/:id/complete', { preHandler: [authenticate] }, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const trip = await prisma.trip.findUnique({ where: { id } });
+    if (!trip) return reply.status(404).send({ error: 'NOT_FOUND', message: 'Trip not found' });
+    if (trip.status !== 'IN_PROGRESS') {
+      return reply.status(409).send({ error: 'CANNOT_COMPLETE', message: 'Trip must be IN_PROGRESS to complete' });
+    }
+
+    const { role, userId } = request.user as { role: string; userId: string };
+    if (role !== 'DRIVER') {
+      return reply.status(403).send({ error: 'FORBIDDEN', message: 'Only drivers can complete trips' });
+    }
+    const driverProfile = await prisma.driverProfile.findUnique({ where: { userId } });
+    if (!driverProfile || driverProfile.id !== trip.driverId) {
+      return reply.status(403).send({ error: 'FORBIDDEN', message: 'Not your trip' });
+    }
+
+    const completedTrip = await prisma.trip.update({
+      where: { id },
+      data: { status: 'COMPLETED', completedAt: new Date() },
+    });
+
+    // Auto-charge: trigger payment (card trips charge immediately, cash marked PENDING)
+    const { chargeTrip } = await import('../services/payments.service.js');
+    const chargeResult = await chargeTrip(prisma, {
+      tripId: id,
+      amount: Number(completedTrip.fareEstimate),
+      paymentMethod: completedTrip.paymentMethod,
+    });
+
+    return reply.send({
+      trip: completedTrip,
+      payment: 'error' in chargeResult
+        ? { status: 'pending', note: chargeResult.message }
+        : { status: chargeResult.status, driverEarning: chargeResult.driverEarning },
+    });
+  });
+
   // POST /trips/:id/cancel — Cancel trip
   fastify.post('/:id/cancel', { preHandler: [authenticate] }, async (request, reply) => {
     const { id } = request.params as { id: string };

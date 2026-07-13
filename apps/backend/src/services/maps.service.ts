@@ -1,0 +1,257 @@
+/**
+ * maps.service.ts — Geocoding (Photon) and Routing (OSRM) integration.
+ *
+ * Photon ( Nominatim-compatible ): forward geocode (address → lat/lng)
+ *   and reverse geocode (lat/lng → address).
+ * OSRM: route between two coordinates → distance (m) + duration (s).
+ */
+
+import { z } from 'zod';
+
+const PHOTON_URL = process.env.PHOTON_URL ?? 'http://localhost:4000';
+const OSRM_URL = process.env.OSRM_URL ?? 'http://localhost:5000';
+
+// ─── Types ────────────────────────────────────────────────────────────────────
+
+export interface GeoFeature {
+  type: 'Feature';
+  geometry: { type: 'Point'; coordinates: [number, number] };
+  properties: {
+    name: string;
+    city?: string;
+    state?: string;
+    country?: string;
+    countrycode?: string;
+    postcode?: string;
+  };
+}
+
+export interface GeocodeResult {
+  query: string;
+  hits: GeoFeature[];
+}
+
+export interface ReverseGeocodeResult {
+  lat: number;
+  lon: number;
+  displayName: string;
+  city?: string;
+  country?: string;
+}
+
+export interface RouteResult {
+  distanceMeters: number;
+  durationSeconds: number;
+  geometry?: string; // encoded polyline
+}
+
+// ─── Schemas (for Zod parsing) ─────────────────────────────────────────────────
+
+const photonFeatureSchema = z.object({
+  geometry: z.object({
+    coordinates: z.tuple([z.number(), z.number()]),
+  }),
+  properties: z.object({
+    name: z.string(),
+    city: z.string().optional(),
+    state: z.string().optional(),
+    country: z.string().optional(),
+    countrycode: z.string().optional(),
+    postcode: z.string().optional(),
+  }),
+});
+
+const photonResponseSchema = z.object({
+  type: z.literal('FeatureCollection'),
+  features: z.array(photonFeatureSchema),
+});
+
+const osrmRouteSchema = z.object({
+  distance: z.number(),
+  duration: z.number(),
+  geometry: z.string().optional(),
+});
+
+const osrmResponseSchema = z.object({
+  code: z.literal('Ok'),
+  routes: z.array(osrmRouteSchema),
+});
+
+// ─── Error type ───────────────────────────────────────────────────────────────
+
+export class MapsServiceError extends Error {
+  constructor(
+    message: string,
+    public readonly service: 'photon' | 'osrm',
+    public readonly statusCode?: number,
+  ) {
+    super(message);
+    this.name = 'MapsServiceError';
+  }
+}
+
+// ─── Geocoding ───────────────────────────────────────────────────────────────
+
+/**
+ * Forward geocode: free-text address → sorted list of GeoFeature hits.
+ * Respects `limit` (default 5) and `lang` (default 'en').
+ */
+export async function forwardGeocode(
+  query: string,
+  opts: { limit?: number; lang?: string; layer?: string } = {},
+): Promise<GeocodeResult> {
+  const { limit = 5, lang = 'en', layer } = opts;
+  const params = new URLSearchParams({ q: query, limit: String(limit), lang });
+  if (layer) params.set('layer', layer);
+
+  const url = `${PHOTON_URL}/api/1/lookup?${params}`;
+  let data: unknown;
+  try {
+    const res = await fetch(url, { signal: AbortSignal.timeout(5_000) });
+    if (!res.ok) {
+      throw new MapsServiceError(`Photon returned ${res.status}`, 'photon', res.status);
+    }
+    data = await res.json();
+  } catch (err) {
+    if (err instanceof MapsServiceError) throw err;
+    throw new MapsServiceError(`Photon unreachable: ${String(err)}`, 'photon');
+  }
+
+  const parsed = photonResponseSchema.safeParse(data);
+  if (!parsed.success) {
+    throw new MapsServiceError('Photon response shape unexpected', 'photon');
+  }
+
+  return {
+    query,
+    hits: parsed.data.features.map((f) => ({
+      type: 'Feature' as const,
+      geometry: { type: 'Point' as const, coordinates: f.geometry.coordinates as [number, number] },
+      properties: {
+        name: f.properties.name,
+        city: f.properties.city,
+        state: f.properties.state,
+        country: f.properties.country,
+        countrycode: f.properties.countrycode,
+        postcode: f.properties.postcode,
+      },
+    })),
+  };
+}
+
+/**
+ * Reverse geocode: lat/lng → human-readable address.
+ */
+export async function reverseGeocode(lat: number, lon: number): Promise<ReverseGeocodeResult> {
+  // Photon /lookup endpoint for reverse (by bbox around point)
+  // Use a tight bbox (±0.005°) around the point to get the nearest feature.
+  const bbox = `${lon - 0.005},${lat - 0.005},${lon + 0.005},${lat + 0.005}`;
+  const params = new URLSearchParams({
+    q: 'node',
+    bbox,
+    limit: '1',
+    lang: 'en',
+  });
+
+  const url = `${PHOTON_URL}/api/1/lookup?${params}`;
+  let data: unknown;
+  try {
+    const res = await fetch(url, { signal: AbortSignal.timeout(5_000) });
+    if (!res.ok) {
+      throw new MapsServiceError(`Photon returned ${res.status}`, 'photon', res.status);
+    }
+    data = await res.json();
+  } catch (err) {
+    if (err instanceof MapsServiceError) throw err;
+    throw new MapsServiceError(`Photon unreachable: ${String(err)}`, 'photon');
+  }
+
+  const parsed = photonResponseSchema.safeParse(data);
+  if (!parsed.success || parsed.data.features.length === 0) {
+    // Fall back to a plain reverse response
+    return { lat, lon, displayName: `${lat.toFixed(6)}, ${lon.toFixed(6)}` };
+  }
+
+  const hit = parsed.data.features[0];
+  const [hitLon, hitLat] = hit.geometry.coordinates;
+  const props = hit.properties;
+  const parts = [
+    props.name,
+    props.city,
+    props.state,
+    props.country,
+  ].filter(Boolean);
+
+  return {
+    lat: hitLat,
+    lon: hitLon,
+    displayName: parts.join(', ') || `${lat.toFixed(6)}, ${lon.toFixed(6)}`,
+    city: props.city,
+    country: props.country,
+  };
+}
+
+// ─── Routing ──────────────────────────────────────────────────────────────────
+
+/**
+ * Get route between two points via OSRM (driving profile).
+ * Returns distance in metres and duration in seconds.
+ */
+export async function getRoute(
+  fromLat: number,
+  fromLon: number,
+  toLat: number,
+  toLon: number,
+): Promise<RouteResult> {
+  const url =
+    `${OSRM_URL}/route/v1/driving/${fromLon},${fromLat};${toLon},${toLat}` +
+    `?overview=simplified&geometries=polyline`;
+
+  let data: unknown;
+  try {
+    const res = await fetch(url, { signal: AbortSignal.timeout(5_000) });
+    if (!res.ok) {
+      throw new MapsServiceError(`OSRM returned ${res.status}`, 'osrm', res.status);
+    }
+    data = await res.json();
+  } catch (err) {
+    if (err instanceof MapsServiceError) throw err;
+    throw new MapsServiceError(`OSRM unreachable: ${String(err)}`, 'osrm');
+  }
+
+  const parsed = osrmResponseSchema.safeParse(data);
+  if (!parsed.success || parsed.data.routes.length === 0) {
+    const code = (data as { code?: string })?.code;
+    throw new MapsServiceError(
+      code === 'NoRoute' ? 'No route found between the two points' : 'OSRM response unexpected',
+      'osrm',
+    );
+  }
+
+  const route = parsed.data.routes[0];
+  return {
+    distanceMeters: route.distance,
+    durationSeconds: route.duration,
+    geometry: route.geometry,
+  };
+}
+
+/**
+ * Estimate fare distance between two lat/lng points using haversine.
+ * Used as fallback when OSRM is unavailable.
+ */
+export function haversineDistance(
+  lat1: number,
+  lon1: number,
+  lat2: number,
+  lon2: number,
+): number {
+  const R = 6_371_000; // Earth radius in metres
+  const toRad = (d: number) => (d * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLon = toRad(lon2 - lon1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}

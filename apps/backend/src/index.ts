@@ -73,7 +73,14 @@ async function startServer() {
   // --- Plugins ---
   await fastify.register(helmet);
   await fastify.register(cors, {
-    origin: process.env.CORS_ORIGIN?.split(',') || ['http://localhost:3000', 'http://localhost:8081', 'http://localhost:8082'],
+    origin: process.env.CORS_ORIGIN?.split(',') || [
+      'http://localhost:3000',  // admin-web
+      'http://localhost:3010',  // dispatcher-web
+      'http://localhost:3030',  // rider-mobile (expo web)
+      'http://localhost:3031',  // driver-mobile (expo web)
+      'http://localhost:8081',  // rider-mobile (expo go)
+      'http://localhost:8082',  // driver-mobile (expo go)
+    ],
     credentials: true,
   });
   await fastify.register(jwt, {

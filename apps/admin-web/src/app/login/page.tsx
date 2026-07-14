@@ -17,9 +17,13 @@ export default function LoginPage() {
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     try {
+      console.log('[LOGIN] attempting login with', { email });
       await login({ email, password });
+      console.log('[LOGIN] success, navigating to /');
       router.push('/');
-    } catch { /* error rendered from store */ }
+    } catch (err) {
+      console.error('[LOGIN] failed:', err);
+    }
   }
 
   return (

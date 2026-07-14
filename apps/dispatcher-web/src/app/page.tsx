@@ -1,3 +1,5 @@
+'use client';
+
 import dynamic from 'next/dynamic';
 
 const DispatchMap = dynamic(() => import('@/components/dispatch-map').then((m) => m.DispatchMap), {

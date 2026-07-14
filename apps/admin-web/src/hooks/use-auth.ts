@@ -31,6 +31,8 @@ export const useAuth = create<AuthState>((set) => ({
       if (typeof window !== 'undefined') {
         localStorage.setItem('access_token', res.accessToken);
         localStorage.setItem('refresh_token', res.refreshToken);
+        // Set cookie for Next.js middleware (server-side auth check)
+        document.cookie = `access_token=${res.accessToken}; path=/; max-age=${60 * 60 * 24 * 7}; SameSite=Lax`;
       }
       set({ user: res.user, accessToken: res.accessToken, isLoading: false });
     } catch (e) {
@@ -48,6 +50,7 @@ export const useAuth = create<AuthState>((set) => ({
     if (typeof window !== 'undefined') {
       localStorage.removeItem('access_token');
       localStorage.removeItem('refresh_token');
+      document.cookie = 'access_token=; path=/; max-age=0';
     }
     set({ user: null, accessToken: null });
   },

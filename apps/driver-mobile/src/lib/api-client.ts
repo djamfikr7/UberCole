@@ -5,8 +5,14 @@ export class ApiError extends Error {
 }
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const SecureStore = (await import('expo-secure-store')).default;
-  const token = (await SecureStore.getItemAsync('driver_access_token')) ?? '';
+  // Web-compatible token storage
+  let token = '';
+  if (typeof window !== 'undefined' && window.localStorage) {
+    token = localStorage.getItem('driver_access_token') ?? '';
+  } else {
+    const SecureStore = (await import('expo-secure-store')).default;
+    token = (await SecureStore.getItemAsync('driver_access_token')) ?? '';
+  }
   // Use null (not undefined) for body so the fetch signature is satisfied
   // under exactOptionalPropertyTypes (BodyInit | null).
   const bodyPayload: string | null = body !== null ? JSON.stringify(body) : null;

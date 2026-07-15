@@ -10,12 +10,39 @@
  */
 
 import { create } from 'zustand';
-import * as SecureStore from 'expo-secure-store';
+import { Platform } from 'react-native';
 import {
   apiRequest,
   setTokens,
   clearTokens,
 } from './api-client';
+
+// Web-compatible secure storage: use SecureStore on native, localStorage on web
+const secureGet = async (key: string): Promise<string | null> => {
+  if (Platform.OS === 'web') {
+    return typeof window !== 'undefined' ? localStorage.getItem(key) : null;
+  }
+  const SecureStore = await import('expo-secure-store');
+  return SecureStore.getItemAsync(key);
+};
+
+const secureSet = async (key: string, value: string): Promise<void> => {
+  if (Platform.OS === 'web') {
+    if (typeof window !== 'undefined') localStorage.setItem(key, value);
+    return;
+  }
+  const SecureStore = await import('expo-secure-store');
+  await SecureStore.setItemAsync(key, value);
+};
+
+const secureDelete = async (key: string): Promise<void> => {
+  if (Platform.OS === 'web') {
+    if (typeof window !== 'undefined') localStorage.removeItem(key);
+    return;
+  }
+  const SecureStore = await import('expo-secure-store');
+  await SecureStore.deleteItemAsync(key);
+};
 
 // ---------------------------------------------------------------------------
 // Types
@@ -73,7 +100,7 @@ export const useAuthStore = create<AuthState>()((set) => ({
   // -------------------------------------------------------------------------
   bootstrap: async () => {
     try {
-      const accessToken = await SecureStore.getItemAsync('ubercole_access_token');
+      const accessToken = await secureGet('ubercole_access_token');
       if (!accessToken) {
         set({ isLoading: false, user: null });
         return;
@@ -160,7 +187,7 @@ export const useAuthStore = create<AuthState>()((set) => ({
   // Logout
   // -------------------------------------------------------------------------
   logout: async () => {
-    const refreshToken = await SecureStore.getItemAsync('ubercole_refresh_token');
+    const refreshToken = await secureGet('ubercole_refresh_token');
 
     try {
       await apiRequest('/auth/logout', {

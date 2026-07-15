@@ -24,9 +24,6 @@
       "expo-image-picker",
       "expo-notifications",
       "expo-location"
-    ],
-    "experiments": {
-      "typedRoutes": true
-    }
+    ]
   }
 }

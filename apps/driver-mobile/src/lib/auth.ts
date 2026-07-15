@@ -1,6 +1,33 @@
 import { create } from 'zustand';
-import * as SecureStore from 'expo-secure-store';
+import { Platform } from 'react-native';
 import { api, ApiError } from './api-client';
+
+// Web-compatible secure storage
+async function secureGet(key: string): Promise<string | null> {
+  if (Platform.OS === 'web') {
+    return typeof window !== 'undefined' ? localStorage.getItem(key) : null;
+  }
+  const SecureStore = await import('expo-secure-store');
+  return SecureStore.getItemAsync(key);
+}
+
+async function secureSet(key: string, value: string): Promise<void> {
+  if (Platform.OS === 'web') {
+    if (typeof window !== 'undefined') localStorage.setItem(key, value);
+    return;
+  }
+  const SecureStore = await import('expo-secure-store');
+  await SecureStore.setItemAsync(key, value);
+}
+
+async function secureDelete(key: string): Promise<void> {
+  if (Platform.OS === 'web') {
+    if (typeof window !== 'undefined') localStorage.removeItem(key);
+    return;
+  }
+  const SecureStore = await import('expo-secure-store');
+  await SecureStore.deleteItemAsync(key);
+}
 
 export type DriverRole = 'RIDER' | 'DRIVER' | 'ADMIN' | 'DISPATCHER';
 interface User { id: string; email: string; phone?: string; fullName: string; role: DriverRole; }
@@ -23,8 +50,8 @@ export const useAuth = create<AuthState>((set) => ({
       const res = await api.post<{ user: User; accessToken: string; refreshToken: string }>(
         '/api/v1/auth/login', { email, password }
       );
-      await SecureStore.setItemAsync('driver_access_token', res.accessToken);
-      await SecureStore.setItemAsync('driver_refresh_token', res.refreshToken);
+      await secureSet('driver_access_token', res.accessToken);
+      await secureSet('driver_refresh_token', res.refreshToken);
       set({ user: res.user, isLoading: false });
     } catch (e) {
       const msg = e instanceof ApiError ? e.message : 'Login failed';
@@ -34,13 +61,13 @@ export const useAuth = create<AuthState>((set) => ({
   },
 
   async logout() {
-    await SecureStore.deleteItemAsync('driver_access_token');
-    await SecureStore.deleteItemAsync('driver_refresh_token');
+    await secureDelete('driver_access_token');
+    await secureDelete('driver_refresh_token');
     set({ user: null });
   },
 
   async restore() {
-    const token = await SecureStore.getItemAsync('driver_access_token');
+    const token = await secureGet('driver_access_token');
     if (token) set({ user: { id: '', email: '', fullName: '', role: 'DRIVER' } });
   },
 }));

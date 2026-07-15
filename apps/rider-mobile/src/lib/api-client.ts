@@ -10,14 +10,39 @@
  * Every endpoint is relative to /api/v1.
  */
 
-import * as SecureStore from 'expo-secure-store';
+import { Platform } from 'react-native';
 
 const TOKEN_KEY = 'ubercole_access_token';
 const REFRESH_KEY = 'ubercole_refresh_token';
 
-// process.env is available at runtime via Metro bundler/Expo — cast to
-  // Record<string, string> so TypeScript accepts it without @types/node.
-  const BASE_URL =
+// Web-compatible secure storage
+async function secureGet(key: string): Promise<string | null> {
+  if (Platform.OS === 'web') {
+    return typeof window !== 'undefined' ? localStorage.getItem(key) : null;
+  }
+  const SecureStore = await import('expo-secure-store');
+  return SecureStore.getItemAsync(key);
+}
+
+async function secureSet(key: string, value: string): Promise<void> {
+  if (Platform.OS === 'web') {
+    if (typeof window !== 'undefined') localStorage.setItem(key, value);
+    return;
+  }
+  const SecureStore = await import('expo-secure-store');
+  await SecureStore.setItemAsync(key, value);
+}
+
+async function secureDelete(key: string): Promise<void> {
+  if (Platform.OS === 'web') {
+    if (typeof window !== 'undefined') localStorage.removeItem(key);
+    return;
+  }
+  const SecureStore = await import('expo-secure-store');
+  await SecureStore.deleteItemAsync(key);
+}
+
+const BASE_URL =
   (process.env as Record<string, string>).EXPO_PUBLIC_API_URL || 'http://localhost:3001';
 
 // ---------------------------------------------------------------------------
@@ -25,24 +50,24 @@ const REFRESH_KEY = 'ubercole_refresh_token';
 // ---------------------------------------------------------------------------
 
 async function getAccessToken(): Promise<string | null> {
-  return SecureStore.getItemAsync(TOKEN_KEY);
+  return secureGet(TOKEN_KEY);
 }
 
 async function getRefreshToken(): Promise<string | null> {
-  return SecureStore.getItemAsync(REFRESH_KEY);
+  return secureGet(REFRESH_KEY);
 }
 
 export async function setTokens(
   accessToken: string,
   refreshToken: string,
 ): Promise<void> {
-  await SecureStore.setItemAsync(TOKEN_KEY, accessToken);
-  await SecureStore.setItemAsync(REFRESH_KEY, refreshToken);
+  await secureSet(TOKEN_KEY, accessToken);
+  await secureSet(REFRESH_KEY, refreshToken);
 }
 
 export async function clearTokens(): Promise<void> {
-  await SecureStore.deleteItemAsync(TOKEN_KEY);
-  await SecureStore.deleteItemAsync(REFRESH_KEY);
+  await secureDelete(TOKEN_KEY);
+  await secureDelete(REFRESH_KEY);
 }
 
 // ---------------------------------------------------------------------------

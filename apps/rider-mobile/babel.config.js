@@ -1,19 +1,20 @@
 /* eslint-disable */
 
 /**
- * Babel config for UberCole Rider Mobile.
+ * Babel config for UberCole Mobile.
  *
- * - NativeWind preset for Tailwind-powered className styling
+ * - babel-preset-expo with `reanimated: false` (we don't actually use
+ *   Reanimated in this app, and SDK 51 + babel-preset-expo@11 auto-loading
+ *   react-native-worklets/plugin otherwise throws "Unknown option: .visitor")
  * - module-resolver maps @ubercole/* workspace packages to ../../packages/*
  *   so each app can consume shared types, utils, and UI without alias drift.
  */
 
 module.exports = function (api) {
   api.cache(true);
-
   return {
     presets: [
-      ['babel-preset-expo', { jsxImportSource: 'nativewind' }],
+      ['babel-preset-expo', { jsxImportSource: 'nativewind', reanimated: false }],
       'nativewind/babel',
     ],
     plugins: [
@@ -35,7 +36,6 @@ module.exports = function (api) {
           },
         },
       ],
-      'react-native-reanimated/plugin',
     ],
   };
 };

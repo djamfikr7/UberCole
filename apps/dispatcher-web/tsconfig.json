@@ -7,7 +7,11 @@
     "declarationMap": false,
     "incremental": true,
     "jsx": "preserve",
-    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "lib": [
+      "ES2022",
+      "DOM",
+      "DOM.Iterable"
+    ],
     "module": "ESNext",
     "moduleResolution": "Bundler",
     "noEmit": true,
@@ -18,18 +22,41 @@
     ],
     "sourceMap": false,
     "paths": {
-      "@/*": ["./src/*"],
-      "@ubercole/api": ["../../packages/api/src/index.ts"],
-      "@ubercole/api/*": ["../../packages/api/src/*"],
-      "@ubercole/shared": ["../../packages/shared/src/index.ts"],
-      "@ubercole/shared/*": ["../../packages/shared/src/*"],
-      "@ubercole/types": ["../../packages/types/src/index.ts"],
-      "@ubercole/types/*": ["../../packages/types/src/*"],
-      "@ubercole/ui": ["../../packages/ui/src/index.ts"],
-      "@ubercole/ui/*": ["../../packages/ui/src/*"],
-      "@ubercole/utils": ["../../packages/utils/src/index.ts"],
-      "@ubercole/utils/*": ["../../packages/utils/src/*"]
-    }
+      "@/*": [
+        "./src/*"
+      ],
+      "@ubercole/api": [
+        "../../packages/api/src/index.ts"
+      ],
+      "@ubercole/api/*": [
+        "../../packages/api/src/*"
+      ],
+      "@ubercole/shared": [
+        "../../packages/shared/src/index.ts"
+      ],
+      "@ubercole/shared/*": [
+        "../../packages/shared/src/*"
+      ],
+      "@ubercole/types": [
+        "../../packages/types/src/index.ts"
+      ],
+      "@ubercole/types/*": [
+        "../../packages/types/src/*"
+      ],
+      "@ubercole/ui": [
+        "../../packages/ui/src/index.ts"
+      ],
+      "@ubercole/ui/*": [
+        "../../packages/ui/src/*"
+      ],
+      "@ubercole/utils": [
+        "../../packages/utils/src/index.ts"
+      ],
+      "@ubercole/utils/*": [
+        "../../packages/utils/src/*"
+      ]
+    },
+    "allowJs": true
   },
   "include": [
     "next-env.d.ts",
@@ -37,5 +64,8 @@
     "**/*.tsx",
     ".next/types/**/*.ts"
   ],
-  "exclude": ["node_modules", ".next"]
+  "exclude": [
+    "node_modules",
+    ".next"
+  ]
 }

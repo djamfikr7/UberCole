@@ -5,7 +5,11 @@
     "target": "ES2022",
     "module": "ESNext",
     "moduleResolution": "Bundler",
-    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "lib": [
+      "ES2022",
+      "DOM",
+      "DOM.Iterable"
+    ],
     "jsx": "preserve",
     "jsxImportSource": "react",
     "noEmit": true,
@@ -15,20 +19,47 @@
     "noUnusedLocals": false,
     "noUnusedParameters": false,
     "exactOptionalPropertyTypes": false,
-    "plugins": [{ "name": "next" }],
+    "plugins": [
+      {
+        "name": "next"
+      }
+    ],
     "paths": {
-      "@/*": ["./src/*"],
-      "@ubercole/shared": ["../../packages/shared/src/index.ts"],
-      "@ubercole/shared/*": ["../../packages/shared/src/*"],
-      "@ubercole/types": ["../../packages/types/src/index.ts"],
-      "@ubercole/types/*": ["../../packages/types/src/*"],
-      "@ubercole/api": ["../../packages/api/src/index.ts"],
-      "@ubercole/api/*": ["../../packages/api/src/*"],
-      "@ubercole/ui": ["../../packages/ui/src/index.ts"],
-      "@ubercole/ui/*": ["../../packages/ui/src/*"],
-      "@ubercole/utils": ["../../packages/utils/src/index.ts"],
-      "@ubercole/utils/*": ["../../packages/utils/src/*"]
-    }
+      "@/*": [
+        "./src/*"
+      ],
+      "@ubercole/shared": [
+        "../../packages/shared/src/index.ts"
+      ],
+      "@ubercole/shared/*": [
+        "../../packages/shared/src/*"
+      ],
+      "@ubercole/types": [
+        "../../packages/types/src/index.ts"
+      ],
+      "@ubercole/types/*": [
+        "../../packages/types/src/*"
+      ],
+      "@ubercole/api": [
+        "../../packages/api/src/index.ts"
+      ],
+      "@ubercole/api/*": [
+        "../../packages/api/src/*"
+      ],
+      "@ubercole/ui": [
+        "../../packages/ui/src/index.ts"
+      ],
+      "@ubercole/ui/*": [
+        "../../packages/ui/src/*"
+      ],
+      "@ubercole/utils": [
+        "../../packages/utils/src/index.ts"
+      ],
+      "@ubercole/utils/*": [
+        "../../packages/utils/src/*"
+      ]
+    },
+    "allowJs": true
   },
   "include": [
     "next-env.d.ts",
@@ -36,5 +67,9 @@
     "**/*.tsx",
     ".next/types/**/*.ts"
   ],
-  "exclude": ["node_modules", "dist", ".next"]
+  "exclude": [
+    "node_modules",
+    "dist",
+    ".next"
+  ]
 }

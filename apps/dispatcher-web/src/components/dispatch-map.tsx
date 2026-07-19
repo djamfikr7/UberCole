@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import maplibregl from 'maplibre-gl';
 import { getSocket } from '@/lib/socket-client';
 import 'maplibre-gl/dist/maplibre-gl.css';
@@ -27,14 +27,23 @@ export function DispatchMap() {
   const mapRef = useRef<maplibregl.Map | null>(null);
   const markersRef = useRef<Map<string, maplibregl.Marker>>(new Map());
 
+  const [webglFailed, setWebglFailed] = useState(false);
+
   useEffect(() => {
     if (!containerRef.current) return;
-    const map = new maplibregl.Map({
-      container: containerRef.current,
-      style: OSM_STYLE as unknown as maplibregl.StyleSpecification,
-      center: [-73.99, 40.74], // NYC by default
-      zoom: 11,
-    });
+    let map: maplibregl.Map;
+    try {
+      map = new maplibregl.Map({
+        container: containerRef.current,
+        style: OSM_STYLE as unknown as maplibregl.StyleSpecification,
+        center: [-73.99, 40.74], // NYC by default
+        zoom: 11,
+      });
+    } catch (e) {
+      console.warn('WebGL not available, showing fallback', e);
+      setWebglFailed(true);
+      return;
+    }
     mapRef.current = map;
     map.addControl(new maplibregl.NavigationControl(), 'top-right');
 
@@ -58,6 +67,18 @@ export function DispatchMap() {
       map.remove();
     };
   }, []);
+
+  if (webglFailed) {
+    return (
+      <div className="absolute inset-0 flex items-center justify-center bg-slate-800 text-slate-400">
+        <div className="text-center">
+          <p className="text-lg font-semibold">Map unavailable</p>
+          <p className="text-sm mt-1">WebGL is not enabled in this browser.</p>
+          <p className="text-sm">Active rides are shown in the panel →</p>
+        </div>
+      </div>
+    );
+  }
 
   return <div ref={containerRef} className="absolute inset-0" />;
 }

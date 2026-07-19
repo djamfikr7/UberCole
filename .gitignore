@@ -6,6 +6,12 @@ dist/
 build/
 *.tsbuildinfo
 .tsbuildinfo
+.next/
+next-env.d.ts
+.expo/
+.expo-server/
+.cookies.txt
+cookies.txt
 
 # Turborepo
 .turbo/

@@ -14,13 +14,16 @@
     "verbatimModuleSyntax": false,
     "noUnusedLocals": false,
     "noUnusedParameters": false,
-    "types": ["expo-router", "react", "react-native", "node"]
+    "types": [
+      "expo-router",
+      "react",
+      "react-native",
+      "node"
+    ]
   },
   "include": [
     "**/*.ts",
     "**/*.tsx",
-    ".expo/types/**/*.ts",
-    "expo-env.d.ts",
     "nativewind-env.d.ts"
   ],
   "exclude": [

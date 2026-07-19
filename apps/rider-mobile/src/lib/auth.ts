@@ -26,6 +26,9 @@ const secureGet = async (key: string): Promise<string | null> => {
   return SecureStore.getItemAsync(key);
 };
 
+// NOTE: `secureSet` / `secureDelete` kept as helpers for future use; tokens
+// currently flow through `setTokens`/`clearTokens` in api-client.ts.
+// eslint-disable-next-line @typescript-eslint/no-unused-vars
 const secureSet = async (key: string, value: string): Promise<void> => {
   if (Platform.OS === 'web') {
     if (typeof window !== 'undefined') localStorage.setItem(key, value);
@@ -35,6 +38,7 @@ const secureSet = async (key: string, value: string): Promise<void> => {
   await SecureStore.setItemAsync(key, value);
 };
 
+// eslint-disable-next-line @typescript-eslint/no-unused-vars
 const secureDelete = async (key: string): Promise<void> => {
   if (Platform.OS === 'web') {
     if (typeof window !== 'undefined') localStorage.removeItem(key);

@@ -8,14 +8,16 @@
 #   - Backend running on localhost:3001 (SOCKET_IO_PORT=3002)
 #   - `jq` installed
 #
-# This script walks through the MVP happy path:
+# This script walks through the MVP happy path (cash-on-delivery model):
 #   1. Rider login
 #   2. Pricing estimate
-#   3. Create trip
+#   3. Create trip (CASH)
 #   4. Get trip detail
-#   5. (Manual) move trip to IN_PROGRESS via DB/admin
-#   6. Driver completes trip
-#   7. Rider rates driver
+#   5. Auto-assign driver & move trip to IN_PROGRESS (via DB)
+#   6. Driver completes trip (auto-charges cash → Payment PENDING)
+#   7. Driver confirms cash receipt → settlement (75/25) → driver wallet credited
+#   8. Rider requests cash wallet top-up → admin confirms → rider wallet credited
+#   9. Rider rates driver (also re-evaluates driver suspension)
 
 set -euo pipefail
 
@@ -71,7 +73,35 @@ DRIVER_LOGIN=$(curl -s -X POST "$BASE/api/v1/auth/login" \
 DRIVER_TOKEN=$(echo "$DRIVER_LOGIN" | jq -r .accessToken)
 curl -s -X POST "$BASE/api/v1/trips/$TRIP_ID/complete" -H "Authorization: Bearer $DRIVER_TOKEN" | jq '.trip | {id, status, completedAt}'
 
-echo "=== 7. Rider rates driver ==="
+echo "=== 7. Driver confirms cash receipt (settlement 75/25 → driver wallet) ==="
+# Trip completion auto-created a PENDING cash payment. Driver confirmation
+# transitions it to SUCCESS and credits the driver wallet with 75% of the fare.
+curl -s -X POST "$BASE/api/v1/payments/$TRIP_ID/confirm" -H "Authorization: Bearer $DRIVER_TOKEN" \
+  | jq '{confirmed, driverEarning, wasLate, message}'
+echo "--- driver wallet after settlement ---"
+curl -s "$BASE/api/v1/wallet" -H "Authorization: Bearer $DRIVER_TOKEN" | jq '.wallet | {balance, currency}'
+
+echo "=== 8. Wallet top-up reconciliation (rider requests → admin confirms) ==="
+ADMIN_EMAIL=${ADMIN_EMAIL:-admin@ubercole.test}
+ADMIN_PASSWORD=${ADMIN_PASSWORD:-admin12345}
+# 8a. Rider requests a $20 cash top-up (PENDING — balance NOT credited yet)
+TOPUP_RES=$(curl -s -X POST "$BASE/api/v1/wallet/topup" \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $RIDER_TOKEN" \
+  -d '{"amount":20,"paymentMethod":"CASH","reference":"SMOKE-TEST"}')
+TOPUP_ID=$(echo "$TOPUP_RES" | jq -r .topUp.id)
+echo "$TOPUP_RES" | jq '.topUp | {id, amount, status}'
+# 8b. Admin logs in and confirms cash received → rider balance credited
+ADMIN_LOGIN=$(curl -s -X POST "$BASE/api/v1/auth/login" \
+  -H "Content-Type: application/json" \
+  -d "{\"email\":\"$ADMIN_EMAIL\",\"password\":\"$ADMIN_PASSWORD\"}")
+ADMIN_TOKEN=$(echo "$ADMIN_LOGIN" | jq -r .accessToken)
+curl -s -X POST "$BASE/api/v1/admin/wallet-topups/$TOPUP_ID/confirm" -H "Authorization: Bearer $ADMIN_TOKEN" \
+  | jq '.topUp | {id, status, confirmedAt}'
+echo "--- rider wallet after confirmed top-up ---"
+curl -s "$BASE/api/v1/wallet" -H "Authorization: Bearer $RIDER_TOKEN" | jq '.wallet | {balance, currency}'
+
+echo "=== 9. Rider rates driver (also re-evaluates driver suspension) ==="
 curl -s -X POST "$BASE/api/v1/trips/$TRIP_ID/rate" \
   -H "Authorization: Bearer $RIDER_TOKEN" \
   -H "Content-Type: application/json" \

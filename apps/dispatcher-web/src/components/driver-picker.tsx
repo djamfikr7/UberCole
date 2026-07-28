@@ -1,0 +1,120 @@
+'use client';
+
+import { useCallback, useEffect, useState } from 'react';
+import { api } from '@/lib/api-client';
+
+interface DriverOption {
+  id: string;
+  userId: string;
+  fullName: string | null;
+  phone: string | null;
+  ratingAvg: number;
+  totalTrips: number;
+  vehicle: { type: string; make: string | null; model: string | null; color: string | null; plateNumber: string | null } | null;
+  distanceKm: number | null;
+}
+
+interface DriverPickerProps {
+  tripId: string;
+  pickupLat: number;
+  pickupLng: number;
+  vehicleType: string;
+  mode: 'assign' | 'reassign';
+  onClose: () => void;
+  onDone: () => void;
+}
+
+export function DriverPicker({ tripId, pickupLat, pickupLng, vehicleType, mode, onClose, onDone }: DriverPickerProps) {
+  const [drivers, setDrivers] = useState<DriverOption[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [submitting, setSubmitting] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const fetchDrivers = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await api.get<{ drivers: DriverOption[] }>(
+        `/api/v1/dispatcher/available-drivers?lat=${pickupLat}&lng=${pickupLng}&radius=20&vehicleType=${vehicleType}`,
+      );
+      setDrivers(res.drivers ?? []);
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : 'Failed to fetch drivers');
+    } finally {
+      setLoading(false);
+    }
+  }, [pickupLat, pickupLng, vehicleType]);
+
+  useEffect(() => {
+    fetchDrivers();
+  }, [fetchDrivers]);
+
+  const handleAssign = async (driverProfileId: string) => {
+    setSubmitting(driverProfileId);
+    setError(null);
+    try {
+      const endpoint = mode === 'assign' ? '/api/v1/dispatcher/assign' : '/api/v1/dispatcher/reassign';
+      const body = mode === 'assign'
+        ? { tripId, driverProfileId }
+        : { tripId, newDriverProfileId: driverProfileId };
+      await api.post(endpoint, body);
+      onDone();
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : 'Assignment failed');
+    } finally {
+      setSubmitting(null);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60" onClick={onClose}>
+      <div
+        className="w-96 max-h-[80vh] overflow-y-auto bg-slate-800 rounded-xl border border-slate-600 shadow-2xl p-4"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between mb-3">
+          <h3 className="text-sm font-semibold text-slate-200">
+            {mode === 'assign' ? 'Assign Driver' : 'Reassign Driver'}
+          </h3>
+          <button onClick={onClose} className="text-slate-400 hover:text-slate-200 text-lg leading-none">&times;</button>
+        </div>
+
+        {loading && <p className="text-sm text-slate-400 py-4 text-center">Searching nearby drivers…</p>}
+
+        {error && (
+          <p className="text-xs text-red-400 bg-red-400/10 rounded px-2 py-1 mb-2">{error}</p>
+        )}
+
+        {!loading && drivers.length === 0 && !error && (
+          <p className="text-sm text-slate-500 py-4 text-center">No available drivers within 20 km</p>
+        )}
+
+        <ul className="space-y-2">
+          {drivers.map((d) => (
+            <li key={d.id} className="flex items-center justify-between p-2 rounded-lg bg-slate-900 border border-slate-700">
+              <div className="min-w-0">
+                <p className="text-sm text-slate-200 truncate">{d.fullName ?? 'Unknown'}</p>
+                <p className="text-xs text-slate-500">
+                  ⭐ {d.ratingAvg.toFixed(1)} · {d.totalTrips} trips
+                  {d.distanceKm != null && ` · ${d.distanceKm.toFixed(1)} km`}
+                </p>
+                {d.vehicle && (
+                  <p className="text-xs text-slate-500 truncate">
+                    {d.vehicle.color ?? ''} {d.vehicle.make ?? ''} {d.vehicle.model ?? ''} ({d.vehicle.plateNumber ?? ''})
+                  </p>
+                )}
+              </div>
+              <button
+                onClick={() => handleAssign(d.id)}
+                disabled={submitting !== null}
+                className="ml-2 shrink-0 px-3 py-1.5 text-xs font-medium rounded-md bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white transition-colors"
+              >
+                {submitting === d.id ? '…' : mode === 'assign' ? 'Assign' : 'Reassign'}
+              </button>
+            </li>
+          ))}
+        </ul>
+      </div>
+    </div>
+  );
+}

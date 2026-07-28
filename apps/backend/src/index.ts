@@ -34,6 +34,7 @@ import { walletRoutes } from './routes/wallet.routes.js';
 import { ratingRoutes } from './routes/rating.routes.js';
 import { adminRoutes } from './routes/admin.routes.js';
 import { notificationRoutes } from './routes/notification.routes.js';
+import { dispatcherRoutes } from './routes/dispatcher.routes.js';
 import { healthRoutes } from './routes/health.routes.js';
 import { setupSocketHandlers } from './realtime/socket.handlers.js';
 import { startMatchingWorker } from './workers/matching.worker.js';
@@ -162,6 +163,7 @@ async function startServer() {
   await fastify.register(ratingRoutes, { prefix: '/api/v1/ratings' });
   await fastify.register(adminRoutes, { prefix: '/api/v1/admin' });
   await fastify.register(notificationRoutes, { prefix: '/api/v1/notifications' });
+  await fastify.register(dispatcherRoutes, { prefix: '/api/v1/dispatcher' });
 
   // --- Start HTTP ---
   await fastify.listen({ port: PORT, host: '0.0.0.0' });

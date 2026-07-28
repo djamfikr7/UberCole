@@ -1,15 +1,22 @@
 'use client';
 
+import { useState } from 'react';
 import { type ActiveTrip, statusColor, formatFare } from '@/lib/types';
+import { DriverPicker } from './driver-picker';
+
+const ASSIGNABLE = ['MATCHING', 'REQUESTED', 'NO_DRIVER_FOUND'];
+const REASSIGNABLE = ['MATCHED', 'DRIVER_ARRIVING', 'ARRIVED'];
 
 interface ActiveRidesPanelProps {
   trips: ActiveTrip[];
   isLoading: boolean;
   selectedTripId: string | null;
   onSelectTrip: (tripId: string) => void;
+  onTripsChanged?: () => void;
 }
 
-export function ActiveRidesPanel({ trips, isLoading, selectedTripId, onSelectTrip }: ActiveRidesPanelProps) {
+export function ActiveRidesPanel({ trips, isLoading, selectedTripId, onSelectTrip, onTripsChanged }: ActiveRidesPanelProps) {
+  const [picker, setPicker] = useState<{ trip: ActiveTrip; mode: 'assign' | 'reassign' } | null>(null);
   return (
     <div className="p-3 max-h-[80vh] overflow-y-auto">
       <header className="flex items-center justify-between mb-3 px-1">
@@ -60,11 +67,41 @@ export function ActiveRidesPanel({ trips, isLoading, selectedTripId, onSelectTri
                 </span>
                 <span className="text-slate-500">{formatFare(r.fareEstimate)}</span>
               </div>
-              <div className="mt-1 text-right text-slate-600 font-mono">{r.id.slice(-8)}</div>
+              <div className="mt-1 flex items-center justify-between">
+                <span className="text-slate-600 font-mono">{r.id.slice(-8)}</span>
+                {ASSIGNABLE.includes(r.status) && (
+                  <button
+                    onClick={(e) => { e.stopPropagation(); setPicker({ trip: r, mode: 'assign' }); }}
+                    className="px-2 py-0.5 rounded bg-sky-600 hover:bg-sky-500 text-white text-[10px] font-semibold transition-colors"
+                  >
+                    Assign
+                  </button>
+                )}
+                {REASSIGNABLE.includes(r.status) && (
+                  <button
+                    onClick={(e) => { e.stopPropagation(); setPicker({ trip: r, mode: 'reassign' }); }}
+                    className="px-2 py-0.5 rounded bg-amber-600 hover:bg-amber-500 text-white text-[10px] font-semibold transition-colors"
+                  >
+                    Reassign
+                  </button>
+                )}
+              </div>
             </div>
           </article>
         );
       })}
+
+      {picker && (
+        <DriverPicker
+          tripId={picker.trip.id}
+          pickupLat={picker.trip.pickupLat}
+          pickupLng={picker.trip.pickupLng}
+          vehicleType={picker.trip.vehicleType}
+          mode={picker.mode}
+          onClose={() => setPicker(null)}
+          onDone={() => { setPicker(null); onTripsChanged?.(); }}
+        />
+      )}
     </div>
   );
 }

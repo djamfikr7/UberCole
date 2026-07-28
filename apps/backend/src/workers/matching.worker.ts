@@ -20,7 +20,8 @@ import { notifyUser } from '../services/notification.service.js';
 
 const MAX_DRIVER_ATTEMPTS = 5;
 const OFFER_TIMEOUT_MS = 30_000;
-const SEARCH_RADIUS_KM = 5;
+// Multi-zone radius fallback: expand search progressively before giving up.
+const SEARCH_RADII_KM = [5, 10, 20];
 
 // Parse Redis URL for BullMQ connection
 const REDIS_URL = process.env.REDIS_URL || 'redis://localhost:6379';
@@ -39,39 +40,48 @@ export function startMatchingWorker(io: SocketIOServer, prisma: PrismaClient, re
       const { tripId, pickupLat, pickupLng, vehicleType } = data;
       logger.info({ tripId, pickupLat, pickupLng, vehicleType }, 'Matching: processing trip');
 
-      // Find nearby drivers from Redis GEO set
-      const nearbyDriverIds = await redis.georadius(
-        'drivers:locations',
-        pickupLng,
-        pickupLat,
-        SEARCH_RADIUS_KM,
-        'km',
-        'WITHCOORD',
-        'ASC'
-      ) as string[][];
+      // Multi-zone radius fallback: try progressively larger radii (5 → 10 → 20 km)
+      let eligibleDrivers: { userId: string; id: string }[] = [];
 
-      if (!nearbyDriverIds || nearbyDriverIds.length === 0) {
-        logger.info({ tripId }, 'Matching: no drivers nearby');
-        await markNoDriverFound(prisma, io, tripId);
-        return;
+      for (const radiusKm of SEARCH_RADII_KM) {
+        const nearbyDriverIds = await redis.georadius(
+          'drivers:locations',
+          pickupLng,
+          pickupLat,
+          radiusKm,
+          'km',
+          'WITHCOORD',
+          'ASC'
+        ) as string[][];
+
+        if (!nearbyDriverIds || nearbyDriverIds.length === 0) {
+          logger.info({ tripId, radiusKm }, 'Matching: no drivers in radius');
+          continue;
+        }
+
+        const candidateDriverIds = nearbyDriverIds
+          .map(r => r[0])
+          .filter((x): x is string => x != null);
+
+        eligibleDrivers = await prisma.driverProfile.findMany({
+          where: {
+            userId: { in: candidateDriverIds },
+            status: 'ONLINE',
+            activeVehicle: { type: vehicleType as any, status: 'ACTIVE' },
+          },
+          select: { userId: true, id: true },
+          take: MAX_DRIVER_ATTEMPTS,
+        });
+
+        if (eligibleDrivers.length > 0) {
+          logger.info({ tripId, radiusKm, count: eligibleDrivers.length }, 'Matching: found eligible drivers');
+          break;
+        }
+        logger.info({ tripId, radiusKm }, 'Matching: drivers in radius but none eligible, expanding');
       }
 
-      // Filter by vehicle class and status in DB
-      const candidateDriverIds = nearbyDriverIds
-        .map(r => r[0])
-        .filter((x): x is string => x != null);
-      const eligibleDrivers = await prisma.driverProfile.findMany({
-        where: {
-          userId: { in: candidateDriverIds },
-          status: 'ONLINE',
-          activeVehicle: { type: vehicleType as any, status: 'ACTIVE' },
-        },
-        select: { userId: true, id: true },
-        take: MAX_DRIVER_ATTEMPTS,
-      });
-
       if (eligibleDrivers.length === 0) {
-        logger.info({ tripId }, 'Matching: no eligible drivers');
+        logger.info({ tripId }, 'Matching: no eligible drivers after all radii');
         await markNoDriverFound(prisma, io, tripId);
         return;
       }

@@ -1,6 +1,28 @@
 
 ---
 
+## 2026-07-28 (cont. 3) — V1 Dispatcher: manual assign/reassign + multi-zone matching fallback
+
+**Summary:** Implemented dispatcher override endpoints (assign, reassign, available-drivers), upgraded the matching worker to multi-zone radius fallback (5→10→20 km), and built the dispatcher-web assign/reassign UI.
+
+**Changes:**
+- `apps/backend/src/routes/dispatcher.routes.ts` — NEW: GET available-drivers, POST assign, POST reassign (DISPATCHER/ADMIN only, audit-logged, notifications)
+- `apps/backend/src/workers/matching.worker.ts` — multi-zone radius fallback (SEARCH_RADII_KM = [5, 10, 20])
+- `apps/backend/src/index.ts` — registered `/api/v1/dispatcher` prefix
+- `apps/dispatcher-web/src/components/driver-picker.tsx` — NEW: modal driver search + one-click assign/reassign
+- `apps/dispatcher-web/src/components/active-rides-panel.tsx` — Assign/Reassign buttons per trip card
+- `apps/dispatcher-web/src/app/page.tsx` — onTripsChanged callback wiring
+- `wiki/modules/Dispatcher.md` — REWRITTEN from stale template
+- `wiki/modules/Matching.md` — REWRITTEN from stale template
+
+**Design decisions:**
+- Dispatcher endpoints are production-safe (not gated behind NODE_ENV like sim-assign).
+- Reassign resets status to MATCHED (new driver must arrive again).
+- Multi-zone fallback is a simple for-loop over radii; no config table needed at V1 scale.
+- DriverPicker fetches fresh on open (20km radius) to avoid stale lists.
+
+---
+
 ## 2026-07-28 (cont. 2) — V1 Notifications: centralized dispatcher + lifecycle wiring
 
 **Summary:** Implemented `notification.service.ts` — a centralized dispatcher that persists in-app Notification rows, emits realtime `notification:new` via Socket.IO, and fans-out to external delivery channel stubs (FCM/Twilio/SES) that gracefully skip when unconfigured. Wired into all trip lifecycle events.

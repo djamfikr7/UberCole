@@ -71,6 +71,7 @@ export default function DispatchDashboard() {
           isLoading={isLoading}
           selectedTripId={selectedTripId}
           onSelectTrip={setSelectedTripId}
+          onTripsChanged={fetchActiveTrips}
         />
       </aside>
       <header className="absolute top-4 left-4 px-4 py-2 bg-slate-800/95 backdrop-blur rounded-lg border border-slate-700">

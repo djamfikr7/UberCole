@@ -59,7 +59,7 @@ export default function RequestRideScreen() {
    */
   async function geocodeAddress(address: string): Promise<{ lat: number; lng: number; displayName: string } | null> {
     const res = await apiRequest<GeocodeResponse>(
-      `/api/v1/maps/geocode?q=${encodeURIComponent(address)}&limit=1`,
+      `/maps/geocode?q=${encodeURIComponent(address)}&limit=1`,
       { method: 'GET' },
     );
     const hits = res.data.hits;
@@ -125,7 +125,7 @@ export default function RequestRideScreen() {
         body.promoCode = promoCode.trim();
       }
 
-      const res = await apiRequest<TripResponse>('/api/v1/trips', {
+      const res = await apiRequest<TripResponse>('/trips', {
         method: 'POST',
         body,
       });

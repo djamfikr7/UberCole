@@ -44,7 +44,7 @@ export default function FareEstimateScreen() {
     setError(null);
     setResult(null);
     try {
-      const res = await apiRequest<FareEstimateResult>('/api/v1/pricing/estimate', {
+      const res = await apiRequest<FareEstimateResult>('/pricing/estimate', {
         method: 'POST',
         body: {
           pickupLat: parseFloat(pickupLat),

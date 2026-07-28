@@ -65,10 +65,10 @@ gantt
 - [x] [[modules/CashPayments]]: cash-on-delivery, driver confirmation, 75/25 settlement, ledger reconciliation (delivered with the MVP cash pivot — see ADR-0013)
 - [x] [[modules/Wallet]]: prepaid wallet, cash top-up reconciliation (admin-confirmed), balance ledger, driver withdrawal
 - [ ] [[modules/Promotions]]: referral discounts, first-ride-free (base promo codes/validation/locking already delivered in MVP)
-- [ ] [[modules/Pricing]]: surge pricing with supply/demand multiplier
-- [ ] [[modules/Matching]]: multi-zone dispatch, auto-assign retry, batched matching
-- [ ] [[modules/Notifications]]: push (FCM), SMS (Twilio), email (SES)
-- [ ] [[modules/Dispatcher]]: manual dispatch override, fleet ops view
+- [ ] [[modules/Pricing]]: surge pricing with supply/demand multiplier (time-based surge + new-user suppression in MVP; real-time supply/demand is V1)
+- [x] [[modules/Matching]]: multi-zone dispatch (5→10→20 km fallback), auto-assign retry (5-driver cascade) — batched matching deferred to V2
+- [x] [[modules/Notifications]]: in-app + Socket.IO realtime + FCM/SMS/SES channel stubs (actual SDK delivery V2)
+- [x] [[modules/Dispatcher]]: manual assign/reassign override, available-drivers search, fleet ops dashboard
 - [ ] [[modules/Admin]]: surge zone editor, fare policy manager, user ban
 - [ ] [[modules/Analytics]]: dashboards for trips, GMV, completion rate
 - [ ] Production deployment runbook documented

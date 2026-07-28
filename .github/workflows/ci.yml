@@ -28,6 +28,9 @@ jobs:
         run: npm run lint
         continue-on-error: true # MVP: don't block yet
 
+      - name: Prisma Generate
+        run: npx prisma generate -w @ubercole/backend
+
       - name: Type Check (backend)
         run: npm run typecheck -w @ubercole/backend
 

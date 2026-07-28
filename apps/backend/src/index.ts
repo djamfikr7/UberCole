@@ -37,6 +37,7 @@ import { notificationRoutes } from './routes/notification.routes.js';
 import { healthRoutes } from './routes/health.routes.js';
 import { setupSocketHandlers } from './realtime/socket.handlers.js';
 import { startMatchingWorker } from './workers/matching.worker.js';
+import { processExpiredSuspensions } from './services/driver-suspension.service.js';
 
 // ─── Environment ──────────────────────────────────────────
 const PORT = parseInt(process.env.PORT || '3001', 10);
@@ -183,10 +184,26 @@ async function startServer() {
   startMatchingWorker(io, prisma, redis);
   fastify.log.info('🧠 Matching worker started');
 
+  // --- Scheduled maintenance: auto-lift expired temporary suspensions ---
+  // BusinessRules: "expired temporary suspensions are lifted automatically (cron)".
+  // Run once at startup, then hourly. This is a single-instance local deployment, so
+  // a simple interval is sufficient (no distributed lock required).
+  const runSuspensionExpiry = async () => {
+    try {
+      const { lifted } = await processExpiredSuspensions(prisma);
+      if (lifted > 0) fastify.log.info(`🔓 Auto-lifted ${lifted} expired suspension(s)`);
+    } catch (err) {
+      fastify.log.error({ err }, 'Failed to process expired suspensions');
+    }
+  };
+  void runSuspensionExpiry();
+  const suspensionExpiryTimer = setInterval(() => void runSuspensionExpiry(), 60 * 60 * 1000);
+
   // --- Graceful Shutdown ---
   const shutdown = async (signal: string) => {
     // eslint-disable-next-line no-console
     console.log(`${signal} received, shutting down gracefully...`);
+    clearInterval(suspensionExpiryTimer);
     await fastify.close();
     await prisma.$disconnect();
     await redis.quit();

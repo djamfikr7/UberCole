@@ -131,13 +131,15 @@ Links
 
 ## ADR-0007: Cash + Wallet only (MVP payments)
 
-**Status:** Accepted (2026-01-01)
+**Status:** Superseded by ADR-0013 (2026-01-01)
 
 **Context:** MVP needs payment method. Adding Stripe in MVP scope is non-trivial + adds external dep.
 
 **Decision:** Cash + internal wallet. Defer Stripe to V1.
 
 **Consequences:** ✓ No PCI compliance burden. ✗ Limited conversion for users without cash on hand.
+
+**Superseded:** ADR-0013 permanently removes Stripe. The target market (Algeria) has no online/card payment infrastructure, so cash-on-delivery + internal wallet is the final model — Stripe is not deferred, it is dropped.
 
 ---
 

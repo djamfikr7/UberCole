@@ -413,6 +413,13 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
     const avg = agg._avg.score ?? 5.0;
     if (role === 'RIDER') {
       await prisma.driverProfile.updateMany({ where: { userId: toUserId }, data: { ratingAvg: avg } });
+      // A new rating can drop a driver below the suspension threshold. Re-evaluate
+      // suspension here (BusinessRules: "Rating submission triggers driver suspension
+      // evaluation") instead of waiting for the driver's next trip completion.
+      const ratedDriver = await prisma.driverProfile.findUnique({ where: { userId: toUserId }, select: { id: true } });
+      if (ratedDriver) {
+        await checkAndApplyAutoSuspension(prisma, ratedDriver.id);
+      }
     } else {
       await prisma.riderProfile.updateMany({ where: { userId: toUserId }, data: { ratingAvg: avg } });
     }

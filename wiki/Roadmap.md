@@ -48,7 +48,7 @@ gantt
 - [x] [[modules/Matching]]: nearest-driver greedy matching (BullMQ worker)
 - [x] [[modules/Pricing]]: time + distance fare, base fare, surge, night surcharge, booking fee
 - [x] [[modules/Realtime]]: driver location streaming via Socket.IO
-- [x] [[modules/Payments]]: card charge via Stripe (PaymentIntent)
+- [x] [[modules/Payments]]: cash-on-delivery + wallet (driver-collected cash, driver confirms receipt, 75/25 settlement)
 - [x] [[modules/Ratings]]: 1-5 star post-trip rating
 - [x] [[modules/Admin]]: admin dashboard (user lookup, trip lookup, live KPIs)
 - [x] Docker Compose dev environment complete

@@ -69,7 +69,7 @@ Each module is a self-contained subsystem.
 | 6 | [[Pricing]] | Fare engine, surge zones |
 | 7 | [[Matching]] | Trip-to-driver assignment |
 | 8 | [[Realtime]] | Socket.IO events + rooms |
-| 9 | [[Payments]] | Cash + Stripe + driver earning split |
+| 9 | [[Payments]] | Cash-on-delivery + wallet + driver earning split (no external gateway) |
 | 10 | [[Wallet]] | Balances + transactions |
 | 11 | [[CashPayments]] | Cash collection flow |
 | 12 | [[Promotions]] | Discount codes |

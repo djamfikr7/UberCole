@@ -109,7 +109,8 @@ Each transition is logged with timestamp for analytics.
 
 ## Wallet Rules
 
-- Riders can top up any amount up to $500/day (CASH method only)
+- Wallet top-ups are cash-based and require reconciliation: a rider creates a top-up **request** (PENDING), pays an agent/platform in cash, and the balance is credited only after an admin confirms receipt (`POST /admin/wallet-topups/:id/confirm`). Balance is **never minted without confirmation**.
+- Top-up requests are capped at $500 each (CASH method only); admins may confirm or reject pending requests (rejections record a reason and never change the balance)
 - Drivers can withdraw any amount above $0 after trip payout settles
 - T+7 days: driver earnings available for withdrawal
 - Negative balance on driver wallet blocks new trips until payoff

@@ -259,4 +259,96 @@ export const adminRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
 
     return reply.send({ performance: metrics });
   });
+
+  // ─── Wallet Top-Up Reconciliation (cash economy) ────────────
+  // Riders request a top-up and pay an agent in cash; an admin confirms receipt,
+  // which credits the wallet. Balance is never minted without confirmation.
+
+  // GET /admin/wallet-topups — list top-up requests (default: PENDING)
+  fastify.get('/wallet-topups', { preHandler: [(fastify as any).authorize(['ADMIN'])] }, async (request, reply) => {
+    const { status = 'PENDING', page = '1', limit = '50' } = request.query as any;
+    const skip = (parseInt(page) - 1) * parseInt(limit);
+    const where: any = {};
+    if (status !== 'ALL') where.status = status;
+
+    const [topUps, total] = await Promise.all([
+      prisma.walletTopUp.findMany({
+        where,
+        skip,
+        take: parseInt(limit),
+        orderBy: { createdAt: 'asc' },
+        include: { user: { select: { fullName: true, phone: true, email: true } } },
+      }),
+      prisma.walletTopUp.count({ where }),
+    ]);
+
+    return reply.send({ topUps, pagination: { page: parseInt(page), limit: parseInt(limit), total, pages: Math.ceil(total / parseInt(limit)) } });
+  });
+
+  // POST /admin/wallet-topups/:id/confirm — confirm cash received → credit wallet
+  fastify.post('/wallet-topups/:id/confirm', { preHandler: [(fastify as any).authorize(['ADMIN'])] }, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const topUp = await prisma.walletTopUp.findUnique({ where: { id } });
+    if (!topUp) return reply.status(404).send({ error: 'TOPUP_NOT_FOUND' });
+    if (topUp.status !== 'PENDING') {
+      return reply.status(409).send({ error: 'TOPUP_ALREADY_PROCESSED', message: `Top-up is ${topUp.status}` });
+    }
+
+    const adminId = (request.user as any).userId;
+    const amount = Number(topUp.amount);
+
+    // Atomic: credit wallet + ledger transaction + mark top-up confirmed
+    const confirmed = await prisma.$transaction(async (tx: any) => {
+      let wallet = await tx.wallet.findUnique({ where: { userId: topUp.userId } });
+      if (!wallet) wallet = await tx.wallet.create({ data: { userId: topUp.userId } });
+
+      const newBalance = Number(wallet.balance) + amount;
+      await tx.wallet.update({ where: { id: wallet.id }, data: { balance: newBalance } });
+      await tx.walletTransaction.create({
+        data: {
+          walletId: wallet.id,
+          type: 'TOP_UP',
+          amount,
+          balanceAfter: newBalance,
+          description: `Cash top-up confirmed (ref ${topUp.reference ?? topUp.id})`,
+          reference: topUp.reference ?? topUp.id,
+        },
+      });
+      return tx.walletTopUp.update({
+        where: { id },
+        data: { status: 'CONFIRMED', confirmedBy: adminId, confirmedAt: new Date() },
+      });
+    });
+
+    await prisma.auditLog.create({
+      data: { adminId, action: 'CONFIRM_WALLET_TOPUP', resource: 'WalletTopUp', resourceId: id, changes: { amount, userId: topUp.userId } },
+    });
+
+    return reply.send({ topUp: confirmed });
+  });
+
+  // POST /admin/wallet-topups/:id/reject — reject a top-up request (no balance change)
+  fastify.post('/wallet-topups/:id/reject', { preHandler: [(fastify as any).authorize(['ADMIN'])] }, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const schema = z.object({ reason: z.string().max(500).optional() });
+    const parseResult = schema.safeParse(request.body ?? {});
+    const reason = parseResult.success ? parseResult.data.reason : undefined;
+
+    const topUp = await prisma.walletTopUp.findUnique({ where: { id } });
+    if (!topUp) return reply.status(404).send({ error: 'TOPUP_NOT_FOUND' });
+    if (topUp.status !== 'PENDING') {
+      return reply.status(409).send({ error: 'TOPUP_ALREADY_PROCESSED', message: `Top-up is ${topUp.status}` });
+    }
+
+    const updated = await prisma.walletTopUp.update({
+      where: { id },
+      data: { status: 'REJECTED', rejectionReason: reason, confirmedBy: (request.user as any).userId, confirmedAt: new Date() },
+    });
+
+    await prisma.auditLog.create({
+      data: { adminId: (request.user as any).userId, action: 'REJECT_WALLET_TOPUP', resource: 'WalletTopUp', resourceId: id, changes: { reason, userId: topUp.userId } },
+    });
+
+    return reply.send({ topUp: updated });
+  });
 };

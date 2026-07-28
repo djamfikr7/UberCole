@@ -9,6 +9,8 @@ import { z } from 'zod';
 const topUpSchema = z.object({
   amount: z.number().positive().max(500),
   paymentMethod: z.enum(['CASH']).default('CASH'),
+  reference: z.string().max(200).optional(),
+  note: z.string().max(500).optional(),
 });
 
 const withdrawSchema = z.object({
@@ -33,27 +35,38 @@ export const walletRoutes: FastifyPluginAsync = async (fastify: FastifyInstance)
     return reply.send({ wallet });
   });
 
-  // POST /wallet/topup
+  // POST /wallet/topup — request a cash top-up.
+  // Cash economy: this creates a PENDING top-up request. The balance is NOT credited
+  // here — it is credited only when an admin/agent confirms the cash was received
+  // (POST /admin/wallet-topups/:id/confirm). This prevents unconditional balance minting.
   fastify.post('/topup', { preHandler: [(fastify as any).authenticate] }, async (request, reply) => {
     const parseResult = topUpSchema.safeParse(request.body);
     if (!parseResult.success) return reply.status(400).send({ error: 'VALIDATION_ERROR', details: parseResult.error.flatten() });
 
-    const { amount, paymentMethod } = parseResult.data;
-    let wallet = await prisma.wallet.findUnique({ where: { userId: (request.user as any).userId } });
-    if (!wallet) wallet = await prisma.wallet.create({ data: { userId: (request.user as any).userId } });
+    const { amount, paymentMethod, reference, note } = parseResult.data;
+    const userId = (request.user as any).userId;
 
-    const newBalance = Number(wallet.balance) + amount;
+    // Ensure a wallet exists for the user
+    let wallet = await prisma.wallet.findUnique({ where: { userId } });
+    if (!wallet) wallet = await prisma.wallet.create({ data: { userId } });
 
-    // Atomic: update balance + create transaction in a single DB transaction
-    const updatedWallet = await prisma.$transaction(async (tx: any) => {
-      const w = await tx.wallet.update({ where: { id: wallet.id }, data: { balance: newBalance } });
-      await tx.walletTransaction.create({
-        data: { walletId: wallet.id, type: 'TOP_UP', amount, balanceAfter: newBalance, description: `Top-up via ${paymentMethod}` },
-      });
-      return w;
+    const topUp = await prisma.walletTopUp.create({
+      data: { userId, amount, paymentMethod, reference, note, status: 'PENDING' },
     });
 
-    return reply.send({ wallet: updatedWallet });
+    return reply.status(201).send({
+      topUp,
+      message: 'Top-up request created. Pay the amount in cash to an agent; your balance is credited once the payment is confirmed.',
+    });
+  });
+
+  // GET /wallet/topups — my top-up requests (optionally filter by status)
+  fastify.get('/topups', { preHandler: [(fastify as any).authenticate] }, async (request, reply) => {
+    const { status } = request.query as { status?: string };
+    const where: Record<string, unknown> = { userId: (request.user as any).userId };
+    if (status) where.status = status;
+    const topUps = await prisma.walletTopUp.findMany({ where, orderBy: { createdAt: 'desc' }, take: 50 });
+    return reply.send({ topUps });
   });
 
   // POST /wallet/withdraw — drivers only

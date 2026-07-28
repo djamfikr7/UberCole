@@ -1,6 +1,37 @@
 
 ---
 
+## 2026-07-28 — Cash-on-delivery pivot (Stripe removed) + cash-constraint reinforcement + CI green | PR #1 merged
+
+**Summary:** Permanently removed Stripe and committed to a cash-on-delivery model for the Algeria market (no online/card payment infrastructure — ADR-0013). Reinforced the cash subsystems so the code matches the documented business rules, synced the wiki (source of truth), fixed CI so it actually runs, and merged PR #1 to master.
+
+### Cash model decisions
+- No external payment gateway. Payments are CASH (driver-collected, driver confirms receipt, 75/25 settlement) or WALLET (instant internal deduction).
+- Wallet top-ups are reconciliation requests, never unconditional balance mints.
+
+### Backend changes
+- **Wallet top-up reconciliation** (`schema.prisma`, `wallet.routes.ts`, `admin.routes.ts`, migration `20260728120000_wallet_topup_requests`): rider creates a PENDING `WalletTopUp`, pays an agent cash, admin confirms (`POST /admin/wallet-topups/:id/confirm` credits balance + writes a `WalletTransaction` ledger row) or rejects (no balance change). New rider endpoint `GET /wallet/topups`; admin `GET /admin/wallet-topups`.
+- **Suspension expiry scheduler** (`index.ts`): `processExpiredSuspensions` runs at startup + hourly to auto-lift expired temporary suspensions (BusinessRules cron rule), with `clearInterval` on shutdown.
+- **Rating → suspension re-check** (`trip.routes.ts`): a rider rating now re-runs `checkAndApplyAutoSuspension` for the rated driver, since a new rating can drop a driver below the 3.0 threshold mid-cycle.
+
+### Wiki sync (source of truth)
+- `Payments.md` rewritten to the cash/wallet model (no gateway, no webhook).
+- `Wallet.md` rewritten around the top-up reconciliation flow + `WalletTopUp` model.
+- `BusinessRules.md` wallet rules refined (top-up reconciliation; balance never minted without confirmation).
+- `DecisionLog.md` ADR-0007 (Defer Stripe) superseded by ADR-0013 (Remove Stripe — Cash-on-Delivery Only).
+- `Roadmap.md` + `index.md` card→cash drift fixed; V1 CashPayments + Wallet checked off.
+
+### CI fixes (`.github/workflows/ci.yml`)
+- Trigger was `branches: [main]` but the repo default is `master` → CI never ran. Fixed to `master`.
+- Quality job type-checked/built without generating the Prisma client → added `npm run db:generate -w @ubercole/backend` before typecheck/build.
+- `npx prisma generate -w …` passed an npm workspace flag to prisma (exit 1) → use `npm run db:generate -w @ubercole/backend` and `prisma migrate deploy --schema apps/backend/prisma/schema.prisma`.
+
+### Verification
+- Backend tests 34/34 green (auth test isolation fixed: cleanup by `@test.com` domain + test phone). Lint + typecheck + build + security all pass in CI.
+- PR #1 (`feat/matching-routes-e2e-dispatcher`) merged to `master` as squash commit `b73037e`.
+
+---
+
 ## 2026-07-12 — Pricing Engine + Promotions + Payments + Admin API + Auto-Charge | Loop Iteration (Part 2)
 
 **Summary:** Closed the remaining MVP gaps: implemented the full fare formula from wiki/BusinessRules.md, wired promo validation + atomic locking into trip creation, added Stripe-based card payments + cash + refund, added trip completion with auto-charge, and implemented admin trip list + user detail endpoints.

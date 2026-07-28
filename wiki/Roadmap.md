@@ -1,6 +1,6 @@
 ---
 status: draft
-last_updated: 2026-07-11
+last_updated: 2026-07-28
 title: Phased Roadmap
 ---
 
@@ -17,11 +17,11 @@ gantt
     section MVP
     Auth & User onboarding          :m1, 2026-07-01, 30d
     Trip request & matching         :m2, after m1, 30d
-    Pricing & card payments         :m3, after m1, 30d
+    Pricing & cash payments         :m3, after m1, 30d
     Realtime location               :m4, after m2, 20d
     Ratings & basic admin          :m5, after m3, 20d
     section V1
-    Cash payments                  :v1a, after m5, 30d
+    Cash reconciliation & fleet ops :v1a, after m5, 30d
     Wallet & promotions             :v1b, after v1a, 30d
     Surge pricing                   :v1c, after v1a, 20d
     Multi-city & fleet ops          :v1d, after v1c, 30d
@@ -34,7 +34,7 @@ gantt
 
 ## MVP (Q3 2026)
 
-**Goal:** Demonstrate end-to-end happy-path trip flow in a single city with card payments.
+**Goal:** Demonstrate end-to-end happy-path trip flow in a single city with cash-on-delivery payments (no online/card gateway — Algeria market).
 
 - [x] [[Architecture]] spec approved
 - [x] [[Business Rules]] spec approved
@@ -56,15 +56,15 @@ gantt
 - [x] [[modules/Promotions]]: promo codes, validation, locking (pulled forward from V1)
 - [x] Frontend wiring: all 4 apps (admin-web, dispatcher-web, rider-mobile, driver-mobile) call real API
 
-**Exit Criteria:** A rider can register, request a trip, be matched, complete their trip, pay with a card, and rate the driver — all locally via Docker Compose.
+**Exit Criteria:** A rider can register, request a trip, be matched, complete their trip, pay cash-on-delivery (driver confirms receipt), and rate the driver — all locally via Docker Compose.
 
 ## V1 (Q4 2026)
 
 **Goal:** Production-ready in a single real city with multi-payment methods.
 
-- [ ] [[modules/CashPayments]]: driver-collected cash, ledger reconciliation
-- [ ] [[modules/Wallet]]: prepaid wallet, automatic top-up, balance ledger
-- [ ] [[modules/Promotions]]: promo codes, referral discounts, first-ride-free
+- [x] [[modules/CashPayments]]: cash-on-delivery, driver confirmation, 75/25 settlement, ledger reconciliation (delivered with the MVP cash pivot — see ADR-0013)
+- [x] [[modules/Wallet]]: prepaid wallet, cash top-up reconciliation (admin-confirmed), balance ledger, driver withdrawal
+- [ ] [[modules/Promotions]]: referral discounts, first-ride-free (base promo codes/validation/locking already delivered in MVP)
 - [ ] [[modules/Pricing]]: surge pricing with supply/demand multiplier
 - [ ] [[modules/Matching]]: multi-zone dispatch, auto-assign retry, batched matching
 - [ ] [[modules/Notifications]]: push (FCM), SMS (Twilio), email (SES)
@@ -105,6 +105,7 @@ Milestones tracked in [`GitHub Projects`](https://github.com) board. Each milest
 |---|---|
 | 2026-07-11 | Initial roadmap creation |
 | 2026-07-13 | MVP checklist — all items checked off. Promotions pulled forward from V1. Frontend wired. Maps service + API added. |
+| 2026-07-28 | Cash-only pivot (ADR-0013): Stripe removed. MVP goal/exit criteria and gantt updated card→cash. V1 CashPayments + Wallet checked off (delivered with the cash pivot); Promotions V1 re-scoped to referral/first-ride-free. |
 
 ## Related
 

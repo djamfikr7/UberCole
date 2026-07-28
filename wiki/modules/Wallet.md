@@ -1,19 +1,19 @@
 ---
 title: Wallet
 status: draft
-last_updated: 2026-07-11
+last_updated: 2026-07-25
 parent_module: Wallet
 ---
 
 # Wallet
 
-Rider top-up + driver balance + withdraw; T7 hold.
+Internal wallet balances + immutable ledger. Cash top-up requests reconciled by admin confirmation; driver earnings credited on settlement; driver withdrawal; T+7 hold.
 
 ---
 
 ## Overview
 
-The Wallet module rider top-up + driver balance + withdraw; t7 hold. It is owned by the Wallet team.
+The Wallet module manages internal wallet balances and their ledger of transactions. Because the platform is cash-only (no online payments), wallet **top-ups are requests that an admin/agent confirms after receiving cash** — balance is never minted unconditionally. Driver earnings (75% of each fare) are credited to the driver wallet on settlement, and drivers may withdraw their balance. It is owned by the Wallet team.
 
 References: [[../../Vision]] · [[../../TechStack]] · [[../../Architecture]] · []
 
@@ -27,9 +27,13 @@ References: [[../../Vision]] · [[../../TechStack]] · [[../../Architecture]] ·
 
 Specific rules this module enforces:
 
-- All entities validate input via Zod schemas
-- Multi-tenant safe (V2)
-- Audit log entries for sensitive operations
+- Top-ups create a `PENDING` request; balance is credited only on admin confirmation (`CONFIRMED`) — never on request
+- Admins may reject a pending top-up (`REJECTED`) with a reason; rejection never changes the balance
+- Top-up amount capped at $500 per request (CASH method only)
+- Withdrawals are driver-only and require sufficient balance
+- Every balance change writes an immutable `WalletTransaction` ledger row with `balanceAfter`
+- Driver earnings are credited atomically with payment settlement (see [[CashPayments]])
+- Sensitive operations write audit log entries
 
 ## Architecture
 
@@ -46,40 +50,42 @@ src/
 
 ## Database
 
-Prisma models: see `apps/backend/prisma/schema.prisma` — relevant models documented inline.
+Prisma models: `apps/backend/prisma/schema.prisma` — relevant models: `Wallet`, `WalletTransaction`, `WalletTopUp`.
 
-```prisma
-model Xxx {
-  id String @id @default(cuid())
-  // ...
-}
-```
+**Wallet** — one per user (`userId` unique). Fields: `balance` (Decimal), `currency`.
+
+**WalletTransaction** — immutable ledger. Fields: `type` (TOP_UP / TRIP_PAYMENT / TRIP_EARNING / REFUND / WITHDRAWAL / BONUS), `amount`, `balanceAfter`, `description`, `tripId`, `reference`.
+
+**WalletTopUp** — cash top-up request lifecycle. Fields: `amount`, `paymentMethod` (CASH), `status` (TopUpStatus: PENDING/CONFIRMED/REJECTED), `reference`, `note`, `confirmedBy`, `confirmedAt`, `rejectionReason`.
 
 ## API
 
 REST endpoints (versioned `/api/v1/...`):
 
-| Method | Path | Description |
-|--------|------|-------------|
-| GET | /api/v1/wallet | List |
-| POST | /api/v1/wallet | Create |
-| GET | /api/v1/wallet/:id | Detail |
-| PATCH | /api/v1/wallet/:id | Update |
-| DELETE | /api/v1/wallet/:id | Soft delete |
+| Method | Path | Auth | Description |
+|--------|------|------|-------------|
+| GET | /api/v1/wallet | Any | Get my wallet (+ recent transactions) |
+| POST | /api/v1/wallet/topup | Any | Request a cash top-up (creates PENDING request) |
+| GET | /api/v1/wallet/topups | Any | List my top-up requests |
+| POST | /api/v1/wallet/withdraw | Driver | Withdraw balance |
+| GET | /api/v1/wallet/transactions | Any | Paginated transaction history |
+| GET | /api/v1/admin/wallet-topups | Admin | List top-up requests (default PENDING) |
+| POST | /api/v1/admin/wallet-topups/:id/confirm | Admin | Confirm cash received → credit wallet |
+| POST | /api/v1/admin/wallet-topups/:id/reject | Admin | Reject a top-up request |
 
 Errors follow [[../../APIStandards#error-format]].
 
 ## State Machine
 
-Where applicable, the entity lifecycle is:
+The `WalletTopUp` lifecycle is:
 
 ```
-NEW → ACTIVE → (TEMP_INACTIVE) → ARCHIVED → DELETED
-   ↓       ↓           ↓
- [audit logging of all transitions]
+PENDING ──→ CONFIRMED   (admin confirms cash → balance credited)
+   │
+   └─────→ REJECTED     (admin rejects → no balance change)
 ```
 
-Triggers: explicit user actions, system events (cancellation, expiry), or scheduled jobs.
+Triggers: rider creates the request; admin confirms or rejects it.
 
 ## Error Cases
 
@@ -141,7 +147,7 @@ See [[../../RiskRegister]] — entity-specific risks documented inline.
 
 - V2: Multi-region
 - V2: Real-time analytics on events
-- V2: Integration with regional payment gateways
+- V2: Offline agent-network reconciliation dashboard for top-ups and driver cash payouts
 
 ## Related
 

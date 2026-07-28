@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>UberCole E2E — Multi-Agent Test Harness</title>
+<style>
+:root {
+  --bg: #0f1117;
+  --surface: #1a1d27;
+  --surface2: #232733;
+  --border: #2e3345;
+  --text: #e4e7ef;
+  --muted: #8b90a0;
+  --green: #34d399;
+  --red: #f87171;
+  --yellow: #fbbf24;
+  --blue: #60a5fa;
+  --purple: #a78bfa;
+  --cyan: #22d3ee;
+}
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body { font-family: 'JetBrains Mono', 'Fira Code', monospace; background: var(--bg); color: var(--text); min-height: 100vh; }
+.header { padding: 20px 32px; border-bottom: 1px solid var(--border); display: flex; align-items: center; gap: 16px; }
+.header h1 { font-size: 18px; font-weight: 600; }
+.header .badge { font-size: 11px; padding: 3px 10px; border-radius: 12px; background: var(--surface2); border: 1px solid var(--border); }
+.pulse { width: 10px; height: 10px; border-radius: 50%; background: var(--green); animation: pulse 1.5s infinite; }
+@keyframes pulse { 0%,100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.5; transform: scale(1.3); } }
+.grid { display: grid; grid-template-columns: 320px 1fr; gap: 0; height: calc(100vh - 65px); }
+.sidebar { border-right: 1px solid var(--border); overflow-y: auto; padding: 16px; }
+.main { overflow-y: auto; padding: 24px; }
+.section-title { font-size: 11px; text-transform: uppercase; letter-spacing: 1.5px; color: var(--muted); margin-bottom: 12px; }
+.agent-card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; margin-bottom: 10px; transition: all 0.3s; }
+.agent-card.active { border-color: var(--blue); box-shadow: 0 0 12px rgba(96,165,250,0.1); }
+.agent-card.done { border-color: var(--green); opacity: 0.8; }
+.agent-card.error { border-color: var(--red); }
+.agent-header { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.agent-role { font-size: 10px; padding: 2px 7px; border-radius: 4px; font-weight: 600; text-transform: uppercase; }
+.role-RIDER { background: rgba(96,165,250,0.15); color: var(--blue); }
+.role-DRIVER { background: rgba(52,211,153,0.15); color: var(--green); }
+.role-ADMIN { background: rgba(167,139,250,0.15); color: var(--purple); }
+.role-DISPATCHER { background: rgba(34,211,238,0.15); color: var(--cyan); }
+.agent-label { font-size: 13px; font-weight: 500; }
+.agent-action { font-size: 11px; color: var(--muted); margin-top: 4px; }
+.agent-action .spinner { display: inline-block; width: 10px; height: 10px; border: 2px solid var(--border); border-top-color: var(--blue); border-radius: 50%; animation: spin 0.8s linear infinite; margin-right: 5px; vertical-align: middle; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.scenario { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 18px 20px; margin-bottom: 16px; transition: all 0.3s; }
+.scenario.passed { border-color: var(--green); }
+.scenario.failed { border-color: var(--red); }
+.scenario.running { border-color: var(--yellow); }
+.scenario-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+.scenario-name { font-size: 14px; font-weight: 600; }
+.scenario-status { font-size: 11px; padding: 3px 10px; border-radius: 8px; font-weight: 600; }
+.status-passed { background: rgba(52,211,153,0.15); color: var(--green); }
+.status-failed { background: rgba(248,113,113,0.15); color: var(--red); }
+.status-running { background: rgba(251,191,36,0.15); color: var(--yellow); }
+.status-pending { background: var(--surface2); color: var(--muted); }
+.steps { list-style: none; }
+.step { display: flex; align-items: center; gap: 10px; padding: 6px 0; font-size: 12px; border-bottom: 1px solid rgba(46,51,69,0.5); }
+.step:last-child { border-bottom: none; }
+.step-icon { width: 18px; height: 18px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 10px; flex-shrink: 0; }
+.step-icon.passed { background: rgba(52,211,153,0.2); color: var(--green); }
+.step-icon.failed { background: rgba(248,113,113,0.2); color: var(--red); }
+.step-icon.running { background: rgba(251,191,36,0.2); color: var(--yellow); animation: pulse 1s infinite; }
+.step-icon.pending { background: var(--surface2); color: var(--muted); }
+.step-name { flex: 1; }
+.step-dur { color: var(--muted); font-size: 10px; }
+.step-error { font-size: 10px; color: var(--red); margin-top: 2px; }
+.log-panel { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px; margin-top: 20px; max-height: 250px; overflow-y: auto; }
+.log-entry { font-size: 11px; padding: 3px 0; color: var(--muted); }
+.log-entry .ts { color: var(--blue); margin-right: 8px; }
+.log-entry.error { color: var(--red); }
+.log-entry.warn { color: var(--yellow); }
+.summary-bar { display: flex; gap: 16px; margin-bottom: 20px; flex-wrap: wrap; }
+.summary-item { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 14px 20px; text-align: center; min-width: 120px; }
+.summary-item .value { font-size: 24px; font-weight: 700; }
+.summary-item .label { font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: 1px; margin-top: 4px; }
+.value.green { color: var(--green); }
+.value.red { color: var(--red); }
+.value.blue { color: var(--blue); }
+.progress-bar { height: 4px; background: var(--surface2); border-radius: 2px; margin-top: 10px; overflow: hidden; }
+.progress-fill { height: 100%; background: linear-gradient(90deg, var(--blue), var(--cyan)); border-radius: 2px; transition: width 0.5s ease; }
+</style>
+</head>
+<body>
+<div class="header">
+  <div class="pulse"></div>
+  <h1>UberCole E2E — Multi-Agent Test Harness</h1>
+  <span class="badge" id="conn-badge">Connecting...</span>
+</div>
+<div class="grid">
+  <div class="sidebar">
+    <div class="section-title">Autonomous Agents</div>
+    <div id="agents-list"></div>
+  </div>
+  <div class="main">
+    <div class="summary-bar" id="summary-bar">
+      <div class="summary-item"><div class="value blue" id="s-scenarios">0</div><div class="label">Scenarios</div></div>
+      <div class="summary-item"><div class="value green" id="s-passed">0</div><div class="label">Passed</div></div>
+      <div class="summary-item"><div class="value red" id="s-failed">0</div><div class="label">Failed</div></div>
+      <div class="summary-item"><div class="value blue" id="s-steps">0/0</div><div class="label">Steps</div></div>
+      <div class="summary-item"><div class="value" id="s-time">0s</div><div class="label">Elapsed</div></div>
+    </div>
+    <div class="progress-bar"><div class="progress-fill" id="progress" style="width:0%"></div></div>
+    <div id="scenarios-list" style="margin-top:20px"></div>
+    <div class="log-panel">
+      <div class="section-title">Live Log</div>
+      <div id="log-entries"></div>
+    </div>
+  </div>
+</div>
+<script>
+const agents = {};
+const scenarios = {};
+let startTime = Date.now();
+let totalSteps = 0, passedSteps = 0;
+
+function render() {
+  // Agents
+  const al = document.getElementById('agents-list');
+  al.innerHTML = Object.entries(agents).map(([id, a]) => `
+    <div class="agent-card ${a.status}">
+      <div class="agent-header">
+        <span class="agent-role role-${a.role}">${a.role}</span>
+        <span class="agent-label">${a.label || id}</span>
+      </div>
+      <div class="agent-action">${a.status === 'active' || a.status === 'authenticating' ? '<span class="spinner"></span>' : ''}${a.currentAction || a.status}</div>
+    </div>
+  `).join('');
+
+  // Scenarios
+  const sl = document.getElementById('scenarios-list');
+  sl.innerHTML = Object.values(scenarios).map(s => {
+    const stepsHtml = (s.steps || []).map(st => `
+      <li class="step">
+        <span class="step-icon ${st.status}">${st.status === 'passed' ? '✓' : st.status === 'failed' ? '✗' : st.status === 'running' ? '◌' : '·'}</span>
+        <span class="step-name">${st.name}${st.error ? `<div class="step-error">${st.error}</div>` : ''}</span>
+        <span class="step-dur">${st.durationMs ? st.durationMs + 'ms' : ''}</span>
+      </li>
+    `).join('');
+    return `
+      <div class="scenario ${s.status}">
+        <div class="scenario-header">
+          <span class="scenario-name">${s.name}</span>
+          <span class="scenario-status status-${s.status}">${s.status.toUpperCase()}</span>
+        </div>
+        <ul class="steps">${stepsHtml}</ul>
+      </div>
+    `;
+  }).join('');
+
+  // Summary
+  const scList = Object.values(scenarios);
+  const passed = scList.filter(s => s.status === 'passed').length;
+  const failed = scList.filter(s => s.status === 'failed').length;
+  totalSteps = scList.reduce((n, s) => n + (s.steps || []).length, 0);
+  passedSteps = scList.reduce((n, s) => n + (s.steps || []).filter(st => st.status === 'passed').length, 0);
+  document.getElementById('s-scenarios').textContent = scList.length;
+  document.getElementById('s-passed').textContent = passed;
+  document.getElementById('s-failed').textContent = failed;
+  document.getElementById('s-steps').textContent = `${passedSteps}/${totalSteps}`;
+  document.getElementById('s-time').textContent = ((Date.now() - startTime) / 1000).toFixed(1) + 's';
+  const pct = totalSteps > 0 ? (passedSteps / totalSteps * 100) : 0;
+  document.getElementById('progress').style.width = pct + '%';
+}
+
+function addLog(msg, level, ts) {
+  const el = document.getElementById('log-entries');
+  const div = document.createElement('div');
+  div.className = `log-entry ${level || ''}`;
+  div.innerHTML = `<span class="ts">${ts || new Date().toISOString().slice(11,19)}</span>${msg}`;
+  el.appendChild(div);
+  el.parentElement.scrollTop = el.parentElement.scrollHeight;
+  // Keep max 100 entries
+  while (el.children.length > 100) el.removeChild(el.firstChild);
+}
+
+// SSE connection
+function connect() {
+  const es = new EventSource('/events');
+  es.onopen = () => { document.getElementById('conn-badge').textContent = '● Live'; };
+  es.onerror = () => { document.getElementById('conn-badge').textContent = 'Reconnecting...'; };
+  es.onmessage = (e) => {
+    const evt = JSON.parse(e.data);
+    if (evt.type === 'init') {
+      Object.assign(agents, evt.payload.agents || {});
+      (evt.payload.scenarios || []).forEach(s => { scenarios[s.id] = s; });
+      render();
+    } else if (evt.type === 'agent_update') {
+      agents[evt.payload.id] = evt.payload;
+      render();
+    } else if (evt.type === 'scenario_update') {
+      scenarios[evt.payload.id] = evt.payload;
+      render();
+    } else if (evt.type === 'log') {
+      addLog(evt.payload.msg, evt.payload.level, evt.payload.ts);
+    } else if (evt.type === 'summary') {
+      addLog(`✅ DONE — ${evt.payload.passed} passed, ${evt.payload.failed} failed in ${(evt.payload.totalMs/1000).toFixed(1)}s`, 'info');
+      render();
+    }
+  };
+}
+connect();
+setInterval(() => { document.getElementById('s-time').textContent = ((Date.now() - startTime) / 1000).toFixed(1) + 's'; }, 500);
+</script>
+</body>
+</html>

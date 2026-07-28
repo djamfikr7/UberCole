@@ -46,6 +46,15 @@ const refreshSchema = z.object({
 export const authRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) => {
   const { prisma } = fastify as any;
 
+  // Stricter rate limit for auth endpoints (brute-force protection).
+  // Kept strict in production; relaxed in development so the multi-panel
+  // simulator and repeated E2E runs (rider+driver+admin logins) don't hit 429.
+  const isProd = process.env.NODE_ENV === 'production';
+  await fastify.register(import('@fastify/rate-limit'), {
+    max: isProd ? 10 : 200,
+    timeWindow: '1 minute',
+  });
+
   // POST /auth/register
   fastify.post('/register', async (request, reply) => {
     const parseResult = registerSchema.safeParse(request.body);

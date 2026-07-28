@@ -23,6 +23,8 @@ export default function DispatcherLoginPage() {
       );
       localStorage.setItem('dispatcher_access_token', res.accessToken);
       localStorage.setItem('dispatcher_refresh_token', res.refreshToken);
+      // Set cookie for Next.js middleware auth guard
+      document.cookie = `dispatcher_access_token=${res.accessToken}; path=/; max-age=${60 * 60 * 24 * 7}; SameSite=Lax`;
       router.push('/');
     } catch (e) {
       setError(e instanceof ApiError ? e.message : 'Login failed');

@@ -24,15 +24,29 @@ beforeAll(async () => {
   await app.register(jwt, { secret: 'test-secret' });
   app.decorate('prisma', prisma);
   app.decorate('jwtRefreshSecret', 'test-refresh-secret');
+  // Stub authenticate preHandler so protected routes (e.g. /logout) can register.
+  // The tests below only exercise public endpoints (register/login/refresh).
+  app.decorate('authenticate', async () => {});
   await app.register(authRoutes, { prefix: '/api/v1/auth' });
   await app.ready();
 
-  // Clean test users
-  await prisma.user.deleteMany({ where: { email: { startsWith: 'testuser' } } });
+  // Clean ALL test users so re-runs are isolated. Tests register users by
+  // `@test.com` email domain and by a fixed phone number; deleting only a
+  // `testuser*` prefix leaves the phone user and `*-test@test.com` users
+  // behind, which then 409 on re-register and cascade into refresh failures.
+  await prisma.user.deleteMany({
+    where: {
+      OR: [{ email: { endsWith: '@test.com' } }, { phone: '+213555555555' }],
+    },
+  });
 });
 
 afterAll(async () => {
-  await prisma.user.deleteMany({ where: { email: { startsWith: 'testuser' } } });
+  await prisma.user.deleteMany({
+    where: {
+      OR: [{ email: { endsWith: '@test.com' } }, { phone: '+213555555555' }],
+    },
+  });
   await app.close();
   await prisma.$disconnect();
 });

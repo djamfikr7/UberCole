@@ -1,6 +1,6 @@
 ---
-status: draft
-last_updated: 2026-07-11
+status: implemented
+last_updated: 2026-07-25
 title: System Architecture
 ---
 
@@ -152,10 +152,10 @@ ubercole/
 | Trip Service | Trip lifecycle, state transitions, trip events | Pricing calculation |
 | Pricing Service | Fare calculation, surge multipliers, promotions overlays | Trip state |
 | Matching Service | Driver-rider pairing, dispatch, auto-assign retry | Trip creation |
-| Payment Service | Card charges, refunds, ledger entries | Wallet balance updates (delegates to Wallet) |
+| Payment Service | Cash confirmation, wallet charges, refunds, settlement (75/25 split) | External payment gateways (removed — cash-only model) |
 | Notification Service | Push, SMS, email dispatch | Message content authoring |
 | Maps Service | Geocoding, routing, ETA, tile proxy | Geospatial storage (uses PostgreSQL PostGIS) |
-| Wallet Service | Rider/driver wallet balance, transaction history | Card tokenization |
+| Wallet Service | Rider/driver wallet balance, transaction history, driver earnings accumulation | External payment processing |
 | Dispatcher Service | Manual dispatch override, fleet ops automation | Auto-matching (delegates to Matching Service) |
 
 ## Realtime Infrastructure
@@ -194,6 +194,9 @@ sequenceDiagram
 - **Redis dual role**: pub/sub for Socket.IO adapter + BullMQ queue backend.
 - **No GraphQL**: REST with OpenAPI spec generation. Trade-off: simplicity over client-side flexibility.
 - **No microservices in MVP**: Services are logical boundaries deployed as a monolith initially. Split into containers at V1.
+- **Cash-on-delivery payment model**: No external payment gateway (Stripe removed). Riders pay drivers in cash; driver confirms receipt in-app. Wallet payments deduct rider balance instantly.
+- **Automated driver suspension**: Performance-based suspension system with escalation (temporary → permanent after 3 occurrences). Triggered by low ratings, unconfirmed payments, complaints, or high cancellation rates.
+- **75/25 settlement split**: Driver earns 75% of fare; platform retains 25%. Settlement occurs on cash confirmation or instant wallet charge.
 - See [[Decision Log]] for full ADR list.
 
 ## Related

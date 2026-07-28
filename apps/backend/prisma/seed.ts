@@ -28,6 +28,22 @@ async function main() {
   });
   console.log('  ✓ Admin user:', admin.email);
 
+  // ─── Dispatcher User ───
+  const dispatcherPassword = await argon2.hash('dispatcher12345', { type: argon2.argon2id, memoryCost: 65536, timeCost: 3, parallelism: 4 });
+  const dispatcher = await prisma.user.upsert({
+    where: { email: 'dispatcher@ubercole.test' },
+    update: {},
+    create: {
+      email: 'dispatcher@ubercole.test',
+      passwordHash: dispatcherPassword,
+      fullName: 'Dispatcher User',
+      role: 'DISPATCHER',
+      isVerified: true,
+      emailVerified: true,
+    },
+  });
+  console.log('  ✓ Dispatcher user:', dispatcher.email);
+
   // ─── Rider User ───
   const riderPassword = await argon2.hash('rider12345', { type: argon2.argon2id, memoryCost: 65536, timeCost: 3, parallelism: 4 });
   const rider = await prisma.user.upsert({
@@ -120,6 +136,39 @@ async function main() {
     console.log('  ✓ Driver wallet: $0.00');
   }
 
+  // ─── Vehicle for test driver (required for matching eligibility) ───
+  // The matching worker filters candidates by activeVehicle { type, status: 'ACTIVE' },
+  // so the seeded driver needs an active vehicle to receive trip offers.
+  const driverProfile = await prisma.driverProfile.findUnique({ where: { userId: driver.id } });
+  if (driverProfile) {
+    const plateNumber = 'TEST-DRIVER-001';
+    let vehicle = await prisma.vehicle.findUnique({ where: { plateNumber } });
+    if (!vehicle) {
+      vehicle = await prisma.vehicle.create({
+        data: {
+          driverId: driverProfile.id,
+          make: 'Toyota',
+          model: 'Corolla',
+          year: 2022,
+          color: 'White',
+          plateNumber,
+          type: 'ECONOMY',
+          status: 'ACTIVE',
+          seats: 4,
+          hasAC: true,
+        },
+      });
+      console.log('  ✓ Driver vehicle: Toyota Corolla (ECONOMY, ACTIVE)');
+    }
+    if (driverProfile.activeVehicleId !== vehicle.id) {
+      await prisma.driverProfile.update({
+        where: { id: driverProfile.id },
+        data: { activeVehicleId: vehicle.id },
+      });
+      console.log('  ✓ Vehicle linked as driver active vehicle');
+    }
+  }
+
   // ─── Promotion Code ───
   const promo = await prisma.promotion.findUnique({ where: { code: 'WELCOME10' } });
   if (!promo) {
@@ -144,6 +193,7 @@ async function main() {
   console.log('   Admin:   admin@ubercole.test / admin12345');
   console.log('   Rider:   rider@ubercole.test / rider12345');
   console.log('   Driver:  driver@ubercole.test / driver12345');
+  console.log('   Dispatch: dispatcher@ubercole.test / dispatcher12345');
   console.log('   Promo:   WELCOME10');
 }
 

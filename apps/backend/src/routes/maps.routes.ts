@@ -4,7 +4,7 @@
  * GET  /api/v1/maps/geocode?q=...&limit=5&reverse=0&lat=&lon=
  *       q + reverse=0  → forward geocode (address → lat/lng)
  *       lat + lon + reverse=1 → reverse geocode (lat/lng → address)
- * POST /api/v1/maps/route   → { fromLat, fromLon, toLat, toLon } → { distanceMeters, durationSeconds }
+ * POST /api/v1/maps/route   → { fromLat, fromLon, toLat, toLon } → { distanceMeters, durationSeconds, geometry }
  */
 
 import { FastifyInstance, FastifyPluginAsync } from 'fastify';
@@ -90,10 +90,10 @@ export const mapsRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
         return reply.send({
           distanceMeters: route.distanceMeters,
           durationSeconds: route.durationSeconds,
+          geometry: route.geometry, // Google-encoded polyline of the drivable route
         });
       } catch (err) {
         if (err instanceof MapsServiceError) {
-          void err;
           return reply.status(502).send({ error: err.message });
         }
         throw err;

@@ -1,10 +1,13 @@
 /**
  * UberCole Driver Routes
- * Driver profile, vehicles, documents, earnings, online status
+ * Driver profile, vehicles, documents, earnings, online status,
+ * performance metrics, and suspension management.
  */
 
 import { FastifyInstance, FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
+import { getDriverPerformance } from '../services/driver-suspension.service.js';
+import { getDriverPendingPayments } from '../services/payments.service.js';
 
 const vehicleSchema = z.object({
   make: z.string().min(2).max(50),
@@ -131,6 +134,63 @@ export const driverRoutes: FastifyPluginAsync = async (fastify: FastifyInstance)
     return reply.send({
       period, totalEarnings, totalTrips, totalDistanceMeters: totalDistance,
       avgEarningPerTrip: totalTrips > 0 ? totalEarnings / totalTrips : 0,
+    });
+  });
+
+  // GET /drivers/me/performance — comprehensive performance metrics
+  fastify.get('/me/performance', { preHandler: [(fastify as any).authenticate] }, async (request, reply) => {
+    if ((request.user as any).role !== 'DRIVER') return reply.status(403).send({ error: 'FORBIDDEN' });
+
+    const driver = await prisma.driverProfile.findUnique({ where: { userId: (request.user as any).userId } });
+    if (!driver) return reply.status(404).send({ error: 'DRIVER_PROFILE_NOT_FOUND' });
+
+    const metrics = await getDriverPerformance(prisma, driver.id);
+    if (!metrics) return reply.status(404).send({ error: 'METRICS_NOT_FOUND' });
+
+    return reply.send({ performance: metrics });
+  });
+
+  // GET /drivers/me/pending-payments — unconfirmed cash payments
+  fastify.get('/me/pending-payments', { preHandler: [(fastify as any).authenticate] }, async (request, reply) => {
+    if ((request.user as any).role !== 'DRIVER') return reply.status(403).send({ error: 'FORBIDDEN' });
+
+    const driver = await prisma.driverProfile.findUnique({ where: { userId: (request.user as any).userId } });
+    if (!driver) return reply.status(404).send({ error: 'DRIVER_PROFILE_NOT_FOUND' });
+
+    const pendingPayments = await getDriverPendingPayments(prisma, driver.id);
+
+    return reply.send({
+      pendingPayments,
+      count: pendingPayments.length,
+      totalUncollected: pendingPayments.reduce(
+        (sum: number, p: any) => sum + Number(p.trip.fareFinal ?? p.trip.fareEstimate ?? 0),
+        0,
+      ),
+    });
+  });
+
+  // GET /drivers/me/suspension — current suspension status
+  fastify.get('/me/suspension', { preHandler: [(fastify as any).authenticate] }, async (request, reply) => {
+    if ((request.user as any).role !== 'DRIVER') return reply.status(403).send({ error: 'FORBIDDEN' });
+
+    const driver = await prisma.driverProfile.findUnique({ where: { userId: (request.user as any).userId } });
+    if (!driver) return reply.status(404).send({ error: 'DRIVER_PROFILE_NOT_FOUND' });
+
+    const activeSuspension = await prisma.driverSuspension.findFirst({
+      where: { driverId: driver.id, liftedAt: null },
+      orderBy: { startedAt: 'desc' },
+    });
+
+    const suspensionHistory = await prisma.driverSuspension.findMany({
+      where: { driverId: driver.id },
+      orderBy: { startedAt: 'desc' },
+      take: 10,
+    });
+
+    return reply.send({
+      isSuspended: driver.status === 'SUSPENDED_TEMPORARY' || driver.status === 'SUSPENDED_PERMANENT',
+      activeSuspension,
+      history: suspensionHistory,
     });
   });
 };

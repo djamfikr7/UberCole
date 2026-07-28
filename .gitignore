@@ -49,3 +49,10 @@ yarn-error.log*
 *.pem
 .cache/
 temp/
+.tmp/
+
+# Tooling / test artifacts
+.qoder/
+test-results/
+playwright-report/
+tests/e2e/screenshots/

@@ -1,8 +1,8 @@
 /**
  * payments.service.test.ts — Unit tests for the payments service.
  *
- * Tests settlement math, cash charge flow, idempotency, and refund logic.
- * Stripe charges are mocked — no real API calls.
+ * Tests settlement math, cash charge flow, wallet charge flow,
+ * idempotency, driver confirmation, and refund logic.
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
@@ -14,6 +14,7 @@ import type { PrismaClient, Payment, Trip } from '@prisma/client';
 function createMockPrisma(overrides: {
   trip?: Partial<Trip> | null;
   payment?: Partial<Payment> | null;
+  wallet?: { id: string; userId: string; balance: number } | null;
 } = {}): PrismaClient {
   const defaultTrip: Trip = {
     id: 'trip-1',
@@ -90,6 +91,28 @@ function createMockPrisma(overrides: {
       }),
       updateMany: vi.fn().mockResolvedValue({ count: 1 }),
     },
+    wallet: {
+      findUnique: vi.fn().mockResolvedValue(overrides.wallet ?? null),
+      create: vi.fn().mockResolvedValue({ id: 'wallet-new', userId: 'rider-1', balance: 0 }),
+      update: vi.fn().mockResolvedValue({}),
+    },
+    walletTransaction: {
+      create: vi.fn().mockResolvedValue({}),
+    },
+    driverProfile: {
+      findUnique: vi.fn().mockResolvedValue({ id: 'driver-1', userId: 'driver-user-1' }),
+      update: vi.fn().mockResolvedValue({}),
+    },
+    $transaction: vi.fn().mockImplementation(async (fn: any) => {
+      // For simple mock, just call the function with the same prisma-like object
+      return fn({
+        wallet: { findUnique: vi.fn().mockResolvedValue(overrides.wallet ?? null), create: vi.fn().mockResolvedValue({ id: 'w', balance: 0 }), update: vi.fn().mockResolvedValue({}) },
+        walletTransaction: { create: vi.fn().mockResolvedValue({}) },
+        driverProfile: { findUnique: vi.fn().mockResolvedValue({ id: 'driver-1', userId: 'driver-user-1' }), update: vi.fn().mockResolvedValue({}) },
+        payment: { update: vi.fn().mockResolvedValue({}) },
+        trip: { update: vi.fn().mockResolvedValue({}) },
+      });
+    }),
   } as unknown as PrismaClient;
 }
 
@@ -191,6 +214,45 @@ describe('chargeTrip (CASH)', () => {
   });
 });
 
+// ─── chargeTrip (WALLET) ─────────────────────────────────────
+
+describe('chargeTrip (WALLET)', () => {
+  it('rejects when rider has insufficient wallet balance', async () => {
+    const prisma = createMockPrisma({
+      trip: { paymentMethod: 'WALLET', status: 'COMPLETED', riderId: 'rider-1' },
+      wallet: { id: 'w1', userId: 'rider-1', balance: 5 },
+    });
+
+    const result = await chargeTrip(prisma, {
+      tripId: 'trip-1',
+      amount: 10.0,
+      paymentMethod: 'WALLET',
+    });
+
+    expect('error' in result).toBe(true);
+    if ('error' in result) {
+      expect(result.error).toBe('INSUFFICIENT_WALLET_BALANCE');
+    }
+  });
+
+  it('rejects invalid payment method', async () => {
+    const prisma = createMockPrisma({
+      trip: { status: 'COMPLETED' },
+    });
+
+    const result = await chargeTrip(prisma, {
+      tripId: 'trip-1',
+      amount: 10.0,
+      paymentMethod: 'INVALID' as any,
+    });
+
+    expect('error' in result).toBe(true);
+    if ('error' in result) {
+      expect(result.error).toBe('INVALID_PAYMENT_METHOD');
+    }
+  });
+});
+
 // ─── refundTrip ──────────────────────────────────────────────
 
 describe('refundTrip', () => {
@@ -211,6 +273,6 @@ describe('refundTrip', () => {
 
     const result = await refundTrip(prisma, 'trip-1');
     expect(result.refunded).toBe(false);
-    expect(result.error).toContain('not in SUCCEEDED');
+    expect(result.error).toContain('not in SUCCESS');
   });
 });

@@ -10,6 +10,9 @@ import { z } from 'zod';
 
 const PHOTON_URL = process.env.PHOTON_URL ?? 'http://localhost:2322';
 const OSRM_URL = process.env.OSRM_URL ?? 'http://localhost:5000';
+// Public OSRM demo used as a dev fallback when the local OSRM container is not running.
+// Set OSRM_FALLBACK_URL=none to disable the fallback.
+const OSRM_FALLBACK_URL = process.env.OSRM_FALLBACK_URL ?? 'https://router.project-osrm.org';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -194,17 +197,18 @@ export async function reverseGeocode(lat: number, lon: number): Promise<ReverseG
 // ─── Routing ──────────────────────────────────────────────────────────────────
 
 /**
- * Get route between two points via OSRM (driving profile).
- * Returns distance in metres and duration in seconds.
+ * Fetch a route from a specific OSRM base URL. Returns distance (m), duration (s),
+ * and the encoded polyline geometry. Throws MapsServiceError on any failure.
  */
-export async function getRoute(
+async function fetchOsrmRoute(
+  baseUrl: string,
   fromLat: number,
   fromLon: number,
   toLat: number,
   toLon: number,
 ): Promise<RouteResult> {
   const url =
-    `${OSRM_URL}/route/v1/driving/${fromLon},${fromLat};${toLon},${toLat}` +
+    `${baseUrl}/route/v1/driving/${fromLon},${fromLat};${toLon},${toLat}` +
     `?overview=simplified&geometries=polyline`;
 
   let data: unknown;
@@ -234,6 +238,29 @@ export async function getRoute(
     durationSeconds: route.duration,
     geometry: route.geometry,
   };
+}
+
+/**
+ * Get route between two points via OSRM (driving profile).
+ * Returns distance in metres, duration in seconds, and the encoded polyline geometry.
+ *
+ * Tries the local OSRM instance first; if it is unreachable (e.g. the docker container
+ * is not running), falls back to the public OSRM demo so routing/geometry still works
+ * in local development. Disable the fallback with OSRM_FALLBACK_URL=none.
+ */
+export async function getRoute(
+  fromLat: number,
+  fromLon: number,
+  toLat: number,
+  toLon: number,
+): Promise<RouteResult> {
+  try {
+    return await fetchOsrmRoute(OSRM_URL, fromLat, fromLon, toLat, toLon);
+  } catch (primaryErr) {
+    if (OSRM_FALLBACK_URL.toLowerCase() === 'none') throw primaryErr;
+    // Local OSRM unavailable — retry against the public demo (dev convenience).
+    return fetchOsrmRoute(OSRM_FALLBACK_URL, fromLat, fromLon, toLat, toLon);
+  }
 }
 
 /**

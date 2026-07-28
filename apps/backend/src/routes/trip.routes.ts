@@ -13,6 +13,8 @@ import type { FastifyInstance, FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
 import { calculateFareEstimate } from '../services/pricing.service.js';
 import { validatePromo, lockPromoForUser } from '../services/promotions.service.js';
+import { chargeTrip } from '../services/payments.service.js';
+import { checkAndApplyAutoSuspension } from '../services/driver-suspension.service.js';
 import type { VehicleType } from '@prisma/client';
 
 // ─── Zod Schemas ────────────────────────────────────────────
@@ -25,7 +27,7 @@ const createTripSchema = z.object({
   destinationLng: z.number().min(-180).max(180),
   destinationAddress: z.string().min(3).max(500),
   vehicleType: z.enum(['ECONOMY', 'COMFORT', 'PREMIUM', 'XL', 'LUX', 'BIKE']).default('ECONOMY'),
-  paymentMethod: z.enum(['CASH', 'WALLET', 'CARD']).default('CASH'),
+  paymentMethod: z.enum(['CASH', 'WALLET']).default('CASH'),
   promoCode: z.string().max(50).optional(),
 });
 
@@ -186,7 +188,13 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       const driverProfile = await prisma.driverProfile.findUnique({ where: { userId } });
       if (driverProfile) where.driverId = driverProfile.id;
     }
-    if (status) where.status = status;
+    // `status=active` is a dispatcher/panel shorthand for "any non-terminal trip".
+    const ACTIVE_STATUSES = ['REQUESTED', 'MATCHING', 'MATCHED', 'DRIVER_ARRIVING', 'ARRIVED', 'IN_PROGRESS'];
+    if (status === 'active') {
+      where.status = { in: ACTIVE_STATUSES };
+    } else if (status) {
+      where.status = status;
+    }
 
     const [trips, total] = await Promise.all([
       prisma.trip.findMany({
@@ -196,6 +204,7 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
         orderBy: { requestedAt: 'desc' },
         include: {
           rider: { select: { fullName: true, phone: true } },
+          driver: { include: { user: { select: { id: true, fullName: true, phone: true } } } },
         },
       }),
       prisma.trip.count({ where }),
@@ -253,24 +262,75 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       return reply.status(403).send({ error: 'FORBIDDEN', message: 'Not your trip' });
     }
 
-    const completedTrip = await prisma.trip.update({
-      where: { id },
+    // Atomic conditional update: only completes if still IN_PROGRESS (prevents race conditions)
+    const updated = await prisma.trip.updateMany({
+      where: { id, status: 'IN_PROGRESS' },
       data: { status: 'COMPLETED', completedAt: new Date() },
     });
+    if (updated.count === 0) {
+      return reply.status(409).send({ error: 'CANNOT_COMPLETE', message: 'Trip state changed concurrently' });
+    }
 
-    // Auto-charge: trigger payment (card trips charge immediately, cash marked PENDING)
-    const { chargeTrip } = await import('../services/payments.service.js');
+    const completedTrip = await prisma.trip.findUnique({ where: { id } });
+    if (!completedTrip) return reply.status(404).send({ error: 'NOT_FOUND' });
+
+    // Auto-charge: trigger payment (cash marked PENDING until driver confirms, wallet charged immediately)
     const chargeResult = await chargeTrip(prisma, {
       tripId: id,
       amount: Number(completedTrip.fareEstimate),
       paymentMethod: completedTrip.paymentMethod,
     });
 
+    // Update driver performance metrics
+    if (driverProfile) {
+      await prisma.driverProfile.update({
+        where: { id: driverProfile.id },
+        data: {
+          totalTrips: { increment: 1 },
+          completedTrips30d: { increment: 1 },
+          ...(completedTrip.paymentMethod === 'CASH' ? { unconfirmedPayments: { increment: 1 } } : {}),
+        },
+      });
+
+      // Check if driver should be auto-suspended based on behavior thresholds
+      await checkAndApplyAutoSuspension(prisma, driverProfile.id);
+    }
+
     return reply.send({
       trip: completedTrip,
       payment: 'error' in chargeResult
         ? { status: 'pending', note: chargeResult.message }
-        : { status: chargeResult.status, driverEarning: chargeResult.driverEarning },
+        : {
+            status: chargeResult.status,
+            driverEarning: chargeResult.driverEarning,
+            requiresConfirmation: completedTrip.paymentMethod === 'CASH',
+          },
+    });
+  });
+
+  // POST /trips/:id/accept — Accept a pending trip offer (driver only)
+  // Publishes 'accept' to the matching worker's offer channel (trip:offer:{tripId}:{driverUserId}).
+  // The worker, which is subscribed while the offer is outstanding, completes the MATCHED
+  // transition asynchronously. Clients should poll the trip or listen for match:found.
+  fastify.post('/:id/accept', { preHandler: [authenticate] }, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const { role, userId } = request.user as { role: string; userId: string };
+    if (role !== 'DRIVER') {
+      return reply.status(403).send({ error: 'FORBIDDEN', message: 'Only drivers can accept trips' });
+    }
+
+    const trip = await prisma.trip.findUnique({ where: { id } });
+    if (!trip) return reply.status(404).send({ error: 'NOT_FOUND', message: 'Trip not found' });
+    if (trip.status !== 'MATCHING') {
+      return reply.status(409).send({ error: 'CANNOT_ACCEPT', message: `Trip is ${trip.status}, not MATCHING` });
+    }
+
+    const { redis } = fastify as unknown as { redis: { publish: (channel: string, message: string) => Promise<number> } };
+    await redis.publish(`trip:offer:${id}:${userId}`, 'accept');
+
+    return reply.send({
+      message: 'Accept signal sent; the matching worker will finalize the assignment',
+      tripId: id,
     });
   });
 
@@ -289,6 +349,18 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
     }
 
     const { role, userId } = request.user as { role: string; userId: string };
+
+    // Verify ownership: riders can only cancel their own trips, drivers only assigned trips
+    if (role === 'RIDER' && trip.riderId !== userId) {
+      return reply.status(403).send({ error: 'FORBIDDEN', message: 'Not your trip' });
+    }
+    if (role === 'DRIVER') {
+      const driverProfile = await prisma.driverProfile.findUnique({ where: { userId } });
+      if (!driverProfile || driverProfile.id !== trip.driverId) {
+        return reply.status(403).send({ error: 'FORBIDDEN', message: 'Not your trip' });
+      }
+    }
+
     const cancelStatus = role === 'DRIVER' ? 'CANCELLED_BY_DRIVER' : 'CANCELLED_BY_RIDER';
 
     const updated = await prisma.trip.update({
@@ -336,14 +408,104 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       await prisma.trip.update({ where: { id }, data: { driverRating: score } });
     }
 
-    const ratings = await prisma.rating.findMany({ where: { toUserId } });
-    const avg = ratings.reduce((sum, r) => sum + r.score, 0) / ratings.length;
+    // Use Prisma aggregate for efficient average calculation
+    const agg = await prisma.rating.aggregate({ where: { toUserId }, _avg: { score: true } });
+    const avg = agg._avg.score ?? 5.0;
     if (role === 'RIDER') {
       await prisma.driverProfile.updateMany({ where: { userId: toUserId }, data: { ratingAvg: avg } });
+      // A new rating can drop a driver below the suspension threshold. Re-evaluate
+      // suspension here (BusinessRules: "Rating submission triggers driver suspension
+      // evaluation") instead of waiting for the driver's next trip completion.
+      const ratedDriver = await prisma.driverProfile.findUnique({ where: { userId: toUserId }, select: { id: true } });
+      if (ratedDriver) {
+        await checkAndApplyAutoSuspension(prisma, ratedDriver.id);
+      }
     } else {
       await prisma.riderProfile.updateMany({ where: { userId: toUserId }, data: { ratingAvg: avg } });
     }
 
     return reply.send({ rating });
   });
+
+  // POST /trips/:id/sim-assign — Simulator-only: manually assign driver to trip
+  // This bridges the gap when the BullMQ matching worker can't complete (no Redis GEO data)
+  if (process.env.NODE_ENV !== 'production') {
+    // POST /trips/cleanup-active — Simulator-only: force-cancel ALL active trips for the
+    // calling rider (any active status, incl. ARRIVED/IN_PROGRESS which the normal cancel
+    // endpoint rejects). Gives the E2E auto-test a guaranteed clean slate so a trip left
+    // over from a crashed/aborted run can't block a new request with 409 ACTIVE_TRIP_EXISTS.
+    fastify.post('/cleanup-active', { preHandler: [authenticate] }, async (request, reply) => {
+      const { role, userId } = request.user as { role: string; userId: string };
+      if (role !== 'RIDER') {
+        return reply.status(403).send({ error: 'FORBIDDEN', message: 'Only riders can clean up their trips' });
+      }
+      const activeStatuses = ['REQUESTED', 'MATCHING', 'MATCHED', 'DRIVER_ARRIVING', 'ARRIVED', 'IN_PROGRESS'] as const;
+      const updated = await prisma.trip.updateMany({
+        where: { riderId: userId, status: { in: [...activeStatuses] } },
+        data: { status: 'CANCELLED_BY_RIDER' },
+      });
+      return reply.send({ cancelled: updated.count });
+    });
+
+    fastify.post('/:id/sim-assign', { preHandler: [authenticate] }, async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const trip = await prisma.trip.findUnique({ where: { id } });
+      if (!trip) return reply.status(404).send({ error: 'NOT_FOUND', message: 'Trip not found' });
+
+      const assignableStatuses = ['MATCHING', 'REQUESTED', 'NO_DRIVER_FOUND'];
+      if (!assignableStatuses.includes(trip.status)) {
+        return reply.status(409).send({ error: 'CANNOT_ASSIGN', message: `Trip is ${trip.status}, cannot assign` });
+      }
+
+      // Find the driver profile of the requesting driver
+      const { role, userId } = request.user as { role: string; userId: string };
+      let driverProfileId: string;
+
+      if (role === 'DRIVER') {
+        const driverProfile = await prisma.driverProfile.findUnique({ where: { userId } });
+        if (!driverProfile) return reply.status(404).send({ error: 'DRIVER_NOT_FOUND' });
+        driverProfileId = driverProfile.id;
+      } else {
+        // Admin or rider can pass driverId in body
+        const body = (request.body || {}) as { driverProfileId?: string };
+        if (!body.driverProfileId) return reply.status(400).send({ error: 'VALIDATION_ERROR', message: 'driverProfileId required' });
+        driverProfileId = body.driverProfileId;
+      }
+
+      const updated = await prisma.trip.update({
+        where: { id },
+        data: { status: 'MATCHED', driverId: driverProfileId, matchedAt: new Date() },
+        include: {
+          rider: { select: { fullName: true, phone: true } },
+          driver: { include: { user: { select: { id: true, fullName: true, phone: true } } } },
+        },
+      });
+
+      return reply.send({ trip: updated, message: 'Driver assigned (simulator)' });
+    });
+
+    // POST /trips/:id/sim-advance — Simulator-only: advance trip status
+    fastify.post('/:id/sim-advance', { preHandler: [authenticate] }, async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const { status } = (request.body || {}) as { status?: string };
+      const validStatuses = ['DRIVER_ARRIVING', 'ARRIVED', 'IN_PROGRESS'];
+      if (!status || !validStatuses.includes(status)) {
+        return reply.status(400).send({ error: 'VALIDATION_ERROR', message: `Status must be one of: ${validStatuses.join(', ')}` });
+      }
+
+      const trip = await prisma.trip.findUnique({ where: { id } });
+      if (!trip) return reply.status(404).send({ error: 'NOT_FOUND', message: 'Trip not found' });
+
+      const updated = await prisma.trip.update({
+        where: { id },
+        data: { status: status as any },
+        include: {
+          rider: { select: { fullName: true, phone: true } },
+          driver: { include: { user: { select: { id: true, fullName: true, phone: true } } } },
+        },
+      });
+
+      return reply.send({ trip: updated });
+    });
+  }
 };

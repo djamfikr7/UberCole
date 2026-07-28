@@ -1,6 +1,25 @@
 
 ---
 
+## 2026-07-28 (cont.) — V1 Wallet UI across rider/driver/admin + rider-mobile path fix
+
+**Summary:** Built the user-facing wallet on top of the cash-only backend and fixed a latent rider-mobile API-path bug.
+
+### Frontend
+- **rider-mobile** `wallet.tsx` (new Wallet tab): balance + recent ledger transactions + cash top-up request form (creates a PENDING request; credited only on admin confirmation) + the rider's top-up request list with status.
+- **driver-mobile** `earnings.tsx` (rewritten from placeholder): wallet balance, earned-to-date (sum of `TRIP_EARNING`), transaction ledger, driver-only withdrawal form.
+- **admin-web** `wallet-topups/page.tsx` (new) + sidebar nav: filterable top-up request queue with confirm/reject (confirm credits the rider wallet + writes a ledger row).
+
+### Bug fix
+- rider-mobile `request-ride.tsx` + `fare-estimate.tsx` passed full `/api/v1/...` paths to `apiRequest`, which already prepends `/api/v1` → those screens hit `/api/v1/api/v1/...` and 404'd. Switched to relative paths (the working `auth.ts` convention). Verified single-prefix `/api/v1/wallet` → 200, double-prefix → 404.
+
+### Verification
+- rider-mobile, driver-mobile, admin-web all `tsc --noEmit` exit 0.
+- Live endpoint checks: admin `GET /admin/wallet-topups?status=ALL` returns top-ups with user info; rider `GET /wallet` (balance 70, ledger) and `GET /wallet/topups` return the shapes the UIs consume.
+- Committed `8ebf66b` on `master`.
+
+---
+
 ## 2026-07-28 — Cash-on-delivery pivot (Stripe removed) + cash-constraint reinforcement + CI green | PR #1 merged
 
 **Summary:** Permanently removed Stripe and committed to a cash-on-delivery model for the Algeria market (no online/card payment infrastructure — ADR-0013). Reinforced the cash subsystems so the code matches the documented business rules, synced the wiki (source of truth), fixed CI so it actually runs, and merged PR #1 to master.

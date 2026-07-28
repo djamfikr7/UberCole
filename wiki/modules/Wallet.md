@@ -75,6 +75,12 @@ REST endpoints (versioned `/api/v1/...`):
 
 Errors follow [[../../APIStandards#error-format]].
 
+## Frontend Clients
+
+- **rider-mobile** — Wallet tab: balance, recent ledger transactions, and a cash top-up request form (creates a `PENDING` request; balance is credited only after admin confirmation). Lists the rider's top-up requests with status.
+- **driver-mobile** — Earnings tab: wallet balance, earned-to-date (sum of `TRIP_EARNING` rows), transaction ledger, and a driver-only withdrawal form.
+- **admin-web** — Wallet Top-Ups page (`/wallet-topups`): filterable list of top-up requests with confirm/reject actions; confirmation credits the rider wallet and writes a ledger row.
+
 ## State Machine
 
 The `WalletTopUp` lifecycle is:

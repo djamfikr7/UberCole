@@ -17,6 +17,7 @@ import { PrismaClient } from '@prisma/client';
 import { Server as SocketIOServer } from 'socket.io';
 import { logger } from '../utils/logger.js';
 import { notifyUser } from '../services/notification.service.js';
+import { removeDemand } from '../services/surge.service.js';
 
 const MAX_DRIVER_ATTEMPTS = 5;
 const OFFER_TIMEOUT_MS = 30_000;
@@ -82,7 +83,7 @@ export function startMatchingWorker(io: SocketIOServer, prisma: PrismaClient, re
 
       if (eligibleDrivers.length === 0) {
         logger.info({ tripId }, 'Matching: no eligible drivers after all radii');
-        await markNoDriverFound(prisma, io, tripId);
+        await markNoDriverFound(prisma, io, redis, tripId);
         return;
       }
 
@@ -107,6 +108,9 @@ export function startMatchingWorker(io: SocketIOServer, prisma: PrismaClient, re
             where: { id: tripId },
             data: { status: 'MATCHED', driverId: driver.id, matchedAt: new Date() },
           });
+
+          // Remove from surge demand set
+          void removeDemand(redis, tripId);
 
           const trip = await prisma.trip.findUnique({ where: { id: tripId }, select: { riderId: true, pickupAddress: true } });
           if (trip) {
@@ -134,7 +138,7 @@ export function startMatchingWorker(io: SocketIOServer, prisma: PrismaClient, re
 
       // All drivers declined or timed out
       logger.info({ tripId, attempts: eligibleDrivers.length }, 'Matching: no driver accepted');
-      await markNoDriverFound(prisma, io, tripId);
+      await markNoDriverFound(prisma, io, redis, tripId);
     },
     { connection: BULLMQ_CONNECTION, concurrency: 8 }
   );
@@ -215,7 +219,10 @@ async function offerTripToDriver(
   });
 }
 
-async function markNoDriverFound(prisma: PrismaClient, io: SocketIOServer, tripId: string) {
+async function markNoDriverFound(prisma: PrismaClient, io: SocketIOServer, redis: Redis, tripId: string) {
+  // Remove from surge demand set
+  void removeDemand(redis, tripId);
+
   // Only update if trip is still in MATCHING state (prevents overwriting simulator/manual assignments)
   const updated = await prisma.trip.updateMany({
     where: { id: tripId, status: 'MATCHING' },

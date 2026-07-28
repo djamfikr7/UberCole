@@ -16,6 +16,7 @@ import { z } from 'zod';
 import argon2 from 'argon2';
 import crypto from 'crypto';
 import { logger } from '../utils/logger.js';
+import { ensureReferralCode, applyReferral } from '../services/referral.service.js';
 
 // --- Validation Schemas ---
 
@@ -25,6 +26,7 @@ const registerSchema = z.object({
   password: z.string().min(8).max(128),
   fullName: z.string().min(2).max(100),
   role: z.enum(['RIDER', 'DRIVER']).default('RIDER'),
+  referralCode: z.string().max(20).optional(),
 }).refine(data => data.email || data.phone, {
   message: 'Either email or phone is required',
 });
@@ -66,7 +68,7 @@ export const authRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       });
     }
 
-    const { email, phone, password, fullName, role } = parseResult.data;
+    const { email, phone, password, fullName, role, referralCode } = parseResult.data;
 
     // Check if user already exists
     const existing = await prisma.user.findFirst({
@@ -136,6 +138,15 @@ export const authRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
 
     logger.info({ userId: user.id, role: user.role }, 'User registered');
 
+    // Generate a referral code for this user (lazy — idempotent)
+    const userReferralCode = await ensureReferralCode(prisma, user.id);
+
+    // If they signed up via someone's referral code, apply it
+    let referralResult: { success: boolean; error?: string } | null = null;
+    if (referralCode) {
+      referralResult = await applyReferral(prisma, { id: user.id, fullName }, referralCode);
+    }
+
     return reply.status(201).send({
       user: {
         id: user.id,
@@ -143,9 +154,11 @@ export const authRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
         phone: user.phone,
         fullName: user.fullName,
         role: user.role,
+        referralCode: userReferralCode,
       },
       accessToken,
       refreshToken,
+      ...(referralResult ? { referral: referralResult } : {}),
     });
   });
 
@@ -309,6 +322,7 @@ export const authRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
         role: true,
         status: true,
         isVerified: true,
+        referralCode: true,
         riderProfile: true,
         driverProfile: {
           include: {
@@ -323,5 +337,28 @@ export const authRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
     }
 
     return reply.send({ user });
+  });
+
+  // POST /auth/apply-referral — apply a referral code post-registration
+  fastify.post('/apply-referral', { preHandler: [(fastify as any).authenticate] }, async (request, reply) => {
+    const schema = z.object({ referralCode: z.string().min(3).max(20) });
+    const parsed = schema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.status(400).send({ error: 'VALIDATION_ERROR', details: parsed.error.flatten() });
+    }
+    const userId = (request.user as any).userId;
+    const user = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { fullName: true, riderProfile: { select: { referredBy: true } } },
+    });
+    if (!user) return reply.status(404).send({ error: 'NOT_FOUND' });
+    if (user.riderProfile?.referredBy) {
+      return reply.status(409).send({ error: 'ALREADY_REFERRED', message: 'A referral code has already been applied' });
+    }
+    const result = await applyReferral(prisma, { id: userId, fullName: user.fullName }, parsed.data.referralCode);
+    if (!result.success) {
+      return reply.status(400).send({ error: result.error });
+    }
+    return reply.send({ applied: true, message: 'Referral applied — you and your referrer both received a promo!' });
   });
 };

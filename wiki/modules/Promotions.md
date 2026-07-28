@@ -1,7 +1,7 @@
 ---
 title: Promotions
-status: draft
-last_updated: 2026-07-12
+status: implemented
+last_updated: 2026-07-28
 parent_module: Promotions
 ---
 
@@ -153,6 +153,32 @@ See [[../../RiskRegister]] — entity-specific risks documented inline.
 |------|-----------|
 | Schema drift | Migrations are committed and tested |
 | Concurrency race | Optimistic locking + serialized requests where needed |
+
+## Referral System (V1)
+
+**Service:** `apps/backend/src/services/referral.service.ts`
+**Schema:** `User.referralCode` (String?, unique) + `RiderProfile.referredBy` (String?)
+**Migration:** `20260728_add_referral_fields`
+
+**Flow:**
+1. Every user gets a unique 8-char referral code on registration (`ensureReferralCode`, idempotent).
+2. New user can provide a referral code during registration or later via `POST /auth/apply-referral`.
+3. Referral validation: referrer must exist, be ACTIVE, and not be self.
+4. On success:
+   - New user gets a `FREE_RIDE` promo ($3 off, 30-day expiry, single-use).
+   - Referrer gets a `FIXED` promo ($5 off, 60-day expiry, single-use).
+   - `RiderProfile.referredBy` records the referrer.
+5. A user can only apply one referral code (409 if already referred).
+
+**Endpoints:**
+| Method | Path | Description |
+|--------|------|-------------|
+| GET | /api/v1/auth/me | Returns `user.referralCode` (authenticated) |
+| POST | /api/v1/auth/apply-referral | Apply referral code post-registration |
+
+**Config (env):**
+- `REFERRED_USER_REWARD` — reward value for new user (default: $3)
+- `REFERRER_REWARD` — reward value for referrer (default: $5)
 
 ## Future Improvements
 

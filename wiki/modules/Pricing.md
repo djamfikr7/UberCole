@@ -1,7 +1,7 @@
 ---
 title: Pricing
-status: draft
-last_updated: 2026-07-12
+status: implemented
+last_updated: 2026-07-28
 parent_module: Pricing
 ---
 
@@ -63,13 +63,14 @@ REST endpoints (versioned `/api/v1/...`):
 ## Implementation
 
 **Service layer:** `apps/backend/src/services/pricing.service.ts`
+**Surge service:** `apps/backend/src/services/surge.service.ts` (dynamic supply/demand)
 **Routes:** `apps/backend/src/routes/pricing.routes.ts`
 **Tests:** `apps/backend/src/services/pricing.service.test.ts` (Vitest, 13 tests)
 
 **Fare formula (per wiki/BusinessRules.md):**
 ```
 Fare = (Base + DistanceKm × DistanceRate + TimeMin × TimeRate + BookingFee + NightSurcharge)
-       × SurgeMultiplier
+       × max(zoneSurge, dynamicSurge)
        × (1 - PromoDiscount)
 ```
 Clamped to `minFare` AFTER surge + promo (industry standard).
@@ -79,7 +80,8 @@ Clamped to `minFare` AFTER surge + promo (industry standard).
 - Duration estimate at 30 km/h average urban speed
 - Per-vehicle-type pricing rules (baseFare, perKmRate, perMinRate, bookingFee, minFare)
 - Night surcharge window (22:00–05:00 default, configurable per rule)
-- Surge multiplier: bounding-box check against active `SurgeZone` GeoJSON polygons; capped at `maxSurgeMultiplier`
+- **Zone-based surge:** bounding-box check against active `SurgeZone` GeoJSON polygons; capped at `maxSurgeMultiplier`
+- **Dynamic supply/demand surge (V1):** Redis GEO sets — demand (`surge:demand`) counted via `registerDemand`/`removeDemand` in trip lifecycle; supply from `drivers:locations`. Formula: `1 + max(0, ratio-1) * 0.5`, clamped [1.0, 2.5]. Final surge = `max(zoneSurge, dynamicSurge)`.
 - **Surge disabled for new users** (first 3 trips, per BusinessRules.md)
 - Promo validation: PERCENTAGE (capped at maxDiscount), FIXED, FREE_RIDE (capped $10); per-user limit + global cap enforced
 - Full fare breakdown (base fare, distance, time, booking fee, night surcharge, surge, promo, min fare floor)

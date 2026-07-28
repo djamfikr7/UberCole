@@ -120,6 +120,7 @@ model User {
   isVerified    Boolean     @default(false)
   emailVerified Boolean     @default(false)
   phoneVerified Boolean     @default(false)
+  referralCode  String?     @unique
 
   // Relations
   riderProfile  RiderProfile?
@@ -162,6 +163,7 @@ model RiderProfile {
   id           String   @id @default(cuid())
   userId       String   @unique
   user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  referredBy   String?
   savedPlaces  SavedPlace[]
   // Preferences
   preferredVehicleType VehicleType @default(ECONOMY)

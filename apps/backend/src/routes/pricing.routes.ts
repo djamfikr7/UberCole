@@ -36,8 +36,9 @@ const pricingRuleSchema = z.object({
 });
 
 export const pricingRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) => {
-  const { prisma, authenticate, authorize } = fastify as unknown as {
+  const { prisma, authenticate, authorize, redis } = fastify as unknown as {
     prisma: import('@prisma/client').PrismaClient;
+    redis: import('ioredis').default;
     authenticate: (req: unknown) => void;
     authorize: (roles: string[]) => (req: unknown) => void;
   };
@@ -49,7 +50,7 @@ export const pricingRoutes: FastifyPluginAsync = async (fastify: FastifyInstance
       return reply.status(400).send({ error: 'VALIDATION_ERROR', details: parseResult.error.flatten() });
     }
 
-    const result = await calculateFareEstimate(prisma, parseResult.data);
+    const result = await calculateFareEstimate(prisma, { ...parseResult.data, redis });
     return reply.send(result);
   });
 

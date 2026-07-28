@@ -16,6 +16,7 @@ import { validatePromo, lockPromoForUser } from '../services/promotions.service.
 import { chargeTrip } from '../services/payments.service.js';
 import { checkAndApplyAutoSuspension } from '../services/driver-suspension.service.js';
 import { notifyUser } from '../services/notification.service.js';
+import { registerDemand, removeDemand } from '../services/surge.service.js';
 import type { VehicleType } from '@prisma/client';
 
 // ─── Zod Schemas ────────────────────────────────────────────
@@ -44,8 +45,9 @@ const rateTripSchema = z.object({
 // ─── Routes ────────────────────────────────────────────────
 
 export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) => {
-  const { prisma } = fastify as unknown as {
+  const { prisma, redis } = fastify as unknown as {
     prisma: import('@prisma/client').PrismaClient;
+    redis: import('ioredis').default;
     authenticate: (req: unknown) => void;
   };
   const authenticate = (fastify as unknown as { authenticate: (req: unknown) => void }).authenticate;
@@ -95,6 +97,7 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       destinationLng: data.destinationLng,
       vehicleType: data.vehicleType as VehicleType,
       riderTripCount,
+      redis,
     });
 
     // Validate + optionally lock promo
@@ -162,6 +165,9 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       pickupLng: data.pickupLng,
       vehicleType: data.vehicleType,
     });
+
+    // Register in surge demand geo set (removed when matching completes/cancels)
+    void registerDemand(redis, trip.id, data.pickupLat, data.pickupLng);
 
     return reply.status(201).send({
       trip,
@@ -376,6 +382,11 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       where: { id },
       data: { status: cancelStatus, cancelledAt: new Date(), cancelReason: reason },
     });
+
+    // Remove from surge demand if trip was still in matching phase
+    if (trip.status === 'MATCHING') {
+      void removeDemand(redis, id);
+    }
 
     // Notify the other party about the cancellation
     if (role === 'RIDER' && trip.driverId) {

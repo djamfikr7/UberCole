@@ -18,6 +18,8 @@
  */
 
 import type { PrismaClient, VehicleType } from '@prisma/client';
+import type Redis from 'ioredis';
+import { getDynamicSurgeMultiplier } from './surge.service.js';
 
 // ─── Types ───────────────────────────────────────────────────
 
@@ -29,6 +31,8 @@ export interface FareEstimateInput {
   vehicleType: VehicleType;
   /** Rider's trip count — surge is disabled for first 3 trips. */
   riderTripCount?: number;
+  /** Optional Redis instance for dynamic supply/demand surge. */
+  redis?: Redis | null;
 }
 
 export interface FareEstimateResult {
@@ -214,14 +218,23 @@ export async function calculateFareEstimate(
     }
   }
 
-  // 4. Surge multiplier
+  // 4. Surge multiplier (zone-based + dynamic supply/demand)
   let surgeMultiplier = 1.0;
   const surgeEnabled = pricing?.surgeEnabled ?? true;
   const riderTripCount = input.riderTripCount ?? 0;
   const isNewUser = riderTripCount < 3; // wiki: surge disabled for first 3 trips
 
   if (surgeEnabled && !isNewUser) {
-    surgeMultiplier = await getSurgeMultiplier(prisma, pickupLat, pickupLng);
+    // Zone-based surge (admin-configured polygons)
+    const zoneSurge = await getSurgeMultiplier(prisma, pickupLat, pickupLng);
+    // Dynamic supply/demand surge (Redis GEO)
+    const { multiplier: dynamicSurge } = await getDynamicSurgeMultiplier(
+      input.redis ?? null,
+      pickupLat,
+      pickupLng,
+    );
+    // Final surge = max(zone, dynamic) — zone acts as a floor
+    surgeMultiplier = Math.max(zoneSurge, dynamicSurge);
     const maxSurge = pricing?.maxSurgeMultiplier ?? 3.0;
     surgeMultiplier = Math.min(surgeMultiplier, maxSurge);
     surgeMultiplier = Math.max(surgeMultiplier, 1.0);

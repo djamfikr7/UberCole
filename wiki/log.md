@@ -316,3 +316,39 @@ Previously required a manual `psql` step + `read -r` pause. Now:
 
 **MVP is demonstrably complete and reproducible.** A fresh checkout + Docker Postgres + system Redis + `npm run dev` + `bash scripts/smoke-test.sh` produces a green 7-step end-to-end run in under a minute. **
 
+
+---
+
+## 2026-07-28 (cont. 4) — V1 Pricing + Promotions + Admin + Analytics
+
+**Summary:** Completed the remaining V1 deliverables: dynamic supply/demand surge pricing, referral code system, admin surge zone CRUD + user ban, and analytics KPI dashboard.
+
+**Changes:**
+
+**Pricing (dynamic surge):**
+- `apps/backend/src/services/surge.service.ts` — NEW: Redis GEO supply/demand ratio → dynamic multiplier (dampened curve, [1.0, 2.5] clamp)
+- `apps/backend/src/services/pricing.service.ts` — integrated dynamic surge, final surge = max(zoneSurge, dynamicSurge)
+- `apps/backend/src/routes/trip.routes.ts` — registerDemand/removeDemand wired into trip lifecycle
+- `apps/backend/src/workers/matching.worker.ts` — removeDemand on match/no-driver
+- `apps/backend/src/routes/pricing.routes.ts` — pass redis to fare estimate
+
+**Promotions (referral):**
+- `apps/backend/src/services/referral.service.ts` — NEW: ensureReferralCode + applyReferral
+- `apps/backend/prisma/schema.prisma` — User.referralCode (unique) + RiderProfile.referredBy
+- `apps/backend/src/routes/auth.routes.ts` — referral on register, POST /apply-referral, GET /me returns referralCode
+
+**Admin (surge zones + ban):**
+- `apps/backend/src/routes/admin.routes.ts` — surge zone CRUD (GET/POST/PATCH/DELETE), user ban/unban, analytics endpoint
+- `apps/admin-web/src/app/(dashboard)/surge-zones/page.tsx` — NEW: surge zone management UI
+- `apps/admin-web/src/components/sidebar.tsx` — added Surge Zones + Analytics nav items
+
+**Analytics (KPI dashboard):**
+- `apps/backend/src/routes/admin.routes.ts` — GET /admin/analytics (comprehensive KPI + breakdowns, 24h/7d/30d ranges)
+- `apps/admin-web/src/app/(dashboard)/analytics/page.tsx` — NEW: KPI cards, range selector, breakdown panels
+
+**Wiki:**
+- Pricing.md — dynamic surge section + formula update
+- Promotions.md — referral system section
+- Admin.md — full API table with all endpoints
+- Analytics.md — KPI endpoint docs + frontend reference
+- Roadmap.md — all V1 items checked off (Promotions, Pricing, Admin, Analytics)

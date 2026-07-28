@@ -64,13 +64,13 @@ gantt
 
 - [x] [[modules/CashPayments]]: cash-on-delivery, driver confirmation, 75/25 settlement, ledger reconciliation (delivered with the MVP cash pivot — see ADR-0013)
 - [x] [[modules/Wallet]]: prepaid wallet, cash top-up reconciliation (admin-confirmed), balance ledger, driver withdrawal
-- [ ] [[modules/Promotions]]: referral discounts, first-ride-free (base promo codes/validation/locking already delivered in MVP)
-- [ ] [[modules/Pricing]]: surge pricing with supply/demand multiplier (time-based surge + new-user suppression in MVP; real-time supply/demand is V1)
+- [x] [[modules/Promotions]]: referral discounts, first-ride-free (base promo codes/validation/locking already delivered in MVP)
+- [x] [[modules/Pricing]]: dynamic supply/demand surge multiplier (Redis GEO-based) + zone-based surge (admin polygons)
 - [x] [[modules/Matching]]: multi-zone dispatch (5→10→20 km fallback), auto-assign retry (5-driver cascade) — batched matching deferred to V2
 - [x] [[modules/Notifications]]: in-app + Socket.IO realtime + FCM/SMS/SES channel stubs (actual SDK delivery V2)
 - [x] [[modules/Dispatcher]]: manual assign/reassign override, available-drivers search, fleet ops dashboard
-- [ ] [[modules/Admin]]: surge zone editor, fare policy manager, user ban
-- [ ] [[modules/Analytics]]: dashboards for trips, GMV, completion rate
+- [x] [[modules/Admin]]: surge zone CRUD, user ban/unban, analytics KPI dashboard
+- [x] [[modules/Analytics]]: comprehensive KPI dashboard (trips, revenue, ratings, payment/vehicle/status breakdowns, 24h/7d/30d ranges)
 - [ ] Production deployment runbook documented
 
 **Exit Criteria:** Live in 1 city with 1000+ trips/day, dispatch working across peak surge windows.

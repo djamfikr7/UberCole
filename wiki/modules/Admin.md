@@ -1,13 +1,13 @@
 ---
 title: Admin
-status: draft
-last_updated: 2026-07-11
+status: implemented
+last_updated: 2026-07-28
 parent_module: Admin
 ---
 
 # Admin
 
-Driver approval, pricing config, audit log.
+User management, driver approval, suspension, surge zone CRUD, wallet top-up reconciliation, analytics, audit log.
 
 ---
 
@@ -61,13 +61,30 @@ REST endpoints (versioned `/api/v1/...`):
 
 | Method | Path | Description |
 |--------|------|-------------|
-| GET | /api/v1/admin | List |
-| POST | /api/v1/admin | Create |
-| GET | /api/v1/admin/:id | Detail |
-| PATCH | /api/v1/admin/:id | Update |
-| DELETE | /api/v1/admin/:id | Soft delete |
+| GET | /api/v1/admin/users | List all users (role/status/search) |
+| GET | /api/v1/admin/users/:id | User detail + recent trips |
+| POST | /api/v1/admin/users/:id/suspend | Suspend/unsuspend user |
+| POST | /api/v1/admin/users/:id/ban | Permanently ban user (SUSPENDED + audit + notification) |
+| POST | /api/v1/admin/users/:id/unban | Lift ban (restore ACTIVE) |
+| GET | /api/v1/admin/trips | All trips (admin view) |
+| GET | /api/v1/admin/drivers/pending | Drivers awaiting approval |
+| POST | /api/v1/admin/drivers/:id/approve | Approve/reject driver |
+| POST | /api/v1/admin/drivers/:id/suspend | Suspend driver (TEMPORARY/PERMANENT) |
+| POST | /api/v1/admin/drivers/:id/lift-suspension | Lift active suspension |
+| GET | /api/v1/admin/drivers/suspended | List suspended drivers |
+| GET | /api/v1/admin/drivers/:id/performance | Driver performance metrics |
+| GET | /api/v1/admin/stats | Dashboard KPIs (basic) |
+| GET | /api/v1/admin/analytics | Comprehensive KPI + breakdowns (24h/7d/30d) |
+| GET | /api/v1/admin/audit-log | Paginated audit trail |
+| GET | /api/v1/admin/wallet-topups | List top-up requests (status filter) |
+| POST | /api/v1/admin/wallet-topups/:id/confirm | Confirm cash top-up → credit wallet |
+| POST | /api/v1/admin/wallet-topups/:id/reject | Reject top-up (no balance change) |
+| GET | /api/v1/admin/surge-zones | List all surge zones |
+| POST | /api/v1/admin/surge-zones | Create surge zone |
+| PATCH | /api/v1/admin/surge-zones/:id | Update surge zone |
+| DELETE | /api/v1/admin/surge-zones/:id | Delete surge zone |
 
-Errors follow [[../../APIStandards#error-format]].
+All endpoints require ADMIN role. Sensitive operations are audit-logged.
 
 ## State Machine
 

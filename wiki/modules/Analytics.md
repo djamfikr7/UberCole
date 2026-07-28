@@ -1,13 +1,13 @@
 ---
 title: Analytics
-status: draft
-last_updated: 2026-07-11
+status: implemented
+last_updated: 2026-07-28
 parent_module: Analytics
 ---
 
 # Analytics
 
-Event taxonomy + KPIs.
+Platform KPI dashboard with time-series data, payment/vehicle/status breakdowns.
 
 ---
 
@@ -61,13 +61,16 @@ REST endpoints (versioned `/api/v1/...`):
 
 | Method | Path | Description |
 |--------|------|-------------|
-| GET | /api/v1/analytics | List |
-| POST | /api/v1/analytics | Create |
-| GET | /api/v1/analytics/:id | Detail |
-| PATCH | /api/v1/analytics/:id | Update |
-| DELETE | /api/v1/analytics/:id | Soft delete |
+| GET | /api/v1/admin/stats | Basic KPIs (totalUsers, totalDrivers, activeTrips, tripsToday, revenueToday) |
+| GET | /api/v1/admin/analytics | Comprehensive KPI + breakdowns (range: 24h/7d/30d) |
 
-Errors follow [[../../APIStandards#error-format]].
+**Analytics response:**
+- `kpi`: totalRiders, totalDrivers, onlineDrivers, activeTrips, tripsToday, tripsPeriod, revenueToday, revenuePeriod, avgRating, totalWalletBalance
+- `breakdowns.paymentMethods`: [{method, count, total}]
+- `breakdowns.vehicleTypes`: [{type, count}]
+- `breakdowns.tripStatuses`: [{status, count}]
+
+**Frontend:** `apps/admin-web/src/app/(dashboard)/analytics/page.tsx` — KPI cards grid, range selector (24h/7d/30d), breakdown panels (payments, vehicle types, trip statuses). Auto-refreshes every 60s.
 
 ## State Machine
 

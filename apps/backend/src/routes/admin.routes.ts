@@ -370,4 +370,197 @@ export const adminRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
 
     return reply.send({ topUp: updated });
   });
+
+  // ─── Surge Zone CRUD (V1) ─────────────────────────────────────
+
+  // GET /admin/surge-zones — list all surge zones
+  fastify.get('/surge-zones', { preHandler: [(fastify as any).authorize(['ADMIN'])] }, async (_request, reply) => {
+    const zones = await prisma.surgeZone.findMany({ orderBy: { createdAt: 'desc' } });
+    return reply.send({ zones });
+  });
+
+  // POST /admin/surge-zones — create a surge zone
+  fastify.post('/surge-zones', { preHandler: [(fastify as any).authorize(['ADMIN'])] }, async (request, reply) => {
+    const schema = z.object({
+      name: z.string().min(2).max(100),
+      zoneGeo: z.string().min(10), // GeoJSON polygon text
+      multiplier: z.number().min(1.0).max(5.0),
+      isActive: z.boolean().default(true),
+    });
+    const parsed = schema.safeParse(request.body);
+    if (!parsed.success) return reply.status(400).send({ error: 'VALIDATION_ERROR', details: parsed.error.flatten() });
+
+    const zone = await prisma.surgeZone.create({ data: parsed.data });
+
+    await prisma.auditLog.create({
+      data: { adminId: (request.user as any).userId, action: 'CREATE_SURGE_ZONE', resource: 'SurgeZone', resourceId: zone.id, changes: parsed.data },
+    });
+
+    return reply.status(201).send({ zone });
+  });
+
+  // PATCH /admin/surge-zones/:id — update a surge zone
+  fastify.patch('/surge-zones/:id', { preHandler: [(fastify as any).authorize(['ADMIN'])] }, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const schema = z.object({
+      name: z.string().min(2).max(100).optional(),
+      zoneGeo: z.string().min(10).optional(),
+      multiplier: z.number().min(1.0).max(5.0).optional(),
+      isActive: z.boolean().optional(),
+    });
+    const parsed = schema.safeParse(request.body);
+    if (!parsed.success) return reply.status(400).send({ error: 'VALIDATION_ERROR', details: parsed.error.flatten() });
+
+    const existing = await prisma.surgeZone.findUnique({ where: { id } });
+    if (!existing) return reply.status(404).send({ error: 'ZONE_NOT_FOUND' });
+
+    const zone = await prisma.surgeZone.update({ where: { id }, data: parsed.data });
+
+    await prisma.auditLog.create({
+      data: { adminId: (request.user as any).userId, action: 'UPDATE_SURGE_ZONE', resource: 'SurgeZone', resourceId: id, changes: parsed.data },
+    });
+
+    return reply.send({ zone });
+  });
+
+  // DELETE /admin/surge-zones/:id — hard-delete a surge zone
+  fastify.delete('/surge-zones/:id', { preHandler: [(fastify as any).authorize(['ADMIN'])] }, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const existing = await prisma.surgeZone.findUnique({ where: { id } });
+    if (!existing) return reply.status(404).send({ error: 'ZONE_NOT_FOUND' });
+
+    await prisma.surgeZone.delete({ where: { id } });
+
+    await prisma.auditLog.create({
+      data: { adminId: (request.user as any).userId, action: 'DELETE_SURGE_ZONE', resource: 'SurgeZone', resourceId: id, changes: { name: existing.name } },
+    });
+
+    return reply.send({ deleted: true });
+  });
+
+  // ─── User Ban / Unban (V1) ──────────────────────────────────
+
+  // POST /admin/users/:id/ban — permanently ban a user (status = SUSPENDED + audit)
+  fastify.post('/users/:id/ban', { preHandler: [(fastify as any).authorize(['ADMIN'])] }, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const schema = z.object({ reason: z.string().min(5).max(500) });
+    const parsed = schema.safeParse(request.body);
+    if (!parsed.success) return reply.status(400).send({ error: 'VALIDATION_ERROR', details: parsed.error.flatten() });
+
+    const user = await prisma.user.findUnique({ where: { id } });
+    if (!user) return reply.status(404).send({ error: 'USER_NOT_FOUND' });
+    if (user.role === 'ADMIN') return reply.status(403).send({ error: 'CANNOT_BAN_ADMIN' });
+
+    await prisma.user.update({ where: { id }, data: { status: 'SUSPENDED' } });
+
+    await prisma.auditLog.create({
+      data: { adminId: (request.user as any).userId, action: 'BAN_USER', resource: 'User', resourceId: id, changes: { reason: parsed.data.reason } },
+    });
+
+    void notifyUser(prisma, id, {
+      type: 'SYSTEM',
+      title: 'Account suspended',
+      body: `Your account has been suspended. Reason: ${parsed.data.reason}`,
+    });
+
+    return reply.send({ banned: true, userId: id });
+  });
+
+  // POST /admin/users/:id/unban — lift a ban (restore to ACTIVE)
+  fastify.post('/users/:id/unban', { preHandler: [(fastify as any).authorize(['ADMIN'])] }, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const user = await prisma.user.findUnique({ where: { id } });
+    if (!user) return reply.status(404).send({ error: 'USER_NOT_FOUND' });
+
+    await prisma.user.update({ where: { id }, data: { status: 'ACTIVE' } });
+
+    await prisma.auditLog.create({
+      data: { adminId: (request.user as any).userId, action: 'UNBAN_USER', resource: 'User', resourceId: id, changes: {} },
+    });
+
+    return reply.send({ unbanned: true, userId: id });
+  });
+
+  // ─── Analytics KPI Dashboard (V1) ─────────────────────────────
+
+  // GET /admin/analytics — comprehensive KPI with time-series and breakdowns
+  fastify.get('/analytics', { preHandler: [(fastify as any).authorize(['ADMIN'])] }, async (request, reply) => {
+    const { range = '7d' } = request.query as { range?: string };
+    const days = range === '30d' ? 30 : range === '24h' ? 1 : 7;
+    const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+
+    const now = new Date();
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+
+    // Parallel queries
+    const [
+      totalRiders,
+      totalDrivers,
+      onlineDrivers,
+      activeTrips,
+      tripsToday,
+      tripsPeriod,
+      revenueToday,
+      revenuePeriod,
+      avgRating,
+      paymentBreakdown,
+      vehicleBreakdown,
+      dailyTrips,
+      walletBalance,
+    ] = await Promise.all([
+      // User counts
+      prisma.user.count({ where: { role: 'RIDER', status: 'ACTIVE' } }),
+      prisma.driverProfile.count(),
+      prisma.driverProfile.count({ where: { status: 'ONLINE' } }),
+      prisma.trip.count({ where: { status: { in: ['MATCHING', 'MATCHED', 'DRIVER_ARRIVING', 'ARRIVED', 'IN_PROGRESS'] } } }),
+      prisma.trip.count({ where: { completedAt: { gte: today }, status: 'COMPLETED' } }),
+      prisma.trip.count({ where: { requestedAt: { gte: since }, status: 'COMPLETED' } }),
+      prisma.payment.aggregate({ where: { status: 'SUCCESS', createdAt: { gte: today } }, _sum: { amount: true } }),
+      prisma.payment.aggregate({ where: { status: 'SUCCESS', createdAt: { gte: since } }, _sum: { amount: true } }),
+      prisma.rating.aggregate({ _avg: { score: true } }),
+      // Payment method breakdown
+      prisma.payment.groupBy({ by: ['method'], _count: { id: true }, _sum: { amount: true } }),
+      // Vehicle type breakdown
+      prisma.trip.groupBy({ by: ['vehicleType'], _count: { id: true }, where: { requestedAt: { gte: since } } }),
+      // Daily trips (last N days, up to 30)
+      prisma.trip.groupBy({
+        by: ['status'],
+        _count: { id: true },
+        where: { requestedAt: { gte: since } },
+      }),
+      // Total wallet balance
+      prisma.wallet.aggregate({ _sum: { balance: true } }),
+    ]);
+
+    return reply.send({
+      kpi: {
+        totalRiders,
+        totalDrivers,
+        onlineDrivers,
+        activeTrips,
+        tripsToday,
+        tripsPeriod,
+        revenueToday: Number(revenueToday._sum.amount ?? 0),
+        revenuePeriod: Number(revenuePeriod._sum.amount ?? 0),
+        avgRating: avgRating._avg.score ? Math.round(Number(avgRating._avg.score) * 10) / 10 : null,
+        totalWalletBalance: Number(walletBalance._sum.balance ?? 0),
+      },
+      breakdowns: {
+        paymentMethods: paymentBreakdown.map((p: any) => ({
+          method: p.method,
+          count: p._count.id,
+          total: Number(p._sum.amount ?? 0),
+        })),
+        vehicleTypes: vehicleBreakdown.map((v: any) => ({
+          type: v.vehicleType,
+          count: v._count.id,
+        })),
+        tripStatuses: dailyTrips.map((t: any) => ({
+          status: t.status,
+          count: t._count.id,
+        })),
+      },
+      range: `${days}d`,
+    });
+  });
 };

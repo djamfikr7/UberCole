@@ -4,7 +4,7 @@ import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { useAuth } from '@/hooks/use-auth';
 import { logout } from '@/lib/session';
-import { Car, MapPin, Users, DollarSign, Gift, FileText, Wallet } from 'lucide-react';
+import { Car, MapPin, Users, DollarSign, Gift, FileText, Wallet, Zap, BarChart3 } from 'lucide-react';
 
 const NAV = [
   { href: '/', label: 'Dashboard', icon: MapPin },
@@ -13,6 +13,8 @@ const NAV = [
   { href: '/trips', label: 'Trips', icon: MapPin },
   { href: '/wallet-topups', label: 'Wallet Top-Ups', icon: Wallet },
   { href: '/pricing', label: 'Pricing', icon: DollarSign },
+  { href: '/surge-zones', label: 'Surge Zones', icon: Zap },
+  { href: '/analytics', label: 'Analytics', icon: BarChart3 },
   { href: '/promotions', label: 'Promotions', icon: Gift },
   { href: '/audit', label: 'Audit Log', icon: FileText },
 ];

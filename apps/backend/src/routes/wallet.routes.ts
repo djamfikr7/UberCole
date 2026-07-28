@@ -8,7 +8,7 @@ import { z } from 'zod';
 
 const topUpSchema = z.object({
   amount: z.number().positive().max(500),
-  paymentMethod: z.enum(['CASH', 'CARD']).default('CASH'),
+  paymentMethod: z.enum(['CASH']).default('CASH'),
 });
 
 const withdrawSchema = z.object({
@@ -44,12 +44,14 @@ export const walletRoutes: FastifyPluginAsync = async (fastify: FastifyInstance)
 
     const newBalance = Number(wallet.balance) + amount;
 
-    const [updatedWallet, _tx] = await Promise.all([
-      prisma.wallet.update({ where: { id: wallet.id }, data: { balance: newBalance } }),
-      prisma.walletTransaction.create({
+    // Atomic: update balance + create transaction in a single DB transaction
+    const updatedWallet = await prisma.$transaction(async (tx: any) => {
+      const w = await tx.wallet.update({ where: { id: wallet.id }, data: { balance: newBalance } });
+      await tx.walletTransaction.create({
         data: { walletId: wallet.id, type: 'TOP_UP', amount, balanceAfter: newBalance, description: `Top-up via ${paymentMethod}` },
-      }),
-    ]);
+      });
+      return w;
+    });
 
     return reply.send({ wallet: updatedWallet });
   });
@@ -66,10 +68,13 @@ export const walletRoutes: FastifyPluginAsync = async (fastify: FastifyInstance)
     if (Number(wallet.balance) < amount) return reply.status(422).send({ error: 'INSUFFICIENT_FUNDS' });
 
     const newBalance = Number(wallet.balance) - amount;
-    const [updatedWallet, _tx] = await Promise.all([
-      prisma.wallet.update({ where: { id: wallet.id }, data: { balance: newBalance } }),
-      prisma.walletTransaction.create({ data: { walletId: wallet.id, type: 'WITHDRAWAL', amount, balanceAfter: newBalance, description: 'Driver withdrawal' } }),
-    ]);
+
+    // Atomic: deduct balance + create transaction in a single DB transaction
+    const updatedWallet = await prisma.$transaction(async (tx: any) => {
+      const w = await tx.wallet.update({ where: { id: wallet.id }, data: { balance: newBalance } });
+      await tx.walletTransaction.create({ data: { walletId: wallet.id, type: 'WITHDRAWAL', amount, balanceAfter: newBalance, description: 'Driver withdrawal' } });
+      return w;
+    });
 
     return reply.send({ wallet: updatedWallet });
   });

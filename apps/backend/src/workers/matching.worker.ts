@@ -21,8 +21,14 @@ const MAX_DRIVER_ATTEMPTS = 5;
 const OFFER_TIMEOUT_MS = 30_000;
 const SEARCH_RADIUS_KM = 5;
 
-// BullMQ accepts a plain connection object (avoids ioredis version conflict)
-const BULLMQ_CONNECTION = { host: 'localhost', port: 6379 } as any;
+// Parse Redis URL for BullMQ connection
+const REDIS_URL = process.env.REDIS_URL || 'redis://localhost:6379';
+const redisUrl = new URL(REDIS_URL);
+const BULLMQ_CONNECTION = {
+  host: redisUrl.hostname || 'localhost',
+  port: parseInt(redisUrl.port || '6379', 10),
+  ...(redisUrl.password ? { password: redisUrl.password } : {}),
+} as any;
 
 export function startMatchingWorker(io: SocketIOServer, prisma: PrismaClient, redis: Redis) {
   const worker = new Worker(
@@ -69,9 +75,22 @@ export function startMatchingWorker(io: SocketIOServer, prisma: PrismaClient, re
         return;
       }
 
+      // Fetch trip details once so the offer payload can show the driver real info
+      const tripDetails = await prisma.trip.findUnique({
+        where: { id: tripId },
+        select: {
+          fareEstimate: true,
+          distanceMeters: true,
+          pickupAddress: true,
+          destinationAddress: true,
+          vehicleType: true,
+          paymentMethod: true,
+        },
+      });
+
       // Try each driver sequentially
       for (const driver of eligibleDrivers) {
-        const accepted = await offerTripToDriver(io, redis, tripId, driver.userId, OFFER_TIMEOUT_MS);
+        const accepted = await offerTripToDriver(io, redis, tripId, driver.userId, OFFER_TIMEOUT_MS, tripDetails);
         if (accepted) {
           await prisma.trip.update({
             where: { id: tripId },
@@ -108,41 +127,79 @@ async function offerTripToDriver(
   tripId: string,
   driverUserId: string,
   timeoutMs: number,
+  tripDetails?: {
+    fareEstimate: unknown;
+    distanceMeters: number | null;
+    pickupAddress: string;
+    destinationAddress: string;
+    vehicleType: string;
+    paymentMethod: string;
+  } | null,
 ): Promise<boolean> {
   return new Promise((resolve) => {
     const offerEvent = `trip:offer:${tripId}:${driverUserId}`;
     let settled = false;
 
+    const subscriber = redis.duplicate();
+
+    const cleanup = () => {
+      void subscriber.unsubscribe(offerEvent);
+      void subscriber.quit();
+    };
+
     const timeout = setTimeout(() => {
       if (!settled) {
         settled = true;
-        void redis.del(offerEvent);
+        cleanup();
         resolve(false);
       }
     }, timeoutMs);
 
-    const subscriber = redis.duplicate();
-    subscriber.subscribe(offerEvent);
     subscriber.on('message', (_channel: string, message: string) => {
       if (settled) return;
       settled = true;
       clearTimeout(timeout);
-      void subscriber.unsubscribe(offerEvent);
-      void subscriber.quit();
+      cleanup();
       resolve(message === 'accept');
     });
 
-    io.to(`user:${driverUserId}`).emit('trip:offer', { tripId, timeout: timeoutMs });
+    // CRITICAL: emit the offer only AFTER Redis confirms the subscription.
+    // Redis pub/sub drops messages published to a channel with no active
+    // subscriber, so emitting first would let a fast driver 'accept' be lost
+    // (the worker would then wait the full timeout and report no accept).
+    subscriber.subscribe(offerEvent).then(() => {
+      if (settled) return;
+      io.to(`user:${driverUserId}`).emit('trip:offer', {
+        tripId,
+        timeout: timeoutMs,
+        fare: tripDetails?.fareEstimate,
+        distanceMeters: tripDetails?.distanceMeters,
+        pickupAddress: tripDetails?.pickupAddress,
+        destinationAddress: tripDetails?.destinationAddress,
+        vehicleType: tripDetails?.vehicleType,
+        paymentMethod: tripDetails?.paymentMethod,
+      });
+    }).catch(() => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timeout);
+        cleanup();
+        resolve(false);
+      }
+    });
   });
 }
 
 async function markNoDriverFound(prisma: PrismaClient, io: SocketIOServer, tripId: string) {
-  await prisma.trip.update({
-    where: { id: tripId },
+  // Only update if trip is still in MATCHING state (prevents overwriting simulator/manual assignments)
+  const updated = await prisma.trip.updateMany({
+    where: { id: tripId, status: 'MATCHING' },
     data: { status: 'NO_DRIVER_FOUND' },
   });
-  const trip = await prisma.trip.findUnique({ where: { id: tripId }, select: { riderId: true } });
-  if (trip) {
-    io.to(`user:${trip.riderId}`).emit('match:failed', { tripId, reason: 'No drivers available' });
+  if (updated.count > 0) {
+    const trip = await prisma.trip.findUnique({ where: { id: tripId }, select: { riderId: true } });
+    if (trip) {
+      io.to(`user:${trip.riderId}`).emit('match:failed', { tripId, reason: 'No drivers available' });
+    }
   }
 }

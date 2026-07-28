@@ -11,7 +11,10 @@
 import { Server as SocketIOServer, Socket } from 'socket.io';
 import { PrismaClient } from '@prisma/client';
 import Redis from 'ioredis';
+import jwt from 'jsonwebtoken';
 import { logger } from '../utils/logger.js';
+
+const JWT_SECRET = process.env.JWT_SECRET || 'ubercole-dev-jwt-secret-change-me';
 
 export function setupSocketHandlers(io: SocketIOServer, prisma: PrismaClient, redis: Redis) {
   // --- Authentication middleware ---
@@ -22,10 +25,20 @@ export function setupSocketHandlers(io: SocketIOServer, prisma: PrismaClient, re
     }
     
     try {
-      // Verify JWT (simplified — in production use fastify.jwt)
-      const decoded = JSON.parse(Buffer.from((token.split(".")[1] ?? ""), "base64").toString());
+      // Verify JWT signature properly
+      const decoded = jwt.verify(token, JWT_SECRET) as { userId: string; role: string };
       socket.data.userId = decoded.userId;
       socket.data.role = decoded.role;
+
+      // For drivers, look up and cache their driverProfileId
+      if (decoded.role === 'DRIVER') {
+        const driverProfile = await prisma.driverProfile.findUnique({
+          where: { userId: decoded.userId },
+          select: { id: true },
+        });
+        socket.data.driverProfileId = driverProfile?.id ?? null;
+      }
+
       next();
     } catch (_e) {
       next(new Error('Invalid token'));
@@ -39,6 +52,8 @@ export function setupSocketHandlers(io: SocketIOServer, prisma: PrismaClient, re
 
     // --- Join role-based room ---
     socket.join(`role:${role}`);
+    // --- Join personal room (required for targeted emits: trip:offer, match:found, match:failed) ---
+    socket.join(`user:${userId}`);
 
     // --- Driver: location updates ---
     socket.on('driver:location', async (data: { lat: number; lng: number; heading?: number }) => {
@@ -91,6 +106,28 @@ export function setupSocketHandlers(io: SocketIOServer, prisma: PrismaClient, re
       });
 
       logger.info({ userId, status }, 'Driver status changed');
+    });
+
+    // --- Driver: accept a trip offer ---
+    // The matching worker is subscribed to trip:offer:{tripId}:{driverUserId} and
+    // resolves its offer promise when it receives 'accept' on that channel.
+    socket.on('trip:accept', async (data: { tripId?: string }) => {
+      const tripId = data?.tripId;
+      if (!tripId || typeof tripId !== 'string') return;
+      const channel = `trip:offer:${tripId}:${userId}`;
+      await redis.publish(channel, 'accept');
+      logger.info({ tripId, userId }, 'Driver accepted trip offer');
+    });
+
+    // --- Driver: decline a trip offer ---
+    // Publishing 'decline' lets the worker move to the next driver immediately
+    // instead of waiting out the 30s offer timeout.
+    socket.on('trip:decline', async (data: { tripId?: string }) => {
+      const tripId = data?.tripId;
+      if (!tripId || typeof tripId !== 'string') return;
+      const channel = `trip:offer:${tripId}:${userId}`;
+      await redis.publish(channel, 'decline');
+      logger.info({ tripId, userId }, 'Driver declined trip offer');
     });
 
     // --- Join trip room ---

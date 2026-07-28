@@ -36,6 +36,7 @@ import { adminRoutes } from './routes/admin.routes.js';
 import { notificationRoutes } from './routes/notification.routes.js';
 import { healthRoutes } from './routes/health.routes.js';
 import { setupSocketHandlers } from './realtime/socket.handlers.js';
+import { startMatchingWorker } from './workers/matching.worker.js';
 
 // ─── Environment ──────────────────────────────────────────
 const PORT = parseInt(process.env.PORT || '3001', 10);
@@ -55,11 +56,19 @@ export const redis = new Redis(REDIS_URL, {
   enableReadyCheck: true,
 });
 
+// Parse Redis connection for BullMQ (accepts redis://host:port or redis://user:pass@host:port)
+const redisUrl = new URL(REDIS_URL);
+const BULLMQ_CONNECTION = {
+  host: redisUrl.hostname || 'localhost',
+  port: parseInt(redisUrl.port || '6379', 10),
+  ...(redisUrl.password ? { password: redisUrl.password } : {}),
+};
+
 // Shared BullMQ queues
 export const queues = {
-  matching: new Queue("matching", { connection: { host: "localhost", port: 6379 } }),
-  notifications: new Queue("notifications", { connection: { host: "localhost", port: 6379 } }),
-  billing: new Queue("billing", { connection: { host: "localhost", port: 6379 } }),
+  matching: new Queue('matching', { connection: BULLMQ_CONNECTION }),
+  notifications: new Queue('notifications', { connection: BULLMQ_CONNECTION }),
+  billing: new Queue('billing', { connection: BULLMQ_CONNECTION }),
 };
 
 // ─── Fastify App ──────────────────────────────────────────
@@ -87,8 +96,11 @@ async function startServer() {
     secret: JWT_SECRET,
     sign: { expiresIn: '15m' },
   });
+  // Global API rate limit. Strict in production; relaxed in development so the
+  // multi-panel simulator's polling (rider/driver/health) and repeated E2E runs
+  // don't trip 429s during local testing.
   await fastify.register(rateLimit, {
-    max: 100,
+    max: process.env.NODE_ENV === 'production' ? 100 : 1000,
     timeWindow: '1 minute',
   });
   await fastify.register(swagger, {
@@ -166,6 +178,10 @@ async function startServer() {
   httpServer.listen(SOCKET_IO_PORT, () => {
     fastify.log.info(`🔌 Socket.IO realtime server on http://localhost:${SOCKET_IO_PORT}`);
   });
+
+  // --- BullMQ Matching Worker ---
+  startMatchingWorker(io, prisma, redis);
+  fastify.log.info('🧠 Matching worker started');
 
   // --- Graceful Shutdown ---
   const shutdown = async (signal: string) => {

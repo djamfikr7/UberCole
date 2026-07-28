@@ -42,7 +42,7 @@ interface AuthState {
 }
 
 export const useAuth = create<AuthState>((set) => ({
-  user: null, isLoading: false, error: null,
+  user: null, isLoading: true, error: null,
 
   async login(email, password) {
     set({ isLoading: true, error: null });
@@ -61,6 +61,13 @@ export const useAuth = create<AuthState>((set) => ({
   },
 
   async logout() {
+    // Call backend to revoke refresh token
+    const refreshToken = await secureGet('driver_refresh_token');
+    try {
+      await api.post('/api/v1/auth/logout', { refreshToken });
+    } catch {
+      // Fire-and-forget — clear local state even if server call fails
+    }
     await secureDelete('driver_access_token');
     await secureDelete('driver_refresh_token');
     set({ user: null });
@@ -68,6 +75,19 @@ export const useAuth = create<AuthState>((set) => ({
 
   async restore() {
     const token = await secureGet('driver_access_token');
-    if (token) set({ user: { id: '', email: '', fullName: '', role: 'DRIVER' } });
+    if (!token) {
+      set({ isLoading: false, user: null });
+      return;
+    }
+    try {
+      // Fetch real user profile from backend
+      const res = await api.get<{ user: User }>('/api/v1/auth/me');
+      set({ user: res.user, isLoading: false });
+    } catch {
+      // Token invalid/expired — clear and show login
+      await secureDelete('driver_access_token');
+      await secureDelete('driver_refresh_token');
+      set({ user: null, isLoading: false });
+    }
   },
 }));

@@ -42,7 +42,9 @@ export const useDriverStore = create<DriverState>()((set) => ({
   },
 
   declineOffer: () => {
-    driverSocket().emit('trip:decline');
+    const { currentOffer } = useDriverStore.getState();
+    // Include tripId so the backend can publish the decline to the correct offer channel
+    driverSocket().emit('trip:decline', { tripId: currentOffer?.tripId });
     useDriverStore.setState({ currentOffer: null });
   },
 }));

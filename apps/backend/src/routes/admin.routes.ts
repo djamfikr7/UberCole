@@ -5,6 +5,7 @@
 
 import { FastifyInstance, FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
+import { applySuspension, liftSuspension, getDriverPerformance } from '../services/driver-suspension.service.js';
 
 const approveDriverSchema = z.object({
   approved: z.boolean(),
@@ -153,5 +154,109 @@ export const adminRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
       prisma.auditLog.count(),
     ]);
     return reply.send({ auditLogs: logs, pagination: { page: parseInt(page), total, pages: Math.ceil(total / parseInt(limit)) } });
+  });
+
+  // ─── Driver Suspension Management ───────────────────────────
+
+  // POST /admin/drivers/:id/suspend — manually suspend a driver
+  fastify.post('/drivers/:id/suspend', { preHandler: [(fastify as any).authorize(['ADMIN'])] }, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const schema = z.object({
+      type: z.enum(['TEMPORARY', 'PERMANENT']).default('TEMPORARY'),
+      reason: z.string().min(5).max(500),
+      durationDays: z.number().int().min(1).max(365).optional(),
+    });
+    const parseResult = schema.safeParse(request.body);
+    if (!parseResult.success) return reply.status(400).send({ error: 'VALIDATION_ERROR', details: parseResult.error.flatten() });
+
+    const driver = await prisma.driverProfile.findUnique({ where: { id } });
+    if (!driver) return reply.status(404).send({ error: 'DRIVER_NOT_FOUND' });
+
+    const { suspensionId } = await applySuspension(
+      prisma,
+      id,
+      parseResult.data.type,
+      parseResult.data.reason,
+      (request.user as any).userId,
+    );
+
+    await prisma.auditLog.create({
+      data: {
+        adminId: (request.user as any).userId,
+        action: `SUSPEND_DRIVER_${parseResult.data.type}`,
+        resource: 'DriverProfile',
+        resourceId: id,
+        changes: { reason: parseResult.data.reason, type: parseResult.data.type, suspensionId },
+      },
+    });
+
+    return reply.send({ suspended: true, suspensionId, type: parseResult.data.type });
+  });
+
+  // POST /admin/drivers/:id/lift-suspension — lift an active suspension
+  fastify.post('/drivers/:id/lift-suspension', { preHandler: [(fastify as any).authorize(['ADMIN'])] }, async (request, reply) => {
+    const { id } = request.params as { id: string };
+
+    const activeSuspension = await prisma.driverSuspension.findFirst({
+      where: { driverId: id, liftedAt: null },
+      orderBy: { startedAt: 'desc' },
+    });
+
+    if (!activeSuspension) {
+      return reply.status(404).send({ error: 'NO_ACTIVE_SUSPENSION', message: 'Driver has no active suspension' });
+    }
+
+    const result = await liftSuspension(prisma, activeSuspension.id, (request.user as any).userId);
+    if (!result.lifted) {
+      return reply.status(422).send({ error: 'LIFT_FAILED', message: result.error });
+    }
+
+    await prisma.auditLog.create({
+      data: {
+        adminId: (request.user as any).userId,
+        action: 'LIFT_DRIVER_SUSPENSION',
+        resource: 'DriverSuspension',
+        resourceId: activeSuspension.id,
+        changes: { driverId: id },
+      },
+    });
+
+    return reply.send({ lifted: true });
+  });
+
+  // GET /admin/drivers/suspended — list all currently suspended drivers
+  fastify.get('/drivers/suspended', { preHandler: [(fastify as any).authorize(['ADMIN'])] }, async (request, reply) => {
+    const { page = '1', limit = '50' } = request.query as any;
+    const skip = (parseInt(page) - 1) * parseInt(limit);
+
+    const where = {
+      status: { in: ['SUSPENDED_TEMPORARY', 'SUSPENDED_PERMANENT'] as any[] },
+    };
+
+    const [drivers, total] = await Promise.all([
+      prisma.driverProfile.findMany({
+        where,
+        skip,
+        take: parseInt(limit),
+        include: {
+          user: { select: { fullName: true, phone: true, email: true } },
+          suspensions: { where: { liftedAt: null }, take: 1 },
+        },
+        orderBy: { updatedAt: 'desc' },
+      }),
+      prisma.driverProfile.count({ where }),
+    ]);
+
+    return reply.send({ drivers, pagination: { page: parseInt(page), limit: parseInt(limit), total, pages: Math.ceil(total / parseInt(limit)) } });
+  });
+
+  // GET /admin/drivers/:id/performance — view driver performance metrics
+  fastify.get('/drivers/:id/performance', { preHandler: [(fastify as any).authorize(['ADMIN'])] }, async (request, reply) => {
+    const { id } = request.params as { id: string };
+
+    const metrics = await getDriverPerformance(prisma, id);
+    if (!metrics) return reply.status(404).send({ error: 'DRIVER_NOT_FOUND' });
+
+    return reply.send({ performance: metrics });
   });
 };

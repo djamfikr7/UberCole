@@ -24,6 +24,9 @@ beforeAll(async () => {
   await app.register(jwt, { secret: 'test-secret' });
   app.decorate('prisma', prisma);
   app.decorate('jwtRefreshSecret', 'test-refresh-secret');
+  // Stub authenticate preHandler so protected routes (e.g. /logout) can register.
+  // The tests below only exercise public endpoints (register/login/refresh).
+  app.decorate('authenticate', async () => {});
   await app.register(authRoutes, { prefix: '/api/v1/auth' });
   await app.ready();
 

@@ -1,29 +1,27 @@
 /**
- * payments.service.ts — Payment processing for UberCole.
+ * payments.service.ts — Cash-on-delivery payment processing for UberCole.
  *
- * MVP scope (per wiki/Roadmap.md exit criteria: "pay with a card"):
- *   - CARD: Stripe PaymentIntent (create, confirm, capture)
- *   - CASH: driver-collected, no external charge — just record
- *   - WALLET: deduct from wallet balance (V1 — stub for now)
+ * Payment model:
+ *   - CASH: rider pays driver directly upon trip completion.
+ *     Payment is PENDING until driver confirms cash received.
+ *   - WALLET: deduct from rider wallet balance immediately.
  *
- * Integration: called from trip.routes.ts on COMPLETED status to charge the rider.
- * Also exposes a webhook handler for Stripe async events (payment_failed, etc.)
+ * Settlement (on confirmation):
+ *   - Driver earning = 75% of fareFinal → credited to driver wallet
+ *   - Platform fee = 25% of fareFinal → retained by platform
  *
- * Business rules:
- *   - Driver earning = 75% of fareFinal
- *   - Platform fee = 25% of fareFinal
- *   - Cancellation fee: if driver already arrived, charge cancellationFee
+ * Driver behavior tracking:
+ *   - Unconfirmed payments accumulate → triggers suspension review
+ *   - Late confirmations (>24h) tracked for performance scoring
  */
 
-import type { PrismaClient, Payment, PaymentMethod, PaymentStatus, Trip } from '@prisma/client';
-import Stripe from 'stripe';
+import type { PrismaClient, PaymentMethod, PaymentStatus } from '@prisma/client';
 
 // ─── Types ────────────────────────────────────────────────────
 
 export interface ChargeResult {
   paymentId: string;
   status: PaymentStatus;
-  providerPaymentId?: string;
   driverEarning: number;
   platformFee: number;
 }
@@ -33,31 +31,38 @@ export interface ChargeInput {
   amount: number;
   currency?: string;
   paymentMethod: PaymentMethod;
-  stripeCustomerId?: string;
-  stripePaymentMethodId?: string;
 }
 
 export type PaymentError =
   | 'PAYMENT_ALREADY_PROCESSED'
-  | 'STRIPE_CHARGE_FAILED'
   | 'INVALID_PAYMENT_METHOD'
   | 'TRIP_NOT_FOUND'
-  | 'TRIP_NOT_COMPLETED';
+  | 'TRIP_NOT_COMPLETED'
+  | 'INSUFFICIENT_WALLET_BALANCE'
+  | 'PAYMENT_NOT_FOUND'
+  | 'PAYMENT_NOT_PENDING'
+  | 'NOT_ASSIGNED_DRIVER'
+  | 'ALREADY_CONFIRMED';
 
-// ─── Stripe client (lazy init) ──────────────────────────────
+// ─── Configuration ───────────────────────────────────────────
 
-let stripeClient: Stripe | null = null;
+/** Hours after trip completion before a payment is considered "late" to confirm */
+export const LATE_CONFIRMATION_THRESHOLD_HOURS = 24;
 
-function getStripe(): Stripe {
-  if (!stripeClient) {
-    const key = process.env.STRIPE_SECRET_KEY;
-    if (!key) {
-      throw new Error('STRIPE_SECRET_KEY not configured');
-    }
-    stripeClient = new Stripe(key, { apiVersion: '2024-06-20' as Stripe.LatestApiVersion });
-  }
-  return stripeClient;
-}
+/** Number of unconfirmed payments that triggers a temporary suspension review */
+export const UNCONFIRMED_PAYMENT_SUSPENSION_THRESHOLD = 5;
+
+/** Rating below which a driver is flagged for suspension review */
+export const LOW_RATING_THRESHOLD = 3.0;
+
+/** Number of complaints within 30 days that triggers suspension review */
+export const COMPLAINT_SUSPENSION_THRESHOLD = 10;
+
+/** Days a temporary suspension lasts before escalation review */
+export const TEMPORARY_SUSPENSION_DAYS = 7;
+
+/** Number of temporary suspensions before escalation to permanent */
+export const ESCALATION_TO_PERMANENT_COUNT = 3;
 
 // ─── Settlement ──────────────────────────────────────────────
 
@@ -76,13 +81,12 @@ export function calculateSettlement(fareFinal: number): {
 // ─── chargeTrip ──────────────────────────────────────────────
 
 /**
- * Charges a completed trip.
+ * Creates a payment record for a completed trip.
  *
- * For CARD: creates + captures a Stripe PaymentIntent.
- * For CASH: just records the payment (driver collects cash).
- * For WALLET: deducts from rider wallet (V1 stub → returns PENDING).
+ * For CASH: records payment as PENDING (driver must confirm receipt).
+ * For WALLET: deducts from rider wallet immediately → SUCCESS.
  *
- * Idempotent: if a Payment already exists for this trip, returns error.
+ * Idempotent: if a Payment already exists for this trip with SUCCESS, returns error.
  */
 export async function chargeTrip(
   prisma: PrismaClient,
@@ -106,51 +110,37 @@ export async function chargeTrip(
   const { driverEarning, platformFee } = calculateSettlement(input.amount);
   const currency = input.currency ?? 'USD';
 
-  // Process by method
-  let providerPaymentId: string | null = null;
   let status: PaymentStatus = 'PENDING';
 
-  if (input.paymentMethod === 'CARD') {
-    try {
-      const stripe = getStripe();
-      const intent = await stripe.paymentIntents.create({
-        amount: Math.round(input.amount * 100), // Stripe uses cents
-        currency: currency.toLowerCase(),
-        metadata: { tripId: input.tripId },
-        ...(input.stripePaymentMethodId
-          ? { payment_method: input.stripePaymentMethodId, confirm: true }
-          : {}),
-      });
-      providerPaymentId = intent.id;
-      status = intent.status === 'succeeded' ? 'SUCCESS' : 'PROCESSING';
-    } catch {
-      // Stripe charge failed — record the attempt as FAILED
-      const payment = await prisma.payment.upsert({
-        where: { tripId: input.tripId },
-        update: { status: 'FAILED', failedReason: 'Stripe charge failed' },
-        create: {
-          tripId: input.tripId,
-          method: input.paymentMethod,
-          status: 'FAILED',
-          amount: input.amount,
-          currency,
-          provider: 'stripe',
-          driverEarning,
-          platformFee,
-          failedReason: 'Stripe charge failed',
-        },
-      });
-      void payment;
-      return { error: 'STRIPE_CHARGE_FAILED', message: 'Stripe charge failed' };
-    }
-  } else if (input.paymentMethod === 'CASH') {
-    // Cash — driver collects. Mark as PENDING (driver confirms on app).
+  if (input.paymentMethod === 'CASH') {
+    // Cash — driver collects. PENDING until driver confirms.
     status = 'PENDING';
   } else if (input.paymentMethod === 'WALLET') {
-    // V1 stub: wallet deduction not yet implemented
-    status = 'PENDING';
+    // Wallet — deduct from rider wallet immediately
+    const wallet = await prisma.wallet.findUnique({ where: { userId: trip.riderId } });
+    if (!wallet || Number(wallet.balance) < input.amount) {
+      return { error: 'INSUFFICIENT_WALLET_BALANCE', message: 'Rider wallet has insufficient balance' };
+    }
+
+    // Atomic: deduct rider wallet + record transaction
+    await prisma.$transaction(async (tx) => {
+      const newBalance = Number(wallet.balance) - input.amount;
+      await tx.wallet.update({ where: { id: wallet.id }, data: { balance: newBalance } });
+      await tx.walletTransaction.create({
+        data: {
+          walletId: wallet.id,
+          type: 'TRIP_PAYMENT',
+          amount: input.amount,
+          balanceAfter: newBalance,
+          description: `Trip payment for ${input.tripId}`,
+          tripId: input.tripId,
+        },
+      });
+    });
+
+    status = 'SUCCESS';
   } else {
-    return { error: 'INVALID_PAYMENT_METHOD', message: 'Invalid payment method' };
+    return { error: 'INVALID_PAYMENT_METHOD', message: 'Invalid payment method. Only CASH and WALLET are supported.' };
   }
 
   // Record the payment
@@ -158,10 +148,9 @@ export async function chargeTrip(
     where: { tripId: input.tripId },
     update: {
       status,
-      provider: input.paymentMethod === 'CARD' ? 'stripe' : null,
-      providerPaymentId,
       driverEarning,
       platformFee,
+      ...(status === 'SUCCESS' ? { confirmedAt: new Date(), settledAt: new Date() } : {}),
     },
     create: {
       tripId: input.tripId,
@@ -169,10 +158,9 @@ export async function chargeTrip(
       status,
       amount: input.amount,
       currency,
-      provider: input.paymentMethod === 'CARD' ? 'stripe' : null,
-      providerPaymentId,
       driverEarning,
       platformFee,
+      ...(status === 'SUCCESS' ? { confirmedAt: new Date(), settledAt: new Date() } : {}),
     },
   });
 
@@ -186,116 +174,262 @@ export async function chargeTrip(
     },
   });
 
+  // For WALLET payments that succeed immediately, credit driver wallet
+  if (status === 'SUCCESS' && trip.driverId) {
+    await creditDriverWallet(prisma, trip.driverId, driverEarning, input.tripId);
+  }
+
   return {
     paymentId: payment.id,
     status,
-    providerPaymentId: providerPaymentId ?? undefined,
     driverEarning,
     platformFee,
   };
 }
 
-// ─── handleStripeWebhook ─────────────────────────────────────
+// ─── confirmCashPayment ──────────────────────────────────────
 
 /**
- * Processes a Stripe webhook event.
- * Updates the Payment record based on the event type.
+ * Driver confirms they received cash from the rider.
+ * Transitions payment PENDING → SUCCESS and credits driver wallet.
+ * Tracks late confirmations for performance scoring.
  */
-export async function handleStripeWebhook(
+export async function confirmCashPayment(
   prisma: PrismaClient,
-  event: Stripe.Event,
-): Promise<void> {
-  switch (event.type) {
-    case 'payment_intent.succeeded': {
-      const intent = event.data.object as Stripe.PaymentIntent;
-      const tripId = intent.metadata?.tripId;
-      if (!tripId) return;
+  tripId: string,
+  driverProfileId: string,
+): Promise<
+  | { success: true; paymentId: string; driverEarning: number; wasLate: boolean }
+  | { error: PaymentError; message: string }
+> {
+  const payment = await prisma.payment.findUnique({
+    where: { tripId },
+    include: { trip: true },
+  });
 
-      const payment = await prisma.payment.findUnique({ where: { tripId } });
-      if (!payment) return;
-
-      await prisma.payment.update({
-        where: { tripId },
-        data: {
-          status: 'SUCCESS',
-          providerPaymentId: intent.id,
-          providerResponse: intent as unknown as import('@prisma/client').Prisma.InputJsonValue,
-        },
-      });
-
-      await prisma.trip.update({
-        where: { id: tripId },
-        data: { paymentStatus: 'SUCCESS' },
-      });
-      break;
-    }
-    case 'payment_intent.payment_failed': {
-      const intent = event.data.object as Stripe.PaymentIntent;
-      const tripId = intent.metadata?.tripId;
-      if (!tripId) return;
-
-      await prisma.payment.updateMany({
-        where: { tripId },
-        data: {
-          status: 'FAILED',
-          failedReason: intent.last_payment_error?.message ?? 'Payment failed',
-        },
-      });
-
-      await prisma.trip.updateMany({
-        where: { id: tripId },
-        data: { paymentStatus: 'FAILED' },
-      });
-      break;
-    }
-    default:
-      // Unhandled event type — ignore for MVP
-      break;
+  if (!payment) {
+    return { error: 'PAYMENT_NOT_FOUND', message: 'Payment not found for this trip' };
   }
+  if (payment.status !== 'PENDING') {
+    return { error: 'ALREADY_CONFIRMED', message: `Payment already ${payment.status}` };
+  }
+  if (payment.method !== 'CASH') {
+    return { error: 'INVALID_PAYMENT_METHOD', message: 'Only cash payments require confirmation' };
+  }
+
+  // Verify this driver is assigned to the trip
+  if (payment.trip.driverId !== driverProfileId) {
+    return { error: 'NOT_ASSIGNED_DRIVER', message: 'You are not the assigned driver for this trip' };
+  }
+
+  const now = new Date();
+  const driverEarning = Number(payment.driverEarning ?? 0);
+
+  // Check if confirmation is late (>24h after trip completion)
+  const completedAt = payment.trip.completedAt ?? payment.createdAt;
+  const hoursSinceCompletion = (now.getTime() - completedAt.getTime()) / (1000 * 60 * 60);
+  const wasLate = hoursSinceCompletion > LATE_CONFIRMATION_THRESHOLD_HOURS;
+
+  // Atomic: confirm payment + credit driver wallet + update metrics
+  await prisma.$transaction(async (tx) => {
+    // Mark payment as confirmed
+    await tx.payment.update({
+      where: { tripId },
+      data: {
+        status: 'SUCCESS',
+        confirmedAt: now,
+        confirmedBy: driverProfileId,
+        settledAt: now,
+      },
+    });
+
+    // Update trip payment status
+    await tx.trip.update({
+      where: { id: tripId },
+      data: { paymentStatus: 'SUCCESS' },
+    });
+
+    // Credit driver wallet
+    await creditDriverWalletTx(tx, driverProfileId, driverEarning, tripId);
+
+    // Update driver metrics: decrement unconfirmed, track late
+    const metricUpdate: Record<string, unknown> = {
+      unconfirmedPayments: { decrement: 1 },
+    };
+    if (wasLate) {
+      metricUpdate.lateConfirmations = { increment: 1 };
+    }
+    await tx.driverProfile.update({
+      where: { id: driverProfileId },
+      data: metricUpdate,
+    });
+  });
+
+  return { success: true, paymentId: payment.id, driverEarning, wasLate };
+}
+
+// ─── creditDriverWallet ──────────────────────────────────────
+
+/**
+ * Credits a driver's wallet with their earning from a trip.
+ */
+async function creditDriverWallet(
+  prisma: PrismaClient,
+  driverProfileId: string,
+  amount: number,
+  tripId: string,
+): Promise<void> {
+  const driver = await prisma.driverProfile.findUnique({
+    where: { id: driverProfileId },
+    select: { userId: true },
+  });
+  if (!driver) return;
+
+  let wallet = await prisma.wallet.findUnique({ where: { userId: driver.userId } });
+  if (!wallet) {
+    wallet = await prisma.wallet.create({ data: { userId: driver.userId } });
+  }
+
+  const newBalance = Number(wallet.balance) + amount;
+  await prisma.$transaction(async (tx) => {
+    await tx.wallet.update({ where: { id: wallet!.id }, data: { balance: newBalance } });
+    await tx.walletTransaction.create({
+      data: {
+        walletId: wallet!.id,
+        type: 'TRIP_EARNING',
+        amount,
+        balanceAfter: newBalance,
+        description: `Earning from trip ${tripId} (75% share)`,
+        tripId,
+      },
+    });
+    // Update driver total earnings stat
+    await tx.driverProfile.update({
+      where: { id: driverProfileId },
+      data: { totalEarnings: { increment: amount } },
+    });
+  });
+}
+
+/**
+ * Transaction-scoped version of creditDriverWallet.
+ */
+async function creditDriverWalletTx(
+  tx: any,
+  driverProfileId: string,
+  amount: number,
+  tripId: string,
+): Promise<void> {
+  const driver = await tx.driverProfile.findUnique({
+    where: { id: driverProfileId },
+    select: { userId: true },
+  });
+  if (!driver) return;
+
+  let wallet = await tx.wallet.findUnique({ where: { userId: driver.userId } });
+  if (!wallet) {
+    wallet = await tx.wallet.create({ data: { userId: driver.userId } });
+  }
+
+  const newBalance = Number(wallet.balance) + amount;
+  await tx.wallet.update({ where: { id: wallet.id }, data: { balance: newBalance } });
+  await tx.walletTransaction.create({
+    data: {
+      walletId: wallet.id,
+      type: 'TRIP_EARNING',
+      amount,
+      balanceAfter: newBalance,
+      description: `Earning from trip ${tripId} (75% share)`,
+      tripId,
+    },
+  });
+  await tx.driverProfile.update({
+    where: { id: driverProfileId },
+    data: { totalEarnings: { increment: amount } },
+  });
 }
 
 // ─── refundTrip ──────────────────────────────────────────────
 
 /**
- * Refunds a payment (e.g., for cancelled trips where driver already arrived).
- * Creates a Stripe refund if the original was a card charge.
+ * Refunds a payment (e.g., for disputed trips).
+ * For CASH: marks as refunded (physical cash return handled offline).
+ * For WALLET: credits rider wallet back.
  */
 export async function refundTrip(
   prisma: PrismaClient,
   tripId: string,
   amount?: number,
 ): Promise<{ refunded: boolean; error?: string }> {
-  const payment = await prisma.payment.findUnique({ where: { tripId } });
+  const payment = await prisma.payment.findUnique({
+    where: { tripId },
+    include: { trip: true },
+  });
   if (!payment) {
     return { refunded: false, error: 'Payment not found' };
   }
   if (payment.status !== 'SUCCESS') {
-    return { refunded: false, error: 'Payment not in SUCCEEDED state' };
+    return { refunded: false, error: 'Payment not in SUCCESS state' };
   }
 
-  if (payment.provider === 'stripe' && payment.providerPaymentId) {
-    try {
-      const stripe = getStripe();
-      await stripe.refunds.create({
-        payment_intent: payment.providerPaymentId,
-        ...(amount ? { amount: Math.round(amount * 100) } : {}),
-      });
-    } catch (err) {
-      return {
-        refunded: false,
-        error: err instanceof Error ? err.message : 'Stripe refund failed',
-      };
+  const refundAmount = amount ?? Number(payment.amount);
+
+  await prisma.$transaction(async (tx) => {
+    // Mark payment as refunded
+    await tx.payment.update({
+      where: { tripId },
+      data: { status: 'REFUNDED' },
+    });
+
+    await tx.trip.update({
+      where: { id: tripId },
+      data: { paymentStatus: 'REFUNDED' },
+    });
+
+    // If wallet payment, credit rider back
+    if (payment.method === 'WALLET') {
+      const riderWallet = await tx.wallet.findUnique({ where: { userId: payment.trip.riderId } });
+      if (riderWallet) {
+        const newBalance = Number(riderWallet.balance) + refundAmount;
+        await tx.wallet.update({ where: { id: riderWallet.id }, data: { balance: newBalance } });
+        await tx.walletTransaction.create({
+          data: {
+            walletId: riderWallet.id,
+            type: 'REFUND',
+            amount: refundAmount,
+            balanceAfter: newBalance,
+            description: `Refund for trip ${tripId}`,
+            tripId,
+          },
+        });
+      }
     }
-  }
 
-  await prisma.payment.update({
-    where: { tripId },
-    data: { status: 'REFUNDED' },
-  });
-
-  await prisma.trip.update({
-    where: { id: tripId },
-    data: { paymentStatus: 'REFUNDED' },
+    // If driver was already credited, deduct from driver wallet
+    if (payment.settledAt && payment.driverEarning && payment.trip.driverId) {
+      const driver = await tx.driverProfile.findUnique({
+        where: { id: payment.trip.driverId },
+        select: { userId: true },
+      });
+      if (driver) {
+        const driverWallet = await tx.wallet.findUnique({ where: { userId: driver.userId } });
+        if (driverWallet) {
+          const deduction = Number(payment.driverEarning);
+          const newBalance = Math.max(0, Number(driverWallet.balance) - deduction);
+          await tx.wallet.update({ where: { id: driverWallet.id }, data: { balance: newBalance } });
+          await tx.walletTransaction.create({
+            data: {
+              walletId: driverWallet.id,
+              type: 'REFUND',
+              amount: -deduction,
+              balanceAfter: newBalance,
+              description: `Earning reversal for refunded trip ${tripId}`,
+              tripId,
+            },
+          });
+        }
+      }
+    }
   });
 
   return { refunded: true };
@@ -310,7 +444,8 @@ export interface TripPaymentSummary {
   paymentStatus: PaymentStatus;
   driverEarning: number | null;
   platformFee: number | null;
-  stripeReceipt?: string;
+  confirmedAt: Date | null;
+  settledAt: Date | null;
 }
 
 export async function getTripPaymentSummary(
@@ -332,6 +467,38 @@ export async function getTripPaymentSummary(
     paymentStatus: trip.paymentStatus,
     driverEarning: payment?.driverEarning ? Number(payment.driverEarning) : null,
     platformFee: payment?.platformFee ? Number(payment.platformFee) : null,
-    stripeReceipt: payment?.providerPaymentId ?? undefined,
+    confirmedAt: payment?.confirmedAt ?? null,
+    settledAt: payment?.settledAt ?? null,
   };
+}
+
+// ─── getDriverPendingPayments ────────────────────────────────
+
+/**
+ * Gets all pending (unconfirmed) cash payments for a driver.
+ */
+export async function getDriverPendingPayments(
+  prisma: PrismaClient,
+  driverProfileId: string,
+) {
+  return prisma.payment.findMany({
+    where: {
+      status: 'PENDING',
+      method: 'CASH',
+      trip: { driverId: driverProfileId },
+    },
+    include: {
+      trip: {
+        select: {
+          id: true,
+          fareFinal: true,
+          fareEstimate: true,
+          completedAt: true,
+          pickupAddress: true,
+          destinationAddress: true,
+        },
+      },
+    },
+    orderBy: { createdAt: 'asc' },
+  });
 }

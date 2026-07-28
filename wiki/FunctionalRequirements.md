@@ -1,7 +1,7 @@
 ---
 title: Functional Requirements
-status: draft
-last_updated: 2026-07-11
+status: implemented
+last_updated: 2026-07-25
 ---
 
 # Functional Requirements
@@ -73,6 +73,15 @@ Every functional capability of the platform organized by [[Modules|module]].
 | FR-DRIVER-008 | Vehicle verification | POST /admin/vehicles/:id/verify | P1 |
 | FR-DRIVER-009 | Rating display | GET /drivers/:id/rating | P0 |
 | FR-DRIVER-010 | Earnings dashboard | GET /drivers/me/earnings | P0 |
+| FR-DRIVER-011 | Performance metrics (rating, trips, cancellations, complaints) | GET /drivers/me/performance | P0 |
+| FR-DRIVER-012 | Pending cash payments list | GET /drivers/me/pending-payments | P0 |
+| FR-DRIVER-013 | Current suspension status | GET /drivers/me/suspension | P0 |
+| FR-DRIVER-014 | Admin: suspend driver (manual) | POST /admin/drivers/:id/suspend | P0 |
+| FR-DRIVER-015 | Admin: lift suspension | POST /admin/drivers/:id/lift-suspension | P0 |
+| FR-DRIVER-016 | Admin: list suspended drivers | GET /admin/drivers/suspended | P0 |
+| FR-DRIVER-017 | Admin: view driver performance | GET /admin/drivers/:id/performance | P0 |
+| FR-DRIVER-018 | Auto-suspension on threshold breach | System (on trip completion) | P0 |
+| FR-DRIVER-019 | Suspension escalation (3x temporary → permanent) | System (automatic) | P0 |
 
 ## [[Vehicles|Vehicle Management]]
 
@@ -126,18 +135,40 @@ Every functional capability of the platform organized by [[Modules|module]].
 
 ## [[Payments|Payment Processing]]
 
-- Cash: marked as paid on trip complete
-- Wallet: deduct on trip complete
-- Card (Stripe in prod; mock in MVP): pre-trip charge intent
-- Refund flow on cancellation
-- Driver earning split (platform fee)
+| ID | Description | Endpoint | Priority |
+|----|-------------|----------|----------|
+| FR-PAY-001 | Cash payment: rider pays driver physically on trip completion | POST /payments/charge | P0 |
+| FR-PAY-002 | Driver confirms cash receipt in-app | POST /payments/:tripId/confirm | P0 |
+| FR-PAY-003 | Wallet payment: instant rider balance deduction | POST /payments/charge | P0 |
+| FR-PAY-004 | View pending (unconfirmed) cash payments | GET /payments/pending | P0 |
+| FR-PAY-005 | Payment summary per trip | GET /payments/:tripId | P0 |
+| FR-PAY-006 | Refund flow (admin) | POST /payments/:tripId/refund | P1 |
+| FR-PAY-007 | 75/25 settlement split (driver/platform) | Automatic on confirmation | P0 |
+| FR-PAY-008 | Late confirmation tracking (>24h flagged) | Automatic | P1 |
+
+**Payment Methods:** CASH (default), WALLET. No external card/gateway (Stripe removed).
+
+**Cash Payment Flow:**
+1. Trip completes → Payment created with status PENDING
+2. Rider pays driver in cash
+3. Driver confirms receipt via app → status SUCCESS
+4. Driver wallet credited with 75% of fare
+5. Platform retains 25%
+
+**Wallet Payment Flow:**
+1. Trip completes → Rider wallet deducted immediately
+2. Payment status SUCCESS instantly
+3. Driver wallet credited with 75% of fare
 
 ## [[Wallet|Rider Wallets & Driver Payouts]]
 
-- Top-up via Cash/Card
-- Balance tracking with audit trail
-- Withdrawal (drivers) — T+7 day hold
-- Transaction history
+| ID | Description | Endpoint | Priority |
+|----|-------------|----------|----------|
+| FR-WAL-001 | Top-up wallet (CASH method only) | POST /wallet/topup | P0 |
+| FR-WAL-002 | Balance tracking with audit trail | GET /wallet/balance | P0 |
+| FR-WAL-003 | Driver withdrawal (T+7 day hold) | POST /wallet/withdraw | P0 |
+| FR-WAL-004 | Transaction history | GET /wallet/transactions | P0 |
+| FR-WAL-005 | Driver earnings accumulation (75% of fares) | Automatic on settlement | P0 |
 
 ## [[Promotions|Promotion Codes]]
 

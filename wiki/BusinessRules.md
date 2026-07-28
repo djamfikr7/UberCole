@@ -1,7 +1,7 @@
 ---
 title: Business Rules
-status: draft
-last_updated: 2026-07-11
+status: implemented
+last_updated: 2026-07-25
 ---
 
 # Business Rules
@@ -87,10 +87,12 @@ Each transition is logged with timestamp for analytics.
 ## Rating Rules
 
 - Min rating shown: **4.5** for drivers and **4.0** for riders to remain active
-- Drivers below 4.5 for 30 days → temporary suspension
+- Drivers below **3.0** rating → automatic temporary suspension (7 days)
+- Drivers below 4.5 for 30 days → warning, then temporary suspension if unresolved
 - Riders below 4.0 → warnings, then temp ban on repeated bad ratings
 - Ratings weight: most recent 100 trips only
 - Both parties rate within **24h** of trip completion — otherwise rating is missed
+- Rating submission triggers driver suspension evaluation
 
 ## Promotion Rules
 
@@ -107,10 +109,54 @@ Each transition is logged with timestamp for analytics.
 
 ## Wallet Rules
 
-- Riders can top up any amount up to $500/day
+- Riders can top up any amount up to $500/day (CASH method only)
 - Drivers can withdraw any amount above $0 after trip payout settles
 - T+7 days: driver earnings available for withdrawal
 - Negative balance on driver wallet blocks new trips until payoff
+- Driver earns **75%** of `fareFinal`; platform retains **25%**
+- Settlement occurs on cash confirmation (CASH) or instantly (WALLET)
+
+## Cash Payment Rules
+
+- Payment created as PENDING when trip completes with CASH method
+- Driver MUST confirm cash receipt via app (`POST /payments/:tripId/confirm`)
+- Confirmation credits driver wallet with 75% of fare atomically
+- Late confirmations (>24h after trip completion) are tracked for performance scoring
+- 5+ unconfirmed payments triggers automatic suspension review
+- Wallet payments require sufficient rider balance (rejected otherwise)
+- Payment creation is idempotent (duplicate charges rejected with 422)
+- Refunds reverse both rider charge and driver earning atomically
+- No external payment gateway — all payments are CASH or WALLET
+
+## Driver Suspension Rules
+
+### Automatic Suspension Triggers
+
+| Condition | Threshold | Action |
+|-----------|-----------|--------|
+| Low average rating | < 3.0 | Temporary suspension (7 days) |
+| Unconfirmed cash payments | ≥ 5 | Temporary suspension (7 days) |
+| Rider complaints | ≥ 10 | Temporary suspension (7 days) |
+| Cancellation rate (30d) | > 40% | Temporary suspension (7 days) |
+| 3rd temporary suspension | cumulative | **Escalation to permanent** |
+
+### Suspension Behavior
+
+- Temporary suspension: driver status → `SUSPENDED_TEMPORARY`, expires after 7 days
+- Permanent suspension: driver status → `SUSPENDED_PERMANENT`, requires admin lift
+- Suspended drivers are excluded from the matching pool
+- Auto-lift: expired temporary suspensions are lifted automatically (cron)
+- Admin can manually suspend or lift any suspension
+- Suspension evaluation runs on every trip completion
+- Each suspension records: reason, triggeredBy, rating/complaints at time of suspension
+
+### Performance Tracking
+
+- `completedTrips30d` / `cancelledTrips30d` — rolling 30-day counters
+- `unconfirmedPayments` — decremented on confirmation, incremented on cash trip
+- `lateConfirmations` — incremented when confirmation is >24h after completion
+- `complaintCount` — incremented by admin/support actions
+- `rating` — recalculated on each new rating submission
 
 ## Driver Schedule Rules
 

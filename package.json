@@ -16,13 +16,16 @@
     "lint": "eslint . --ext .ts,.tsx --max-warnings 0",
     "typecheck": "tsc --noEmit",
     "test": "echo \"Run tests from individual app/package workspaces\" && exit 0",
-    "test:e2e": "echo \"E2E tests not yet configured\" && exit 0",
+    "test:e2e": "tsx tests/e2e/run-e2e.ts",
+    "test:e2e:ui": "playwright test",
+    "test:sim": "tsx tests/mobile-simulator/serve.ts",
     "db:migrate": "echo \"Run db:migrate from apps/backend\" && exit 0",
     "db:seed": "echo \"Run db:seed from apps/backend\" && exit 0",
     "docker:up": "docker compose -f infrastructure/docker-compose.yml up -d",
     "docker:down": "docker compose -f infrastructure/docker-compose.yml down"
   },
   "devDependencies": {
+    "@playwright/test": "^1.62.0",
     "@typescript-eslint/eslint-plugin": "^8.63.0",
     "@typescript-eslint/parser": "^8.63.0",
     "eslint": "^8.57.0",
@@ -30,8 +33,5 @@
     "prettier": "^3.2.0",
     "tsx": "^4.7.0",
     "typescript": "^5.4.0"
-  },
-  "dependencies": {
-    "stripe": "^22.3.1"
   }
 }

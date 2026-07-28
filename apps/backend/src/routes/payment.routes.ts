@@ -1,28 +1,28 @@
 /**
- * payment.routes.ts — Payment endpoints
+ * payment.routes.ts — Cash-on-delivery payment endpoints
  *
  * Endpoints:
- *  POST /payments/charge        — charge a completed trip
- *  POST /payments/webhook       — Stripe webhook handler (raw body)
- *  GET  /payments/:tripId       — get payment summary for a trip
- *  POST /payments/:tripId/refund — refund a trip payment (admin)
+ *  POST /payments/charge              — create payment record for completed trip
+ *  POST /payments/:tripId/confirm     — driver confirms cash received
+ *  GET  /payments/:tripId             — get payment summary for a trip
+ *  GET  /payments/pending             — driver's pending (unconfirmed) payments
+ *  POST /payments/:tripId/refund      — refund a trip payment (admin)
  */
 
 import type { FastifyInstance, FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
 import {
   chargeTrip,
+  confirmCashPayment,
   getTripPaymentSummary,
-  handleStripeWebhook,
+  getDriverPendingPayments,
   refundTrip,
 } from '../services/payments.service.js';
-import Stripe from 'stripe';
 
 const chargeSchema = z.object({
   tripId: z.string().min(1),
   amount: z.number().positive(),
   currency: z.string().min(3).max(3).optional().default('USD'),
-  stripePaymentMethodId: z.string().optional(),
 });
 
 export const paymentRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) => {
@@ -32,7 +32,7 @@ export const paymentRoutes: FastifyPluginAsync = async (fastify: FastifyInstance
     authorize: (roles: string[]) => (req: unknown) => void;
   };
 
-  // POST /payments/charge — charge a completed trip
+  // POST /payments/charge — create payment for a completed trip
   fastify.post('/charge', { preHandler: [authenticate] }, async (request, reply) => {
     const parseResult = chargeSchema.safeParse(request.body);
     if (!parseResult.success) {
@@ -42,7 +42,7 @@ export const paymentRoutes: FastifyPluginAsync = async (fastify: FastifyInstance
       });
     }
 
-    const { tripId, amount, currency, stripePaymentMethodId } = parseResult.data;
+    const { tripId, amount, currency } = parseResult.data;
 
     // Verify the trip belongs to the rider
     const trip = await prisma.trip.findUnique({ where: { id: tripId } });
@@ -61,7 +61,6 @@ export const paymentRoutes: FastifyPluginAsync = async (fastify: FastifyInstance
       amount,
       currency,
       paymentMethod: trip.paymentMethod,
-      stripePaymentMethodId,
     });
 
     if ('error' in result) {
@@ -71,34 +70,70 @@ export const paymentRoutes: FastifyPluginAsync = async (fastify: FastifyInstance
     return reply.send(result);
   });
 
-  // POST /payments/webhook — Stripe webhook (raw body, no auth)
-  fastify.post('/webhook', async (request, reply) => {
-    const sig = request.headers['stripe-signature'] as string | undefined;
-    if (!sig) {
-      return reply.status(400).send({ error: 'MISSING_SIGNATURE' });
+  // POST /payments/:tripId/confirm — driver confirms cash received
+  fastify.post('/:tripId/confirm', { preHandler: [authenticate] }, async (request, reply) => {
+    const { tripId } = request.params as { tripId: string };
+    const { userId, role } = (request as { user: { userId: string; role: string } }).user;
+
+    if (role !== 'DRIVER') {
+      return reply.status(403).send({ error: 'FORBIDDEN', message: 'Only drivers can confirm payments' });
     }
 
-    const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
-    if (!webhookSecret) {
-      return reply.status(500).send({ error: 'WEBHOOK_SECRET_NOT_CONFIGURED' });
+    const driverProfile = await prisma.driverProfile.findUnique({ where: { userId } });
+    if (!driverProfile) {
+      return reply.status(404).send({ error: 'DRIVER_PROFILE_NOT_FOUND' });
     }
 
-    let event: Stripe.Event;
-    try {
-      const stripe = new Stripe(webhookSecret as unknown as string, {
-        apiVersion: '2024-06-20' as Stripe.LatestApiVersion,
+    const result = await confirmCashPayment(prisma, tripId, driverProfile.id);
+
+    if ('error' in result) {
+      const statusMap: Record<string, number> = {
+        PAYMENT_NOT_FOUND: 404,
+        ALREADY_CONFIRMED: 409,
+        NOT_ASSIGNED_DRIVER: 403,
+        INVALID_PAYMENT_METHOD: 422,
+        PAYMENT_NOT_PENDING: 409,
+      };
+      return reply.status(statusMap[result.error] ?? 422).send({
+        error: result.error,
+        message: result.message,
       });
-      // In production, verify with raw body:
-      // event = stripe.webhooks.constructEvent(request.rawBody, sig, webhookSecret);
-      // For MVP, we parse the JSON body directly:
-      event = request.body as unknown as Stripe.Event;
-      void stripe;
-    } catch {
-      return reply.status(400).send({ error: 'INVALID_SIGNATURE' });
     }
 
-    await handleStripeWebhook(prisma, event);
-    return reply.send({ received: true });
+    return reply.send({
+      confirmed: true,
+      paymentId: result.paymentId,
+      driverEarning: result.driverEarning,
+      wasLate: result.wasLate,
+      message: result.wasLate
+        ? 'Payment confirmed (late — this affects your performance score)'
+        : 'Payment confirmed successfully',
+    });
+  });
+
+  // GET /payments/pending — driver's unconfirmed cash payments
+  fastify.get('/pending', { preHandler: [authenticate] }, async (request, reply) => {
+    const { userId, role } = (request as { user: { userId: string; role: string } }).user;
+
+    if (role !== 'DRIVER') {
+      return reply.status(403).send({ error: 'FORBIDDEN', message: 'Only drivers can view pending payments' });
+    }
+
+    const driverProfile = await prisma.driverProfile.findUnique({ where: { userId } });
+    if (!driverProfile) {
+      return reply.status(404).send({ error: 'DRIVER_PROFILE_NOT_FOUND' });
+    }
+
+    const pendingPayments = await getDriverPendingPayments(prisma, driverProfile.id);
+
+    return reply.send({
+      pendingPayments,
+      count: pendingPayments.length,
+      totalUncollected: pendingPayments.reduce(
+        (sum, p) => sum + Number(p.trip.fareFinal ?? p.trip.fareEstimate ?? 0),
+        0,
+      ),
+    });
   });
 
   // GET /payments/:tripId — payment summary

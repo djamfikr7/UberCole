@@ -42,8 +42,8 @@ export const pricingRoutes: FastifyPluginAsync = async (fastify: FastifyInstance
     authorize: (roles: string[]) => (req: unknown) => void;
   };
 
-  // POST /pricing/estimate — public fare calculator
-  fastify.post('/estimate', async (request, reply) => {
+  // POST /pricing/estimate — fare calculator (requires auth to prevent abuse)
+  fastify.post('/estimate', { preHandler: [authenticate] }, async (request, reply) => {
     const parseResult = fareEstimateSchema.safeParse(request.body);
     if (!parseResult.success) {
       return reply.status(400).send({ error: 'VALIDATION_ERROR', details: parseResult.error.flatten() });
@@ -81,8 +81,8 @@ export const pricingRoutes: FastifyPluginAsync = async (fastify: FastifyInstance
     return reply.send({ surgeZones: zones });
   });
 
-  // POST /pricing/promo/validate — validate a promo code for a given fare
-  fastify.post('/promo/validate', async (request, reply) => {
+  // POST /pricing/promo/validate — validate a promo code for a given fare (requires auth)
+  fastify.post('/promo/validate', { preHandler: [authenticate] }, async (request, reply) => {
     const schema = z.object({
       code: z.string().min(1),
       userId: z.string().min(1),

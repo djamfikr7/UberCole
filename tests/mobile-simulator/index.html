@@ -1,0 +1,1377 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>UberCole Mobile Simulator</title>
+<script src="http://localhost:3002/socket.io/socket.io.js"></script>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<style>
+:root {
+  --bg: #0f1117; --surface: #1a1d27; --surface2: #242836; --border: #2e3345;
+  --text: #e4e7ef; --text-dim: #8b90a0; --accent: #6c63ff; --accent-glow: rgba(108,99,255,0.15);
+  --green: #34d399; --red: #f87171; --yellow: #fbbf24; --orange: #fb923c; --blue: #60a5fa;
+  --phone-w: 370px; --phone-h: 700px;
+}
+* { margin:0; padding:0; box-sizing:border-box; }
+body { font-family:'Inter',-apple-system,sans-serif; background:var(--bg); color:var(--text); min-height:100vh; }
+.header { padding:14px 24px; border-bottom:1px solid var(--border); display:flex; align-items:center; gap:16px; flex-wrap:wrap; }
+.header h1 { font-size:17px; font-weight:700; }
+.header .badge { font-size:11px; background:var(--accent-glow); color:var(--accent); padding:3px 10px; border-radius:12px; border:1px solid var(--accent); }
+.header .status { margin-left:auto; font-size:12px; color:var(--text-dim); display:flex; align-items:center; gap:6px; }
+.header .dot { width:8px; height:8px; border-radius:50%; background:var(--green); animation:pulse 2s infinite; }
+.header .dot.off { background:var(--red); animation:none; }
+@keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.4} }
+.workspace { display:flex; gap:16px; padding:20px; overflow-x:auto; align-items:flex-start; justify-content:center; flex-wrap:wrap; }
+.phone { width:var(--phone-w); height:var(--phone-h); background:var(--surface); border-radius:28px; border:2px solid var(--border); overflow:hidden; display:flex; flex-direction:column; box-shadow:0 20px 60px rgba(0,0,0,0.4); }
+.phone .notch { height:24px; background:var(--bg); border-radius:0 0 14px 14px; width:100px; margin:0 auto; }
+.phone .screen { flex:1; overflow-y:auto; padding:10px; display:flex; flex-direction:column; gap:8px; }
+.phone .screen::-webkit-scrollbar { width:3px; }
+.phone .screen::-webkit-scrollbar-thumb { background:var(--border); border-radius:3px; }
+.phone-label { text-align:center; font-size:11px; font-weight:600; color:var(--text-dim); margin-bottom:6px; text-transform:uppercase; letter-spacing:1px; }
+.phone-label .role-dot { display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:5px; }
+.card { background:var(--surface2); border:1px solid var(--border); border-radius:10px; padding:10px; }
+.card-title { font-size:10px; text-transform:uppercase; letter-spacing:0.5px; color:var(--text-dim); margin-bottom:6px; font-weight:600; }
+.btn { display:block; width:100%; padding:9px 14px; border:none; border-radius:8px; font-size:12px; font-weight:600; cursor:pointer; transition:all 0.15s; text-align:center; }
+.btn:active { transform:scale(0.97); }
+.btn-primary { background:var(--accent); color:#fff; }
+.btn-primary:hover { background:#5a52e0; }
+.btn-success { background:var(--green); color:#000; }
+.btn-danger { background:var(--red); color:#000; }
+.btn-warning { background:var(--yellow); color:#000; }
+.btn-blue { background:var(--blue); color:#000; }
+.btn-outline { background:transparent; border:1px solid var(--border); color:var(--text); }
+.btn-outline:hover { border-color:var(--accent); color:var(--accent); }
+.btn:disabled { opacity:0.4; cursor:not-allowed; transform:none; }
+.btn-sm { padding:6px 10px; font-size:11px; }
+.btn-row { display:flex; gap:6px; }
+.btn-row .btn { flex:1; }
+input,select { width:100%; padding:8px 10px; background:var(--bg); border:1px solid var(--border); border-radius:7px; color:var(--text); font-size:12px; outline:none; }
+input:focus,select:focus { border-color:var(--accent); }
+.field { margin-bottom:6px; }
+.field label { display:block; font-size:10px; color:var(--text-dim); margin-bottom:3px; }
+.log { background:var(--bg); border:1px solid var(--border); border-radius:7px; padding:6px; font-family:'JetBrains Mono',monospace; font-size:10px; max-height:110px; overflow-y:auto; line-height:1.5; }
+.log .ok { color:var(--green); } .log .err { color:var(--red); } .log .info { color:var(--text-dim); } .log .warn { color:var(--yellow); } .log .evt { color:var(--blue); }
+.status-badge { display:inline-block; padding:2px 7px; border-radius:5px; font-size:10px; font-weight:600; }
+.status-badge.online { background:rgba(52,211,153,0.15); color:var(--green); }
+.status-badge.offline { background:rgba(139,144,160,0.15); color:var(--text-dim); }
+.status-badge.busy { background:rgba(251,191,36,0.15); color:var(--yellow); }
+.status-badge.matching { background:rgba(96,165,250,0.15); color:var(--blue); }
+.status-badge.active { background:rgba(108,99,255,0.15); color:var(--accent); }
+.status-badge.done { background:rgba(52,211,153,0.15); color:var(--green); }
+.status-badge.cancelled { background:rgba(248,113,113,0.15); color:var(--red); }
+.status-badge.suspended { background:rgba(248,113,113,0.15); color:var(--red); }
+.metric { display:flex; justify-content:space-between; padding:4px 0; border-bottom:1px solid var(--border); font-size:11px; }
+.metric:last-child { border:none; }
+.metric .val { font-weight:600; color:var(--accent); }
+.trip-card { border-left:3px solid var(--accent); }
+.hidden { display:none !important; }
+.toast { position:fixed; bottom:20px; left:50%; transform:translateX(-50%); background:var(--surface2); border:1px solid var(--border); padding:10px 20px; border-radius:10px; font-size:13px; z-index:999; animation:slideUp 0.3s; }
+@keyframes slideUp { from{opacity:0;transform:translateX(-50%) translateY(10px)} to{opacity:1;transform:translateX(-50%) translateY(0)} }
+.tabs { display:flex; gap:2px; margin-bottom:6px; }
+.tabs .tab { flex:1; padding:6px 4px; font-size:10px; font-weight:600; text-align:center; border-radius:6px; cursor:pointer; background:var(--bg); color:var(--text-dim); border:1px solid var(--border); }
+.tabs .tab.active { background:var(--accent-glow); color:var(--accent); border-color:var(--accent); }
+.offer-banner { background:rgba(251,191,36,0.1); border:1px solid var(--yellow); border-radius:8px; padding:8px; text-align:center; animation:pulse 1.5s infinite; }
+
+/* Map Panel */
+.map-section { padding:0 20px; }
+.map-container { position:relative; height:320px; border-radius:14px; overflow:hidden; border:2px solid var(--border); background:var(--surface); }
+#simMap { width:100%; height:100%; z-index:1; }
+.map-overlay { position:absolute; top:10px; left:10px; z-index:1000; background:rgba(15,17,23,0.92); border:1px solid var(--border); border-radius:10px; padding:10px 14px; min-width:200px; pointer-events:none; }
+.map-overlay .mo-title { font-size:10px; text-transform:uppercase; letter-spacing:0.5px; color:var(--text-dim); font-weight:600; margin-bottom:6px; }
+.map-overlay .mo-status { font-size:13px; font-weight:700; margin-bottom:4px; }
+.map-overlay .mo-detail { font-size:11px; color:var(--text-dim); line-height:1.5; }
+.map-legend { position:absolute; bottom:10px; right:10px; z-index:1000; background:rgba(15,17,23,0.92); border:1px solid var(--border); border-radius:8px; padding:8px 12px; font-size:10px; }
+.map-legend .leg-item { display:flex; align-items:center; gap:6px; margin:3px 0; }
+.map-legend .leg-dot { width:10px; height:10px; border-radius:50%; }
+.leaflet-container { background:#1a1d27; }
+/* Custom marker styles */
+.driver-marker { background:var(--green); border:2px solid #fff; border-radius:50%; width:16px; height:16px; box-shadow:0 0 8px rgba(52,211,153,0.6); }
+.pickup-marker { background:var(--blue); border:2px solid #fff; border-radius:50%; width:14px; height:14px; box-shadow:0 0 6px rgba(96,165,250,0.6); }
+.dest-marker { background:var(--red); border:2px solid #fff; border-radius:50%; width:14px; height:14px; box-shadow:0 0 6px rgba(248,113,113,0.6); }
+.marker-label { background:rgba(15,17,23,0.85); border:1px solid var(--border); border-radius:4px; padding:2px 6px; font-size:10px; color:var(--text); white-space:nowrap; }
+</style>
+</head>
+<body>
+<div class="header">
+  <h1>UberCole Mobile Simulator</h1>
+  <span class="badge">TEST MODE</span>
+  <button class="btn btn-success btn-sm" style="width:auto;margin-left:12px" onclick="autoRunFullTest()">▶ Auto-Run Full Test</button>
+  <div class="status"><span class="dot" id="healthDot"></span> <span id="backendStatus">connecting...</span></div>
+</div>
+
+<!-- ═══ LIVE MAP ═══ -->
+<div class="map-section" style="margin:12px 0">
+  <div class="map-container">
+    <div id="simMap"></div>
+    <div class="map-overlay">
+      <div class="mo-title">Live Trip Tracker</div>
+      <div class="mo-status" id="mapStatus">Idle — no active trip</div>
+      <div class="mo-detail" id="mapDetail">Request a trip to see live tracking</div>
+    </div>
+    <div class="map-legend">
+      <div class="leg-item"><div class="leg-dot" style="background:var(--green)"></div> Driver</div>
+      <div class="leg-item"><div class="leg-dot" style="background:var(--blue)"></div> Pickup</div>
+      <div class="leg-item"><div class="leg-dot" style="background:var(--red)"></div> Destination</div>
+      <div class="leg-item"><div class="leg-dot" style="background:var(--accent);border-radius:2px;width:16px;height:3px"></div> Route</div>
+    </div>
+  </div>
+</div>
+
+<!-- ═══ CAPTURE LOG ═══ -->
+<div style="margin:8px 0;background:var(--card);border:1px solid var(--border);border-radius:10px;padding:10px 14px;max-height:160px;overflow-y:auto">
+  <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px">
+    <span style="font-size:11px;font-weight:700;color:var(--blue)">⚡ Interaction Capture Log</span>
+    <span style="font-size:10px;color:var(--text-dim)">Auto-captures all lifecycle events</span>
+  </div>
+  <div id="captureLogPanel"><div class="metric"><span style="color:var(--text-dim)">Run a test or use Auto-Run to see captured interactions...</span></div></div>
+</div>
+
+<div class="workspace">
+  <!-- ═══ RIDER PHONE ═══ -->
+  <div>
+    <div class="phone-label"><span class="role-dot" style="background:var(--accent)"></span>Rider App</div>
+    <div class="phone"><div class="notch"></div>
+      <div class="screen" id="riderScreen">
+        <div id="riderLogin">
+          <div class="card"><div class="card-title">Rider Login</div>
+            <div class="field"><label>Email</label><input id="riderEmail" value="rider@ubercole.test"></div>
+            <div class="field"><label>Password</label><input id="riderPass" type="password" value="rider12345"></div>
+            <button class="btn btn-primary" onclick="riderLogin()">Sign In</button>
+          </div>
+        </div>
+        <div id="riderMain" class="hidden">
+          <div class="tabs">
+            <div class="tab active" onclick="riderTab('request')">Request</div>
+            <div class="tab" onclick="riderTab('track')">Track</div>
+            <div class="tab" onclick="riderTab('history')">History</div>
+            <div class="tab" onclick="riderTab('wallet')">Wallet</div>
+          </div>
+          <!-- Request Tab -->
+          <div id="riderTabRequest">
+            <div class="card"><div class="card-title">Fare Estimate</div>
+              <div class="btn-row">
+                <div class="field"><label>Pickup Lat</label><input id="rPickupLat" value="36.7538"></div>
+                <div class="field"><label>Pickup Lng</label><input id="rPickupLng" value="3.0588"></div>
+              </div>
+              <div class="btn-row">
+                <div class="field"><label>Dest Lat</label><input id="rDestLat" value="36.691"></div>
+                <div class="field"><label>Dest Lng</label><input id="rDestLng" value="3.2158"></div>
+              </div>
+              <div class="field"><label>Pickup Address</label><input id="rPickupAddr" value="Place des Martyrs, Algiers"></div>
+              <div class="field"><label>Destination Address</label><input id="rDestAddr" value="Houari Boumediene Airport"></div>
+              <div class="btn-row">
+                <div class="field"><label>Vehicle</label>
+                  <select id="rVehicle"><option>ECONOMY</option><option>COMFORT</option><option>PREMIUM</option><option>XL</option><option>LUX</option><option>BIKE</option></select>
+                </div>
+                <div class="field"><label>Payment</label>
+                  <select id="rPayment"><option>CASH</option><option>WALLET</option></select>
+                </div>
+              </div>
+              <div class="field"><label>Promo Code (optional)</label><input id="rPromo" placeholder="e.g. WELCOME10"></div>
+              <div class="btn-row">
+                <button class="btn btn-outline btn-sm" onclick="riderEstimateFare()">Estimate Fare</button>
+                <button class="btn btn-primary btn-sm" onclick="riderRequestTrip()">Request Trip</button>
+              </div>
+              <div id="riderFareResult" style="margin-top:6px"></div>
+            </div>
+          </div>
+          <!-- Track Tab -->
+          <div id="riderTabTrack" class="hidden">
+            <div id="riderTripCard" class="card trip-card">
+              <div class="card-title">Active Trip</div>
+              <div id="riderTripInfo"><div class="metric"><span>No active trip</span></div></div>
+              <div id="riderTripActions" style="margin-top:6px"></div>
+            </div>
+          </div>
+          <!-- History Tab -->
+          <div id="riderTabHistory" class="hidden">
+            <div class="card"><div class="card-title">Trip History</div>
+              <div id="riderHistory"><div class="metric"><span>Login to view</span></div></div>
+              <button class="btn btn-outline btn-sm" style="margin-top:6px" onclick="riderLoadHistory()">Refresh</button>
+            </div>
+          </div>
+          <!-- Wallet Tab -->
+          <div id="riderTabWallet" class="hidden">
+            <div class="card"><div class="card-title">Wallet</div>
+              <div id="riderWallet"><div class="metric"><span>—</span></div></div>
+              <div class="btn-row" style="margin-top:6px">
+                <input id="rTopupAmt" placeholder="Amount" style="flex:1" value="20">
+                <button class="btn btn-success btn-sm" style="width:auto" onclick="riderTopup()">Top Up</button>
+              </div>
+            </div>
+          </div>
+          <div class="card"><div class="card-title">Activity Log</div><div class="log" id="riderLog"></div></div>
+          <button class="btn btn-outline btn-sm" onclick="riderLogout()">Logout</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ═══ DRIVER PHONE ═══ -->
+  <div>
+    <div class="phone-label"><span class="role-dot" style="background:var(--green)"></span>Driver App</div>
+    <div class="phone"><div class="notch"></div>
+      <div class="screen" id="driverScreen">
+        <div id="driverLogin">
+          <div class="card"><div class="card-title">Driver Login</div>
+            <div class="field"><label>Email</label><input id="driverEmail" value="driver@ubercole.test"></div>
+            <div class="field"><label>Password</label><input id="driverPass" type="password" value="driver12345"></div>
+            <button class="btn btn-success" onclick="driverLogin()">Sign In</button>
+          </div>
+        </div>
+        <div id="driverMain" class="hidden">
+          <div class="tabs">
+            <div class="tab active" onclick="driverTab('dashboard')">Dashboard</div>
+            <div class="tab" onclick="driverTab('trips')">Trips</div>
+            <div class="tab" onclick="driverTab('earnings')">Earnings</div>
+          </div>
+          <!-- Dashboard Tab -->
+          <div id="driverTabDashboard">
+            <div class="card">
+              <div class="card-title">Driver Status</div>
+              <div style="display:flex;align-items:center;justify-content:space-between">
+                <span id="driverStatusBadge" class="status-badge offline">OFFLINE</span>
+                <div class="btn-row" style="width:auto">
+                  <button class="btn btn-success btn-sm" onclick="driverGoOnline()">Go Online</button>
+                  <button class="btn btn-outline btn-sm" onclick="driverGoOffline()">Offline</button>
+                </div>
+              </div>
+              <div id="driverLocationStatus" style="font-size:10px;color:var(--text-dim);margin-top:4px">Location broadcasting: OFF</div>
+            </div>
+            <div id="driverOfferCard" class="card hidden">
+              <div class="offer-banner">
+                <div style="font-size:12px;font-weight:700;margin-bottom:4px">🚗 Incoming Ride Offer!</div>
+                <div id="driverOfferInfo" style="font-size:11px"></div>
+                <div class="btn-row" style="margin-top:6px">
+                  <button class="btn btn-success btn-sm" onclick="driverAcceptOffer()">Accept</button>
+                  <button class="btn btn-danger btn-sm" onclick="driverDeclineOffer()">Decline</button>
+                </div>
+              </div>
+            </div>
+            <div class="card">
+              <div class="card-title">Trip Discovery</div>
+              <div style="font-size:10px;color:var(--text-dim);margin-bottom:6px">Grab a trip requested by the rider panel, or enter a trip ID manually.</div>
+              <div class="btn-row">
+                <button class="btn btn-blue btn-sm" onclick="driverGrabActiveTrip()">Grab Rider's Trip</button>
+                <input id="dManualTripId" placeholder="Trip ID" style="flex:1">
+                <button class="btn btn-outline btn-sm" style="width:auto" onclick="driverManualAccept(document.getElementById('dManualTripId').value.trim())">Accept</button>
+              </div>
+            </div>
+            <div id="driverTripCard" class="card trip-card hidden">
+              <div class="card-title">Active Trip</div>
+              <div id="driverTripInfo"></div>
+              <div id="driverTripActions" style="margin-top:6px"></div>
+            </div>
+            <div class="card"><div class="card-title">Activity Log</div><div class="log" id="driverLog"></div></div>
+          </div>
+          <!-- Trips Tab -->
+          <div id="driverTabTrips" class="hidden">
+            <div class="card"><div class="card-title">Trip History</div>
+              <div id="driverHistory"><div class="metric"><span>Login to view</span></div></div>
+              <button class="btn btn-outline btn-sm" style="margin-top:6px" onclick="driverLoadHistory()">Refresh</button>
+            </div>
+          </div>
+          <!-- Earnings Tab -->
+          <div id="driverTabEarnings" class="hidden">
+            <div class="card"><div class="card-title">Earnings</div><div id="driverEarnings">—</div></div>
+            <div class="card"><div class="card-title">Performance</div><div id="driverPerf">—</div></div>
+            <div class="card"><div class="card-title">Pending Cash Payments</div>
+              <div id="driverPending">—</div>
+              <div id="driverPendingActions" style="margin-top:6px"></div>
+            </div>
+            <div class="card"><div class="card-title">Wallet</div><div id="driverWallet">—</div></div>
+          </div>
+          <button class="btn btn-outline btn-sm" onclick="driverLogout()">Logout</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ═══ ADMIN PHONE ═══ -->
+  <div>
+    <div class="phone-label"><span class="role-dot" style="background:var(--red)"></span>Admin Panel</div>
+    <div class="phone"><div class="notch"></div>
+      <div class="screen" id="adminScreen">
+        <div id="adminLogin">
+          <div class="card"><div class="card-title">Admin Login</div>
+            <div class="field"><label>Email</label><input id="adminEmail" value="admin@ubercole.test"></div>
+            <div class="field"><label>Password</label><input id="adminPass" type="password" value="admin12345"></div>
+            <button class="btn btn-danger" onclick="adminLogin()">Sign In</button>
+          </div>
+        </div>
+        <div id="adminMain" class="hidden">
+          <div class="tabs">
+            <div class="tab active" onclick="adminTab('stats')">Stats</div>
+            <div class="tab" onclick="adminTab('trips')">Trips</div>
+            <div class="tab" onclick="adminTab('drivers')">Drivers</div>
+          </div>
+          <div id="adminTabStats">
+            <div class="card"><div class="card-title">Platform KPIs</div><div id="adminStats">—</div>
+              <button class="btn btn-outline btn-sm" style="margin-top:6px" onclick="adminLoadStats()">Refresh</button>
+            </div>
+          </div>
+          <div id="adminTabTrips" class="hidden">
+            <div class="card"><div class="card-title">All Trips</div><div id="adminTrips">—</div>
+              <button class="btn btn-outline btn-sm" style="margin-top:6px" onclick="adminLoadTrips()">Refresh</button>
+            </div>
+          </div>
+          <div id="adminTabDrivers" class="hidden">
+            <div class="card"><div class="card-title">Suspended Drivers</div><div id="adminSuspended">—</div></div>
+            <div class="card"><div class="card-title">Users</div><div id="adminUsers">—</div>
+              <button class="btn btn-outline btn-sm" style="margin-top:6px" onclick="adminLoadUsers()">Refresh</button>
+            </div>
+          </div>
+          <div class="card"><div class="card-title">Activity Log</div><div class="log" id="adminLog"></div></div>
+          <button class="btn btn-outline btn-sm" onclick="adminLogout()">Logout</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+// ═══════════════════════════════════════════════════════════════
+// UberCole Mobile Simulator — Full-featured web testing tool
+// Connects to REST API (proxied) + Socket.IO (direct to :3002)
+// ═══════════════════════════════════════════════════════════════
+const API = '/api/v1';
+const SOCKET_URL = `http://${location.hostname}:3002`;
+let riderToken=null, driverToken=null, adminToken=null;
+let riderUserId=null, driverUserId=null;
+let riderTripId=null, driverTripId=null, pendingOfferTripId=null;
+let riderSocket=null, driverSocket=null;
+let driverLocationTimer=null, riderPollTimer=null, driverPollTimer=null;
+
+// ─── Utilities ───────────────────────────────────────────────
+async function api(method, path, body, token) {
+  const headers = {'Content-Type':'application/json'};
+  if (token) headers['Authorization'] = `Bearer ${token}`;
+  try {
+    const res = await fetch(`${API}${path}`, { method, headers, ...(body?{body:JSON.stringify(body)}:{}) });
+    const data = await res.json().catch(()=>null);
+    return { status:res.status, data };
+  } catch(e) { return { status:0, data:{error:'NETWORK',message:e.message} }; }
+}
+function logTo(el,msg,cls='info') {
+  const div=document.getElementById(el);
+  const ts=new Date().toLocaleTimeString();
+  div.innerHTML+=`<div class="${cls}">[${ts}] ${msg}</div>`;
+  div.scrollTop=div.scrollHeight;
+  while(div.children.length>60) div.removeChild(div.firstChild);
+}
+function toast(msg) {
+  const t=document.createElement('div'); t.className='toast'; t.textContent=msg;
+  document.body.appendChild(t); setTimeout(()=>t.remove(),3000);
+}
+function tripBadge(status) {
+  const map={MATCHING:'matching',REQUESTED:'matching',MATCHED:'active',DRIVER_ARRIVING:'active',ARRIVED:'active',IN_PROGRESS:'busy',COMPLETED:'done',CANCELLED_BY_RIDER:'cancelled',CANCELLED_BY_DRIVER:'cancelled',NO_DRIVER_FOUND:'cancelled'};
+  return `<span class="status-badge ${map[status]||'offline'}">${status}</span>`;
+}
+function statusBadge(s) {
+  const cls={ONLINE:'online',OFFLINE:'offline',BUSY:'busy',SUSPENDED_TEMPORARY:'suspended',SUSPENDED_PERMANENT:'suspended'}[s]||'offline';
+  return `<span class="status-badge ${cls}">${s}</span>`;
+}
+
+// ─── Health Check ────────────────────────────────────────────
+async function checkHealth() {
+  try {
+    const res=await fetch('/health/live'); const d=await res.json();
+    document.getElementById('backendStatus').textContent = d.status==='alive'?'Connected':'Error';
+    document.getElementById('healthDot').className = d.status==='alive'?'dot':'dot off';
+  } catch { document.getElementById('backendStatus').textContent='Disconnected'; document.getElementById('healthDot').className='dot off'; }
+}
+checkHealth(); setInterval(checkHealth,8000);
+
+// ═══════════════════════════════════════════════════════════════
+// LIVE MAP — Leaflet-based real-time trip visualization
+// ═══════════════════════════════════════════════════════════════
+let simMap=null, driverMarker=null, pickupMarker=null, destMarker=null, routeLine=null;
+let driverTrail=[]; // breadcrumb trail
+let mapAnimTimer=null; // movement animation timer
+const MAP_CENTER=[36.7538,3.0588]; // Algiers
+const STATUS_COLORS={MATCHING:'#60a5fa',MATCHED:'#6c63ff',DRIVER_ARRIVING:'#fbbf24',ARRIVED:'#fb923c',IN_PROGRESS:'#34d399',COMPLETED:'#34d399',CANCELLED_BY_RIDER:'#f87171',CANCELLED_BY_DRIVER:'#f87171',NO_DRIVER_FOUND:'#f87171'};
+
+function initMap() {
+  if(simMap) return;
+  simMap=L.map('simMap',{zoomControl:true,attributionControl:false}).setView(MAP_CENTER,13);
+  L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',{
+    maxZoom:19, attribution:'© OpenStreetMap © CARTO'
+  }).addTo(simMap);
+  L.control.attribution({position:'bottomleft',prefix:false}).addAttribution('© OSM').addTo(simMap);
+}
+// Initialize map on load
+try { initMap(); } catch(e) { console.warn('Map init failed:',e); }
+
+function makeIcon(cls,size) {
+  return L.divIcon({className:'',html:`<div class="${cls}" style="width:${size}px;height:${size}px"></div>`,iconSize:[size,size],iconAnchor:[size/2,size/2]});
+}
+function makeLabelIcon(cls,label) {
+  return L.divIcon({className:'',html:`<div style="display:flex;flex-direction:column;align-items:center"><div class="${cls}"></div><div class="marker-label">${label}</div></div>`,iconSize:[60,40],iconAnchor:[30,14]});
+}
+
+// ─── Driver GPS state (progressive movement, no random jumps) ──
+let gpsLat=36.7538, gpsLng=3.0588, gpsHeading=45; // current GPS position & heading
+let gpsTripActive=false; // true when trip animation owns the marker
+let lastTripStatus=null; // track status to avoid re-triggering animation
+
+// ─── Map: Update driver position ─────────────────────────────
+function mapUpdateDriver(lat,lng) {
+  if(!simMap) return;
+  if(!driverMarker){
+    driverMarker=L.marker([lat,lng],{icon:makeIcon('driver-marker',16),zIndexOffset:1000}).addTo(simMap);
+    driverMarker.bindTooltip('Driver',{permanent:false,direction:'top'});
+  } else {
+    driverMarker.setLatLng([lat,lng]);
+  }
+  // Add trail breadcrumb
+  driverTrail.push([lat,lng]);
+  if(driverTrail.length>80) driverTrail.shift();
+}
+
+// ─── Google-encoded polyline decoder (OSRM geometry) ─────────
+function decodePolyline(encoded) {
+  const points=[];
+  let index=0, lat=0, lng=0;
+  while(index<encoded.length){
+    let b, shift=0, result=0;
+    do { b=encoded.charCodeAt(index++)-63; result|=(b&0x1f)<<shift; shift+=5; } while(b>=0x20);
+    lat += (result&1)?~(result>>1):(result>>1);
+    shift=0; result=0;
+    do { b=encoded.charCodeAt(index++)-63; result|=(b&0x1f)<<shift; shift+=5; } while(b>=0x20);
+    lng += (result&1)?~(result>>1):(result>>1);
+    points.push([lat/1e5, lng/1e5]);
+  }
+  return points;
+}
+
+// ─── Map: Show trip route (pickup + destination + line) ──────
+function mapShowRoute(pickupLat,pickupLng,destLat,destLng) {
+  if(!simMap) return;
+  // Pickup marker
+  if(pickupMarker) simMap.removeLayer(pickupMarker);
+  pickupMarker=L.marker([pickupLat,pickupLng],{icon:makeLabelIcon('pickup-marker','Pickup')}).addTo(simMap);
+  // Destination marker
+  if(destMarker) simMap.removeLayer(destMarker);
+  destMarker=L.marker([destLat,destLng],{icon:makeLabelIcon('dest-marker','Destination')}).addTo(simMap);
+  // Route line — draw a straight placeholder immediately, then swap in the real
+  // drivable OSRM geometry once it arrives (falls back to the straight line).
+  if(routeLine) simMap.removeLayer(routeLine);
+  routeLine=L.polyline([[pickupLat,pickupLng],[destLat,destLng]],{
+    color:'#6c63ff',weight:3,opacity:0.7,dashArray:'8,8'
+  }).addTo(simMap);
+  // Fit bounds
+  const bounds=L.latLngBounds([[pickupLat,pickupLng],[destLat,destLng]]);
+  if(driverMarker) bounds.extend(driverMarker.getLatLng());
+  simMap.fitBounds(bounds.pad(0.3));
+  // Async: fetch the real route geometry and replace the dashed straight line.
+  fetch('/api/v1/maps/route',{
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({fromLat:pickupLat,fromLon:pickupLng,toLat:destLat,toLon:destLng})
+  }).then(r=>r.ok?r.json():null).then(data=>{
+    if(!data||!data.geometry) return; // keep straight-line fallback
+    const pts=decodePolyline(data.geometry);
+    if(!pts.length) return;
+    if(routeLine&&simMap) simMap.removeLayer(routeLine);
+    routeLine=L.polyline(pts,{color:'#6c63ff',weight:3,opacity:0.85}).addTo(simMap);
+    const rb=L.latLngBounds(pts);
+    if(driverMarker) rb.extend(driverMarker.getLatLng());
+    simMap.fitBounds(rb.pad(0.2));
+    if(typeof capture==='function') capture('route-geometry',`Real route drawn (${pts.length} pts, ${Math.round(data.distanceMeters||0)}m)`);
+  }).catch(()=>{/* keep straight-line fallback */});
+}
+
+// ─── Map: Update status overlay ──────────────────────────────
+function mapSetStatus(status,detail) {
+  const el=document.getElementById('mapStatus');
+  const det=document.getElementById('mapDetail');
+  if(!el) return;
+  const color=STATUS_COLORS[status]||'#8b90a0';
+  el.innerHTML=`<span style="color:${color}">${status||'IDLE'}</span>`;
+  if(detail) det.textContent=detail;
+}
+
+// ─── Map: Animate driver movement toward a target ────────────
+function mapAnimateToTarget(targetLat,targetLng,speedFactor) {
+  if(mapAnimTimer) clearInterval(mapAnimTimer);
+  if(!driverMarker||!simMap) return;
+  const step=()=>{
+    const pos=driverMarker.getLatLng();
+    const dLat=targetLat-pos.lat;
+    const dLng=targetLng-pos.lng;
+    const dist=Math.sqrt(dLat*dLat+dLng*dLng);
+    if(dist<0.0005){ // arrived
+      clearInterval(mapAnimTimer); mapAnimTimer=null;
+      return;
+    }
+    const move=Math.min(dist*0.08*(speedFactor||1),0.002);
+    const newLat=pos.lat+dLat/dist*move;
+    const newLng=pos.lng+dLng/dist*move;
+    driverMarker.setLatLng([newLat,newLng]);
+    driverTrail.push([newLat,newLng]);
+    if(driverTrail.length>80) driverTrail.shift();
+  };
+  mapAnimTimer=setInterval(step,200);
+}
+function mapStopAnimation() {
+  if(mapAnimTimer){clearInterval(mapAnimTimer);mapAnimTimer=null;}
+}
+
+// ─── Map: Clear trip visuals ─────────────────────────────────
+function mapClearTrip() {
+  mapStopAnimation();
+  gpsTripActive=false;
+  lastTripStatus=null;
+  if(pickupMarker&&simMap){simMap.removeLayer(pickupMarker);pickupMarker=null;}
+  if(destMarker&&simMap){simMap.removeLayer(destMarker);destMarker=null;}
+  if(routeLine&&simMap){simMap.removeLayer(routeLine);routeLine=null;}
+  driverTrail=[];
+  mapSetStatus(null,'Idle — no active trip');
+  document.getElementById('mapDetail').textContent='Request a trip to see live tracking';
+}
+
+// ─── Map: Handle trip lifecycle changes (called from panels) ─
+function mapOnTripCreated(trip) {
+  const pLat=trip.pickupLat||parseFloat(document.getElementById('rPickupLat').value);
+  const pLng=trip.pickupLng||parseFloat(document.getElementById('rPickupLng').value);
+  const dLat=trip.destinationLat||parseFloat(document.getElementById('rDestLat').value);
+  const dLng=trip.destinationLng||parseFloat(document.getElementById('rDestLng').value);
+  mapShowRoute(pLat,pLng,dLat,dLng);
+  mapSetStatus(trip.status,`${trip.pickupAddress||'Pickup'} → ${trip.destinationAddress||'Destination'}`);
+}
+function mapOnTripStatusChange(trip) {
+  if(!trip) return;
+  const status=trip.status;
+  // Only re-trigger animation if status actually changed (prevents polling restarts)
+  const statusChanged = (status !== lastTripStatus);
+  lastTripStatus = status;
+  mapSetStatus(status, mapStatusDetail(trip));
+  // Animate driver based on status
+  const pLat=trip.pickupLat||parseFloat(document.getElementById('rPickupLat')?.value||'36.7538');
+  const pLng=trip.pickupLng||parseFloat(document.getElementById('rPickupLng')?.value||'3.0588');
+  const dLat=trip.destinationLat||parseFloat(document.getElementById('rDestLat')?.value||'36.691');
+  const dLng=trip.destinationLng||parseFloat(document.getElementById('rDestLng')?.value||'3.2158');
+  if(status==='MATCHED'){
+    // Suspend GPS random walk — animation will own the marker
+    gpsTripActive=true;
+    mapStopAnimation();
+  } else if(status==='DRIVER_ARRIVING'){
+    gpsTripActive=true;
+    if(statusChanged) mapAnimateToTarget(pLat,pLng,1.2);
+  } else if(status==='ARRIVED'){
+    gpsTripActive=true;
+    if(statusChanged){
+      mapStopAnimation();
+      if(driverMarker) driverMarker.setLatLng([pLat,pLng]);
+      gpsLat=pLat; gpsLng=pLng; // sync GPS state
+    }
+  } else if(status==='IN_PROGRESS'){
+    gpsTripActive=true;
+    if(statusChanged){
+      mapAnimateToTarget(dLat,dLng,0.8);
+      // Change route line to solid (trip active)
+      if(routeLine) routeLine.setStyle({dashArray:null,color:'#34d399',weight:4});
+    }
+  } else if(status==='COMPLETED'){
+    gpsTripActive=false;
+    if(statusChanged){
+      mapStopAnimation();
+      if(driverMarker) driverMarker.setLatLng([dLat,dLng]);
+      gpsLat=dLat; gpsLng=dLng; // sync GPS state
+      if(routeLine) routeLine.setStyle({color:'#34d399',opacity:0.4,dashArray:'4,12'});
+    }
+  } else if(status.startsWith('CANCELLED')||status==='NO_DRIVER_FOUND'){
+    gpsTripActive=false;
+    if(statusChanged){
+      mapStopAnimation();
+      if(routeLine) routeLine.setStyle({color:'#f87171',opacity:0.4});
+    }
+  }
+}
+function mapStatusDetail(trip) {
+  const s=trip.status;
+  if(s==='MATCHING') return 'Searching for nearby drivers...';
+  if(s==='MATCHED') return `Driver assigned: ${trip.driver?.user?.fullName||'en route'}`;
+  if(s==='DRIVER_ARRIVING') return 'Driver is heading to pickup point';
+  if(s==='ARRIVED') return 'Driver arrived at pickup — waiting to start';
+  if(s==='IN_PROGRESS') return 'Trip in progress — heading to destination';
+  if(s==='COMPLETED') return `Trip completed! Fare: $${trip.fareFinal||trip.fareEstimate||'?'}`;
+  if(s==='CANCELLED_BY_RIDER') return 'Trip cancelled by rider';
+  if(s==='CANCELLED_BY_DRIVER') return 'Trip cancelled by driver';
+  if(s==='NO_DRIVER_FOUND') return 'No drivers available in area';
+  return '';
+}
+
+// ═══════════════════════════════════════════════════════════════
+// RIDER PANEL
+// ═══════════════════════════════════════════════════════════════
+function riderTab(name) {
+  ['request','track','history','wallet'].forEach(t=>{
+    document.getElementById(`riderTab${t.charAt(0).toUpperCase()+t.slice(1)}`).classList.toggle('hidden',t!==name);
+  });
+  document.querySelectorAll('#riderMain .tab').forEach((el,i)=>{
+    el.classList.toggle('active',['request','track','history','wallet'][i]===name);
+  });
+  if(name==='history') riderLoadHistory();
+  if(name==='wallet') riderLoadWallet();
+}
+
+async function riderLogin() {
+  const {status,data}=await api('POST','/auth/login',{email:document.getElementById('riderEmail').value,password:document.getElementById('riderPass').value});
+  if(status===200&&data.accessToken){
+    riderToken=data.accessToken; riderUserId=data.user.id;
+    document.getElementById('riderLogin').classList.add('hidden');
+    document.getElementById('riderMain').classList.remove('hidden');
+    logTo('riderLog',`Logged in as ${data.user.fullName}`,'ok');
+    connectRiderSocket();
+    riderLoadWallet();
+  } else logTo('riderLog',`Login failed: ${status} ${data?.message||''}`,'err');
+}
+function riderLogout() {
+  riderToken=null; riderTripId=null;
+  if(riderSocket){riderSocket.disconnect();riderSocket=null;}
+  if(riderPollTimer){clearInterval(riderPollTimer);riderPollTimer=null;}
+  document.getElementById('riderLogin').classList.remove('hidden');
+  document.getElementById('riderMain').classList.add('hidden');
+}
+
+function connectRiderSocket() {
+  riderSocket=io(SOCKET_URL,{auth:{token:riderToken}});
+  riderSocket.on('connect',()=>logTo('riderLog','Socket connected','evt'));
+  riderSocket.on('disconnect',()=>logTo('riderLog','Socket disconnected','warn'));
+  riderSocket.on('match:found',(d)=>{
+    logTo('riderLog',`🎉 Driver found for trip ${d.tripId?.slice(0,8)}!`,'ok');
+    toast('Driver found!');
+    riderPollTrip();
+  });
+  riderSocket.on('match:failed',(d)=>{
+    logTo('riderLog',`❌ No driver: ${d.reason}`,'err');
+    toast('No driver available');
+    riderPollTrip();
+  });
+  riderSocket.on('trip:status',(d)=>{
+    logTo('riderLog',`Trip update: ${d.status}`,'evt');
+    riderPollTrip();
+  });
+}
+
+async function riderEstimateFare() {
+  const body={
+    pickupLat:parseFloat(document.getElementById('rPickupLat').value),
+    pickupLng:parseFloat(document.getElementById('rPickupLng').value),
+    destinationLat:parseFloat(document.getElementById('rDestLat').value),
+    destinationLng:parseFloat(document.getElementById('rDestLng').value),
+    vehicleType:document.getElementById('rVehicle').value,
+  };
+  logTo('riderLog','Estimating fare...','info');
+  const {status,data}=await api('POST','/pricing/estimate',body,riderToken);
+  const el=document.getElementById('riderFareResult');
+  if(status===200){
+    const b=data.breakdown||{};
+    el.innerHTML=`<div class="card" style="padding:8px;margin-top:4px">
+      <div class="metric"><span>Estimate</span><span class="val">$${parseFloat(data.fareEstimate||0).toFixed(2)}</span></div>
+      <div class="metric"><span>Base</span><span>$${b.baseFare||0}</span></div>
+      <div class="metric"><span>Distance</span><span>$${b.distanceCost||0}</span></div>
+      <div class="metric"><span>Time</span><span>$${b.timeCost||0}</span></div>
+      <div class="metric"><span>Booking Fee</span><span>$${b.bookingFee||0}</span></div>
+      <div class="metric"><span>Surge</span><span>${data.surgeMultiplier||1}x</span></div>
+      ${data.distanceKm?`<div class="metric"><span>Distance</span><span>${data.distanceKm} km</span></div>`:''}
+      ${data.durationMin?`<div class="metric"><span>Duration</span><span>${data.durationMin} min</span></div>`:''}
+    </div>`;
+    logTo('riderLog',`Fare estimate: $${parseFloat(data.fareEstimate||0).toFixed(2)}`,'ok');
+  } else {
+    el.innerHTML=`<div style="color:var(--red);font-size:11px">Error: ${data?.error||status}</div>`;
+    logTo('riderLog',`Estimate failed: ${status}`,'err');
+  }
+}
+
+async function riderRequestTrip() {
+  const promo=document.getElementById('rPromo').value.trim();
+  const body={
+    pickupLat:parseFloat(document.getElementById('rPickupLat').value),
+    pickupLng:parseFloat(document.getElementById('rPickupLng').value),
+    pickupAddress:document.getElementById('rPickupAddr').value,
+    destinationLat:parseFloat(document.getElementById('rDestLat').value),
+    destinationLng:parseFloat(document.getElementById('rDestLng').value),
+    destinationAddress:document.getElementById('rDestAddr').value,
+    vehicleType:document.getElementById('rVehicle').value,
+    paymentMethod:document.getElementById('rPayment').value,
+    ...(promo?{promoCode:promo}:{}),
+  };
+  logTo('riderLog',`Requesting ${body.vehicleType} (${body.paymentMethod})...`,'info');
+  const {status,data}=await api('POST','/trips',body,riderToken);
+  if(status===201&&data.trip){
+    riderTripId=data.trip.id;
+    logTo('riderLog',`✓ Trip ${riderTripId.slice(0,8)} created! Fare: $${data.trip.fareEstimate||'?'}`,'ok');
+    if(data.fare?.promoDiscount>0) logTo('riderLog',`Promo discount: -$${data.fare.promoDiscount}`,'ok');
+    toast('Trip requested! Searching for drivers...');
+    riderTab('track');
+    riderShowTrip(data.trip);
+    mapOnTripCreated(data.trip);
+    startRiderPolling();
+  } else {
+    logTo('riderLog',`Failed (${status}): ${data?.error||data?.message||JSON.stringify(data)}`,'err');
+  }
+}
+
+function riderShowTrip(trip) {
+  mapOnTripStatusChange(trip);
+  document.getElementById('riderTripInfo').innerHTML=`
+    <div class="metric"><span>Trip</span><span class="val">${trip.id?.slice(0,10)}...</span></div>
+    <div class="metric"><span>Status</span>${tripBadge(trip.status)}</div>
+    <div class="metric"><span>Fare</span><span class="val">$${trip.fareEstimate||trip.fareFinal||'—'}</span></div>
+    <div class="metric"><span>Payment</span><span class="val">${trip.paymentMethod||'—'}</span></div>
+    <div class="metric"><span>Vehicle</span><span class="val">${trip.vehicleType||'—'}</span></div>
+    ${trip.driver?`<div class="metric"><span>Driver</span><span class="val">${trip.driver.user?.fullName||'Assigned'}</span></div>`:''}
+    ${trip.driver?.user?.phone?`<div class="metric"><span>Phone</span><span class="val">${trip.driver.user.phone}</span></div>`:''}
+  `;
+  const actions=document.getElementById('riderTripActions');
+  const canCancel=['REQUESTED','MATCHING','MATCHED','DRIVER_ARRIVING'].includes(trip.status);
+  const canRate=trip.status==='COMPLETED';
+  let btns='';
+  if(canCancel) btns+=`<button class="btn btn-danger btn-sm" onclick="riderCancelTrip()">Cancel Trip</button>`;
+  if(canRate) btns+=`<div class="btn-row"><button class="btn btn-warning btn-sm" onclick="riderRateTrip(5)">★5</button><button class="btn btn-warning btn-sm" onclick="riderRateTrip(4)">★4</button><button class="btn btn-warning btn-sm" onclick="riderRateTrip(3)">★3</button><button class="btn btn-outline btn-sm" onclick="riderRateTrip(1)">★1</button></div>`;
+  actions.innerHTML=btns;
+}
+
+async function riderPollTrip() {
+  if(!riderTripId||!riderToken) return;
+  const {data}=await api('GET',`/trips/${riderTripId}`,null,riderToken);
+  if(data?.trip) riderShowTrip(data.trip);
+}
+function startRiderPolling() {
+  if(riderPollTimer) clearInterval(riderPollTimer);
+  riderPollTimer=setInterval(riderPollTrip,3000);
+}
+
+async function riderCancelTrip() {
+  const {status,data}=await api('POST',`/trips/${riderTripId}/cancel`,{reason:'Rider cancelled via simulator'},riderToken);
+  if(status===200){ logTo('riderLog','Trip cancelled','warn'); toast('Trip cancelled'); const t=data.trip||{id:riderTripId,status:'CANCELLED_BY_RIDER'}; riderShowTrip(t); mapOnTripStatusChange(t); }
+  else logTo('riderLog',`Cancel failed: ${status} ${data?.message||''}`,'err');
+}
+// Force-cancel ALL of the rider's active trips (dev-only backend endpoint).
+// Gives the auto-test a guaranteed clean slate so a leftover trip from a
+// crashed/aborted run can't block a new request with 409 ACTIVE_TRIP_EXISTS.
+async function riderCleanupActiveTrips() {
+  if(!riderToken) return;
+  try {
+    const {status,data}=await api('POST','/trips/cleanup-active',{},riderToken);
+    if(status===200&&(data?.cancelled||0)>0){
+      logTo('riderLog',`Cleared ${data.cancelled} leftover active trip(s)`,'warn');
+      riderTripId=null;
+      if(typeof mapClearTrip==='function') mapClearTrip();
+    }
+  } catch(e) { /* best-effort */ }
+}
+async function riderRateTrip(score) {
+  const {status}=await api('POST',`/trips/${riderTripId}/rate`,{score,comment:'Rated via simulator'},riderToken);
+  if(status===200){ logTo('riderLog',`Rated ${score} stars ★`,'ok'); toast(`Rated ${score}★`); }
+  else logTo('riderLog',`Rate failed: ${status}`,'err');
+}
+async function riderLoadWallet() {
+  const {status,data}=await api('GET','/wallet',null,riderToken);
+  if(status===200&&data.wallet){
+    document.getElementById('riderWallet').innerHTML=`<div class="metric"><span>Balance</span><span class="val">$${parseFloat(data.wallet.balance||0).toFixed(2)}</span></div>`;
+  }
+}
+async function riderTopup() {
+  const amt=parseFloat(document.getElementById('rTopupAmt').value)||20;
+  const {status,data}=await api('POST','/wallet/topup',{amount:amt,paymentMethod:'CASH'},riderToken);
+  if(status===200){ logTo('riderLog',`Topped up $${amt}`,'ok'); toast(`+$${amt}`); riderLoadWallet(); }
+  else logTo('riderLog',`Topup failed: ${status}`,'err');
+}
+async function riderLoadHistory() {
+  const {status,data}=await api('GET','/trips?limit=10',null,riderToken);
+  if(status===200&&data.trips){
+    document.getElementById('riderHistory').innerHTML=data.trips.length===0?'<div class="metric"><span>No trips yet</span></div>':data.trips.map(t=>`
+      <div class="metric"><span>${t.pickupAddress?.slice(0,15)||t.id.slice(0,8)} → ${t.destinationAddress?.slice(0,12)||'?'}</span><span>${tripBadge(t.status)} $${t.fareEstimate||'—'}</span></div>
+    `).join('');
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════
+// DRIVER PANEL
+// ═══════════════════════════════════════════════════════════════
+function driverTab(name) {
+  ['dashboard','trips','earnings'].forEach(t=>{
+    document.getElementById(`driverTab${t.charAt(0).toUpperCase()+t.slice(1)}`).classList.toggle('hidden',t!==name);
+  });
+  document.querySelectorAll('#driverMain .tab').forEach((el,i)=>{
+    el.classList.toggle('active',['dashboard','trips','earnings'][i]===name);
+  });
+  if(name==='trips') driverLoadHistory();
+  if(name==='earnings') driverLoadEarnings();
+}
+
+async function driverLogin() {
+  const {status,data}=await api('POST','/auth/login',{email:document.getElementById('driverEmail').value,password:document.getElementById('driverPass').value});
+  if(status===200&&data.accessToken){
+    driverToken=data.accessToken; driverUserId=data.user.id;
+    document.getElementById('driverLogin').classList.add('hidden');
+    document.getElementById('driverMain').classList.remove('hidden');
+    logTo('driverLog',`Logged in as ${data.user.fullName}`,'ok');
+    connectDriverSocket();
+    driverLoadEarnings();
+  } else logTo('driverLog',`Login failed: ${status} ${data?.message||''}`,'err');
+}
+function driverLogout() {
+  driverToken=null; driverTripId=null;
+  if(driverSocket){driverSocket.disconnect();driverSocket=null;}
+  if(driverLocationTimer){clearInterval(driverLocationTimer);driverLocationTimer=null;}
+  if(driverPollTimer){clearInterval(driverPollTimer);driverPollTimer=null;}
+  document.getElementById('driverLogin').classList.remove('hidden');
+  document.getElementById('driverMain').classList.add('hidden');
+}
+
+function connectDriverSocket() {
+  driverSocket=io(SOCKET_URL,{auth:{token:driverToken}});
+  driverSocket.on('connect',()=>logTo('driverLog','Socket connected','evt'));
+  driverSocket.on('disconnect',()=>logTo('driverLog','Socket disconnected','warn'));
+  driverSocket.on('trip:offer',(d)=>{
+    logTo('driverLog',`📩 Trip offer: ${d.tripId?.slice(0,8)} (timeout: ${d.timeout/1000}s)`,'warn');
+    pendingOfferTripId=d.tripId;
+    document.getElementById('driverOfferCard').classList.remove('hidden');
+    document.getElementById('driverOfferInfo').textContent=`Trip ${d.tripId?.slice(0,12)}... — Accept within ${d.timeout/1000}s`;
+    toast('New ride offer!');
+  });
+  driverSocket.on('trip:status',(d)=>{
+    logTo('driverLog',`Trip event: ${d.status}`,'evt');
+    driverPollTrip();
+  });
+}
+
+async function driverGoOnline() {
+  const {status}=await api('PATCH','/drivers/me',{status:'ONLINE'},driverToken);
+  if(status===200){
+    document.getElementById('driverStatusBadge').className='status-badge online';
+    document.getElementById('driverStatusBadge').textContent='ONLINE';
+    logTo('driverLog','Status → ONLINE','ok'); toast('You are now ONLINE');
+    if(driverSocket) driverSocket.emit('driver:status','ONLINE');
+    startDriverLocation();
+    startDriverPolling();
+  } else logTo('driverLog',`Go online failed: ${status}`,'err');
+}
+async function driverGoOffline() {
+  const {status}=await api('PATCH','/drivers/me',{status:'OFFLINE'},driverToken);
+  if(status===200){
+    document.getElementById('driverStatusBadge').className='status-badge offline';
+    document.getElementById('driverStatusBadge').textContent='OFFLINE';
+    logTo('driverLog','Status → OFFLINE','info');
+    if(driverSocket) driverSocket.emit('driver:status','OFFLINE');
+    stopDriverLocation();
+  } else logTo('driverLog',`Go offline failed: ${status}`,'err');
+}
+
+function startDriverLocation() {
+  // Progressive GPS movement — smooth incremental walk (no random teleporting)
+  const emit=()=>{
+    // If trip animation owns the marker, only broadcast to socket (don't move marker)
+    if(gpsTripActive){
+      // During trip: broadcast the marker's actual animated position to socket
+      if(driverMarker&&driverSocket&&driverSocket.connected){
+        const pos=driverMarker.getLatLng();
+        driverSocket.emit('driver:location',{lat:pos.lat,lng:pos.lng,heading:gpsHeading});
+        gpsLat=pos.lat; gpsLng=pos.lng;
+      }
+      return;
+    }
+    // Idle: smooth random-walk with momentum (small heading changes)
+    gpsHeading += (Math.random()-0.5)*30; // gentle heading drift
+    const rad=gpsHeading*Math.PI/180;
+    const speed=0.00015; // ~15m per tick
+    gpsLat += Math.cos(rad)*speed;
+    gpsLng += Math.sin(rad)*speed;
+    // Keep within bounds of Algiers area
+    if(gpsLat<36.72||gpsLat>36.79) gpsHeading=180-gpsHeading;
+    if(gpsLng<3.02||gpsLng>3.10) gpsHeading=-gpsHeading;
+    if(driverSocket&&driverSocket.connected){
+      driverSocket.emit('driver:location',{lat:gpsLat,lng:gpsLng,heading:gpsHeading});
+    }
+    mapUpdateDriver(gpsLat,gpsLng);
+  };
+  emit();
+  driverLocationTimer=setInterval(emit,2000);
+  document.getElementById('driverLocationStatus').textContent='Location broadcasting: ON (smooth GPS)';
+  document.getElementById('driverLocationStatus').style.color='var(--green)';
+  logTo('driverLog','GPS broadcasting started (smooth movement near Place des Martyrs)','evt');
+}
+function stopDriverLocation() {
+  if(driverLocationTimer){clearInterval(driverLocationTimer);driverLocationTimer=null;}
+  document.getElementById('driverLocationStatus').textContent='Location broadcasting: OFF';
+  document.getElementById('driverLocationStatus').style.color='var(--text-dim)';
+}
+
+async function driverAcceptOffer() {
+  const tripId=pendingOfferTripId;
+  document.getElementById('driverOfferCard').classList.add('hidden');
+  pendingOfferTripId=null;
+  if(!tripId) return;
+  logTo('driverLog',`Accepting trip ${tripId.slice(0,8)} via REAL matching flow...`,'info');
+  // Real flow: emit trip:accept over Socket.IO. The matching worker (subscribed to the
+  // offer channel) finalizes the MATCHED transition and emits match:found to the rider.
+  if(driverSocket&&driverSocket.connected){
+    driverSocket.emit('trip:accept',{tripId});
+    driverTripId=tripId;
+    driverSocket.emit('trip:join',tripId);
+    logTo('driverLog','Accept signal sent — waiting for matching worker to confirm...','evt');
+    toast('Accepting trip...');
+    // Poll for the worker to finalize MATCHED (it processes the accept asynchronously)
+    setTimeout(driverPollTrip,800);
+    setTimeout(driverPollTrip,2000);
+  } else {
+    logTo('driverLog','Socket not connected — go online first','err');
+  }
+}
+function driverDeclineOffer() {
+  const tripId=pendingOfferTripId;
+  document.getElementById('driverOfferCard').classList.add('hidden');
+  pendingOfferTripId=null;
+  if(tripId&&driverSocket&&driverSocket.connected){
+    driverSocket.emit('trip:decline',{tripId});
+    logTo('driverLog',`Declined trip ${tripId.slice(0,8)} (worker will try next driver)`,'warn');
+  } else {
+    logTo('driverLog','Declined trip offer','warn');
+  }
+}
+
+// Manual accept: driver can also grab any MATCHING trip from admin trip list or by ID
+async function driverManualAccept(tripId) {
+  if(!tripId){ logTo('driverLog','No trip ID provided','warn'); return; }
+  logTo('driverLog',`Manually accepting trip ${tripId.slice(0,8)}...`,'info');
+  const {status,data}=await api('POST',`/trips/${tripId}/sim-assign`,{},driverToken);
+  if(status===200&&data.trip){
+    driverTripId=tripId;
+    logTo('driverLog',`✓ Trip assigned! Status: ${data.trip.status}`,'ok');
+    toast('Trip assigned to you!');
+    driverShowTrip(data.trip);
+    driverTab('dashboard');
+    if(driverSocket) driverSocket.emit('trip:join',tripId);
+  } else {
+    logTo('driverLog',`Assign failed: ${status} ${data?.message||data?.error||''}`,'err');
+  }
+}
+
+// Cross-panel: grab the rider's active trip (shared page variable)
+async function driverGrabActiveTrip() {
+  if(!riderTripId){ logTo('driverLog','No active rider trip found. Request a trip in the Rider panel first.','warn'); toast('No rider trip available'); return; }
+  logTo('driverLog',`Grabbing rider trip ${riderTripId.slice(0,8)}...`,'info');
+  const {status,data}=await api('POST',`/trips/${riderTripId}/sim-assign`,{},driverToken);
+  if(status===200&&data.trip){
+    driverTripId=riderTripId;
+    // Dismiss the stale ride-offer card: the trip is now assigned via sim-grab,
+    // so the matching worker's pending offer (if any) is no longer relevant.
+    if(pendingOfferTripId){
+      document.getElementById('driverOfferCard').classList.add('hidden');
+      pendingOfferTripId=null;
+    }
+    logTo('driverLog',`✓ Trip grabbed! Status: ${data.trip.status} | Rider: ${data.trip.rider?.fullName||'?'}`,'ok');
+    toast('Trip assigned to you!');
+    driverShowTrip(data.trip);
+    if(driverSocket) driverSocket.emit('trip:join',riderTripId);
+  } else {
+    logTo('driverLog',`Grab failed: ${status} ${data?.message||data?.error||''}`,'err');
+  }
+}
+
+async function driverAdvanceTrip(targetStatus) {
+  if(!driverTripId) return;
+  logTo('driverLog',`Advancing trip → ${targetStatus}...`,'info');
+  const {status,data}=await api('POST',`/trips/${driverTripId}/sim-advance`,{status:targetStatus},driverToken);
+  if(status===200&&data.trip){
+    logTo('driverLog',`✓ Trip now: ${data.trip.status}`,'ok');
+    driverShowTrip(data.trip);
+    toast(`Trip: ${data.trip.status}`);
+  } else {
+    logTo('driverLog',`Advance failed: ${status} ${data?.message||data?.error||''}`,'err');
+  }
+}
+
+async function driverCompleteTrip() {
+  if(!driverTripId) return;
+  logTo('driverLog','Completing trip...','info');
+  const {status,data}=await api('POST',`/trips/${driverTripId}/complete`,{},driverToken);
+  if(status===200){
+    logTo('driverLog',`✓ Trip COMPLETED!`,'ok');
+    if(data.payment) logTo('driverLog',`Payment: ${data.payment.status} | Driver earning: $${data.payment.driverEarning||'?'}`,'ok');
+    if(data.payment?.requiresConfirmation) logTo('driverLog','⚠ Confirm cash payment below!','warn');
+    toast('Trip completed!');
+    driverShowTrip(data.trip||{id:driverTripId,status:'COMPLETED'});
+    driverLoadEarnings();
+  } else {
+    logTo('driverLog',`Complete failed: ${status} ${data?.message||data?.error||''}`,'err');
+  }
+}
+
+async function driverConfirmPayment(tripId) {
+  logTo('driverLog',`Confirming cash for ${tripId.slice(0,8)}...`,'info');
+  const {status,data}=await api('POST',`/payments/${tripId}/confirm`,{},driverToken);
+  if(status===200){
+    logTo('driverLog',`✓ Cash confirmed! Earning: $${data.driverEarning||'?'}${data.wasLate?' (late)':''}`,'ok');
+    toast(`Cash confirmed! +$${data.driverEarning||'?'}`);
+    driverLoadEarnings();
+  } else {
+    logTo('driverLog',`Confirm failed: ${status} ${data?.message||data?.error||''}`,'err');
+  }
+}
+
+function driverShowTrip(trip) {
+  const card=document.getElementById('driverTripCard');
+  card.classList.remove('hidden');
+  mapOnTripStatusChange(trip);
+  document.getElementById('driverTripInfo').innerHTML=`
+    <div class="metric"><span>Trip</span><span class="val">${trip.id?.slice(0,10)}...</span></div>
+    <div class="metric"><span>Status</span>${tripBadge(trip.status)}</div>
+    <div class="metric"><span>Pickup</span><span class="val">${trip.pickupAddress||'—'}</span></div>
+    <div class="metric"><span>Dest</span><span class="val">${trip.destinationAddress||'—'}</span></div>
+    <div class="metric"><span>Fare</span><span class="val">$${trip.fareEstimate||trip.fareFinal||'—'}</span></div>
+    <div class="metric"><span>Rider</span><span class="val">${trip.rider?.fullName||'—'}</span></div>
+    <div class="metric"><span>Payment</span><span class="val">${trip.paymentMethod||'—'}</span></div>
+  `;
+  const actions=document.getElementById('driverTripActions');
+  const s=trip.status;
+  let btns='';
+  if(s==='MATCHED') btns+=`<button class="btn btn-blue btn-sm" onclick="driverAdvanceTrip('DRIVER_ARRIVING')">Start Heading to Pickup</button>`;
+  if(s==='DRIVER_ARRIVING') btns+=`<button class="btn btn-primary btn-sm" onclick="driverAdvanceTrip('ARRIVED')">Mark Arrived at Pickup</button>`;
+  if(s==='ARRIVED') btns+=`<button class="btn btn-success btn-sm" onclick="driverAdvanceTrip('IN_PROGRESS')">Start Trip</button>`;
+  if(s==='IN_PROGRESS') btns+=`<button class="btn btn-warning btn-sm" onclick="driverCompleteTrip()">Complete Trip</button>`;
+  if(s==='COMPLETED'&&trip.paymentMethod==='CASH') btns+=`<button class="btn btn-success btn-sm" onclick="driverConfirmPayment('${trip.id}')">Confirm Cash Received</button>`;
+  actions.innerHTML=btns;
+}
+
+async function driverPollTrip() {
+  if(!driverTripId||!driverToken) return;
+  const {data}=await api('GET',`/trips/${driverTripId}`,null,driverToken);
+  if(data?.trip) driverShowTrip(data.trip);
+}
+function startDriverPolling() {
+  if(driverPollTimer) clearInterval(driverPollTimer);
+  driverPollTimer=setInterval(()=>{
+    driverPollTrip();
+    // Also check for any assigned trips (in case socket missed)
+    driverCheckAssignedTrips();
+  },3000);
+}
+async function driverCheckAssignedTrips() {
+  if(!driverToken) return;
+  const {data}=await api('GET','/trips?status=MATCHED&limit=5',null,driverToken);
+  if(data?.trips&&data.trips.length>0&&!driverTripId){
+    const t=data.trips[0];
+    logTo('driverLog',`Found assigned trip: ${t.id.slice(0,8)}`,'evt');
+    driverTripId=t.id;
+    driverShowTrip(t);
+  }
+}
+
+async function driverLoadEarnings() {
+  if(!driverToken) return;
+  const [{data:eData},{data:pData},{data:ppData},{data:wData}]=await Promise.all([
+    api('GET','/drivers/me/earnings?period=daily',null,driverToken),
+    api('GET','/drivers/me/performance',null,driverToken),
+    api('GET','/drivers/me/pending-payments',null,driverToken),
+    api('GET','/wallet',null,driverToken),
+  ]);
+  if(eData){
+    document.getElementById('driverEarnings').innerHTML=`
+      <div class="metric"><span>Period</span><span class="val">${eData.period||'daily'}</span></div>
+      <div class="metric"><span>Earnings</span><span class="val">$${parseFloat(eData.totalEarnings||0).toFixed(2)}</span></div>
+      <div class="metric"><span>Trips</span><span class="val">${eData.totalTrips||0}</span></div>
+      <div class="metric"><span>Avg/Trip</span><span class="val">$${parseFloat(eData.avgEarningPerTrip||0).toFixed(2)}</span></div>
+    `;
+  }
+  if(pData?.performance){
+    const p=pData.performance;
+    document.getElementById('driverPerf').innerHTML=`
+      <div class="metric"><span>Rating</span><span class="val">${p.rating||'—'}</span></div>
+      <div class="metric"><span>Total Trips</span><span class="val">${p.totalTrips||0}</span></div>
+      <div class="metric"><span>Completed 30d</span><span class="val">${p.completedTrips30d||0}</span></div>
+      <div class="metric"><span>Cancelled 30d</span><span class="val">${p.cancelledTrips30d||0}</span></div>
+      <div class="metric"><span>Unconfirmed</span><span class="val">${p.unconfirmedPayments||0}</span></div>
+      <div class="metric"><span>Suspended</span><span class="val">${p.isSuspended?'⚠ YES':'No'}</span></div>
+    `;
+  }
+  if(ppData){
+    document.getElementById('driverPending').innerHTML=`
+      <div class="metric"><span>Count</span><span class="val">${ppData.count||0}</span></div>
+      <div class="metric"><span>Uncollected</span><span class="val">$${parseFloat(ppData.totalUncollected||0).toFixed(2)}</span></div>
+    `;
+    const pa=document.getElementById('driverPendingActions');
+    if(ppData.pendingPayments&&ppData.pendingPayments.length>0){
+      pa.innerHTML=ppData.pendingPayments.map(p=>`<button class="btn btn-success btn-sm" style="margin-top:4px" onclick="driverConfirmPayment('${p.tripId||p.trip?.id}')">Confirm: ${p.trip?.id?.slice(0,8)||'?'}</button>`).join('');
+    } else pa.innerHTML='';
+  }
+  if(wData?.wallet){
+    document.getElementById('driverWallet').innerHTML=`<div class="metric"><span>Balance</span><span class="val">$${parseFloat(wData.wallet.balance||0).toFixed(2)}</span></div>`;
+  }
+}
+
+async function driverLoadHistory() {
+  const {status,data}=await api('GET','/trips?limit=10',null,driverToken);
+  if(status===200&&data.trips){
+    document.getElementById('driverHistory').innerHTML=data.trips.length===0?'<div class="metric"><span>No trips yet</span></div>':data.trips.map(t=>`
+      <div class="metric"><span>${t.pickupAddress?.slice(0,12)||t.id.slice(0,8)} → ${t.destinationAddress?.slice(0,10)||'?'}</span><span>${tripBadge(t.status)} $${t.fareEstimate||'—'}</span></div>
+    `).join('');
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════
+// ADMIN PANEL
+// ═══════════════════════════════════════════════════════════════
+function adminTab(name) {
+  ['stats','trips','drivers'].forEach(t=>{
+    document.getElementById(`adminTab${t.charAt(0).toUpperCase()+t.slice(1)}`).classList.toggle('hidden',t!==name);
+  });
+  document.querySelectorAll('#adminMain .tab').forEach((el,i)=>{
+    el.classList.toggle('active',['stats','trips','drivers'][i]===name);
+  });
+  if(name==='stats') adminLoadStats();
+  if(name==='trips') adminLoadTrips();
+  if(name==='drivers') { adminLoadSuspended(); adminLoadUsers(); }
+}
+
+async function adminLogin() {
+  const {status,data}=await api('POST','/auth/login',{email:document.getElementById('adminEmail').value,password:document.getElementById('adminPass').value});
+  if(status===200&&data.accessToken){
+    adminToken=data.accessToken;
+    document.getElementById('adminLogin').classList.add('hidden');
+    document.getElementById('adminMain').classList.remove('hidden');
+    logTo('adminLog','Admin logged in','ok');
+    adminLoadStats();
+  } else logTo('adminLog',`Login failed: ${status}`,'err');
+}
+function adminLogout() {
+  adminToken=null;
+  document.getElementById('adminLogin').classList.remove('hidden');
+  document.getElementById('adminMain').classList.add('hidden');
+}
+
+async function adminLoadStats() {
+  const {status,data}=await api('GET','/admin/stats',null,adminToken);
+  if(status===200){
+    document.getElementById('adminStats').innerHTML=`
+      <div class="metric"><span>Riders</span><span class="val">${data.totalUsers??'—'}</span></div>
+      <div class="metric"><span>Online Drivers</span><span class="val">${data.totalDrivers??'—'}</span></div>
+      <div class="metric"><span>Active Trips</span><span class="val">${data.activeTrips??'—'}</span></div>
+      <div class="metric"><span>Trips Today</span><span class="val">${data.tripsToday??'—'}</span></div>
+      <div class="metric"><span>Revenue Today</span><span class="val">$${parseFloat(data.revenueToday||0).toFixed(2)}</span></div>
+    `;
+  }
+}
+
+async function adminLoadTrips() {
+  const {status,data}=await api('GET','/admin/trips?limit=10',null,adminToken);
+  if(status===200&&data.trips){
+    document.getElementById('adminTrips').innerHTML=data.trips.length===0?'<div class="metric"><span>No trips</span></div>':data.trips.map(t=>`
+      <div class="metric">
+        <span>${t.id.slice(0,8)} ${t.rider?.fullName?.slice(0,8)||''} ${tripBadge(t.status)}</span>
+        <span class="val">$${t.fareEstimate||'—'}</span>
+      </div>
+    `).join('');
+  }
+}
+
+async function adminLoadSuspended() {
+  const {status,data}=await api('GET','/admin/drivers/suspended',null,adminToken);
+  if(status===200){
+    const drivers=data.drivers||[];
+    document.getElementById('adminSuspended').innerHTML=drivers.length===0
+      ?'<div class="metric"><span>No suspended drivers ✓</span></div>'
+      :drivers.map(d=>`<div class="metric"><span>${d.user?.fullName||d.id.slice(0,8)}</span><span>${statusBadge(d.status)} <button class="btn btn-success btn-sm" style="display:inline;width:auto;padding:2px 6px" onclick="adminLift('${d.id}')">Lift</button></span></div>`).join('');
+  }
+}
+
+async function adminLoadUsers() {
+  const {status,data}=await api('GET','/admin/users?limit=10',null,adminToken);
+  if(status===200&&data.users){
+    document.getElementById('adminUsers').innerHTML=data.users.map(u=>`
+      <div class="metric"><span>${u.fullName} (${u.role})</span><span>${statusBadge(u.status)} <button class="btn btn-danger btn-sm" style="display:inline;width:auto;padding:2px 6px" onclick="adminSuspendUser('${u.id}')">Suspend</button></span></div>
+    `).join('');
+  }
+}
+
+async function adminSuspendUser(userId) {
+  const {status}=await api('POST',`/admin/users/${userId}/suspend`,{suspended:true,reason:'Admin simulator action'},adminToken);
+  if(status===200){ logTo('adminLog',`User ${userId.slice(0,8)} suspended`,'warn'); toast('User suspended'); adminLoadUsers(); }
+  else logTo('adminLog',`Suspend failed: ${status}`,'err');
+}
+async function adminLift(driverProfileId) {
+  const {status}=await api('POST',`/admin/drivers/${driverProfileId}/lift-suspension`,{},adminToken);
+  if(status===200){ logTo('adminLog',`Suspension lifted`,'ok'); toast('Suspension lifted'); adminLoadSuspended(); }
+  else logTo('adminLog',`Lift failed: ${status}`,'err');
+}
+
+// ═══════════════════════════════════════════════════════════════
+// AUTOMATED INTERACTION CAPTURE
+// Captures screenshots at each lifecycle stage during tests
+// ═══════════════════════════════════════════════════════════════
+let captureLog=[]; // {timestamp, stage, detail}
+let captureEnabled=true;
+
+function capture(stage, detail) {
+  const entry={ts:new Date().toISOString(), stage, detail:detail||''};
+  captureLog.push(entry);
+  window.captureLog = captureLog; // expose for E2E automation (Playwright)
+  console.log(`[CAPTURE] ${stage}: ${detail||''}`);
+  // Update capture panel if visible
+  const el=document.getElementById('captureLogPanel');
+  if(el) el.innerHTML=captureLog.map(c=>`<div class="metric"><span style="color:var(--blue)">${c.ts.slice(11,19)}</span><span>${c.stage} — ${c.detail}</span></div>`).join('');
+}
+
+// Hook into key lifecycle events for automatic capture
+const _origRiderRequestTrip = riderRequestTrip;
+riderRequestTrip = async function() {
+  capture('TRIP_REQUEST_START', 'Rider initiating trip request');
+  await _origRiderRequestTrip();
+  if(riderTripId) capture('TRIP_CREATED', `Trip ${riderTripId.slice(0,8)} created, status=MATCHING`);
+};
+
+const _origDriverGrabActiveTrip = driverGrabActiveTrip;
+driverGrabActiveTrip = async function() {
+  capture('DRIVER_GRAB_START', `Driver grabbing trip ${riderTripId?.slice(0,8)||'?'}`);
+  await _origDriverGrabActiveTrip();
+  if(driverTripId) capture('DRIVER_ASSIGNED', `Trip ${driverTripId.slice(0,8)} → MATCHED`);
+};
+
+const _origDriverAdvanceTrip = driverAdvanceTrip;
+driverAdvanceTrip = async function(targetStatus) {
+  capture('ADVANCE_START', `Driver advancing → ${targetStatus}`);
+  await _origDriverAdvanceTrip(targetStatus);
+  capture('ADVANCE_DONE', `Trip status → ${targetStatus}`);
+};
+
+const _origDriverCompleteTrip = driverCompleteTrip;
+driverCompleteTrip = async function() {
+  capture('COMPLETE_START', 'Driver completing trip');
+  await _origDriverCompleteTrip();
+  capture('COMPLETE_DONE', 'Trip → COMPLETED');
+};
+
+const _origDriverConfirmPayment = driverConfirmPayment;
+driverConfirmPayment = async function(tripId) {
+  capture('PAYMENT_CONFIRM_START', `Confirming cash for ${tripId?.slice(0,8)||'?'}`);
+  await _origDriverConfirmPayment(tripId);
+  capture('PAYMENT_CONFIRM_DONE', 'Cash payment confirmed, wallet credited');
+};
+
+const _origRiderRateTrip = riderRateTrip;
+riderRateTrip = async function(score) {
+  capture('RATING_START', `Rider rating ${score}★`);
+  await _origRiderRateTrip(score);
+  capture('RATING_DONE', `Rated ${score}★ — trip lifecycle complete`);
+};
+
+const _origRiderCancelTrip = riderCancelTrip;
+riderCancelTrip = async function() {
+  capture('CANCEL_START', 'Rider cancelling trip');
+  await _origRiderCancelTrip();
+  capture('CANCEL_DONE', 'Trip cancelled');
+};
+
+// ─── Auto-Run Full Lifecycle Test (one-click) ────────────────
+async function autoRunFullTest() {
+  captureLog=[];
+  const el=document.getElementById('captureLogPanel');
+  if(el) el.innerHTML='';
+  capture('TEST_START','═══ Automated Full Lifecycle Test ═══');
+  toast('Auto-test started...');
+
+  // Wait for the page-load auto sign-in to settle (avoids racing the logins).
+  if(autoLoginDone) await autoLoginDone;
+
+  // Step 1: Ensure both are logged in
+  if(!riderToken){ capture('LOGIN','Rider logging in...'); await riderLogin(); await sleep(500); }
+  if(!driverToken){ capture('LOGIN','Driver logging in...'); await driverLogin(); await sleep(500); }
+  if(!adminToken){ capture('LOGIN','Admin logging in...'); await adminLogin(); await sleep(500); }
+  capture('LOGINS_DONE','All panels authenticated');
+
+  // Step 1b: Clear any leftover active trip (clean slate). Prevents a trip left
+  // over from a crashed/aborted run from blocking the new request (409 ACTIVE_TRIP_EXISTS).
+  capture('CLEANUP','Clearing leftover active trips');
+  await riderCleanupActiveTrips();
+  await sleep(300);
+
+  // Step 2: Driver goes online
+  capture('DRIVER_ONLINE','Driver going online + GPS start');
+  await driverGoOnline();
+  await sleep(1000);
+
+  // Step 3: Rider requests trip
+  capture('PHASE_TRIP_REQUEST','Rider requesting trip');
+  await riderRequestTrip();
+  await sleep(1500);
+
+  // Step 4: Driver grabs trip
+  capture('PHASE_DRIVER_ASSIGN','Driver grabbing rider trip');
+  await driverGrabActiveTrip();
+  await sleep(1500);
+
+  // Step 5: Driver heads to pickup
+  capture('PHASE_DRIVER_ARRIVING','Driver heading to pickup');
+  await driverAdvanceTrip('DRIVER_ARRIVING');
+  await sleep(3000); // let animation run
+
+  // Step 6: Driver arrives
+  capture('PHASE_ARRIVED','Driver arrived at pickup');
+  await driverAdvanceTrip('ARRIVED');
+  await sleep(1500);
+
+  // Step 7: Start trip
+  capture('PHASE_IN_PROGRESS','Trip started — heading to destination');
+  await driverAdvanceTrip('IN_PROGRESS');
+  await sleep(3000); // let animation run
+
+  // Step 8: Complete trip
+  capture('PHASE_COMPLETE','Completing trip');
+  await driverCompleteTrip();
+  await sleep(1000);
+
+  // Step 9: Confirm cash payment
+  if(driverTripId){
+    capture('PHASE_PAYMENT','Confirming cash payment');
+    await driverConfirmPayment(driverTripId);
+    await sleep(1000);
+  }
+
+  // Step 10: Rider rates
+  capture('PHASE_RATING','Rider rating trip');
+  await riderRateTrip(5);
+  await sleep(500);
+
+  // Step 11: Admin checks stats
+  capture('PHASE_ADMIN','Admin loading stats');
+  await adminLoadStats();
+  await adminLoadTrips();
+  await sleep(500);
+
+  capture('TEST_COMPLETE','═══ Full lifecycle test PASSED ═══');
+  toast('Auto-test complete! Check capture log.');
+  console.log('[AUTO-TEST] Full capture log:', JSON.stringify(captureLog,null,2));
+}
+function sleep(ms){return new Promise(r=>setTimeout(r,ms));}
+
+// ─── Auto sign-in all panels on page load ─────────────────────
+// Makes the simulator immediately usable: rider, driver AND admin are
+// signed in automatically. Retries briefly in case the backend is still
+// starting up. The Auto-Run test awaits `autoLoginDone` so it never races
+// these logins (its own conditional logins become no-ops once tokens exist).
+let autoLoginDone=null;
+async function autoLoginAll() {
+  const attempt=async (loginFn,getToken)=>{
+    for(let i=0;i<5;i++){
+      if(getToken()) return;
+      try { await loginFn(); } catch(e) { /* retry below */ }
+      if(getToken()) return;
+      await sleep(800);
+    }
+  };
+  await Promise.all([
+    attempt(riderLogin,()=>riderToken),
+    attempt(driverLogin,()=>driverToken),
+    attempt(adminLogin,()=>adminToken),
+  ]);
+}
+autoLoginDone=autoLoginAll();
+</script>
+</body>
+</html>

@@ -1,7 +1,7 @@
 ---
 title: Testing Strategy
-status: draft
-last_updated: 2026-07-11
+status: implemented
+last_updated: 2026-07-25
 ---
 
 # Testing Strategy
@@ -58,8 +58,72 @@ Test pyramid + automation. Every PR must ship with tests; coverage gates in CI.
 | Backend | Supertest + Vitest |
 | Web (admin, dispatcher) | Playwright |
 | Mobile (rider, driver) | Detox |
+| **Multi-Agent API** | **Custom harness (`tests/e2e/run-e2e.ts`)** |
 
 E2E runs on merge to main (and scheduled nightly).
+
+### Autonomous Multi-Agent E2E Harness
+
+Location: `tests/e2e/run-e2e.ts` + `tests/e2e/dashboard.html`
+
+A self-contained testing system that simulates real-world usage by spawning autonomous agents representing different user roles (riders, drivers, admin) that interact with the live backend API concurrently.
+
+**Architecture:**
+
+```
+tests/e2e/
+  run-e2e.ts        # Orchestrator: agent lifecycle, scenarios, SSE dashboard server
+  dashboard.html    # Live animated HTML dashboard (SSE-powered)
+```
+
+**Agent Roles:**
+
+| Agent | Role | Actions |
+|-------|------|---------|
+| Rider-α | RIDER | Request rides, cancel, rate drivers |
+| Rider-β | RIDER | Request rides, complete full cycle |
+| Rider-γ | RIDER | Concurrent stress requests |
+| Driver-α | DRIVER | Accept trips, complete, confirm cash |
+| Driver-β | DRIVER | Performance checks, wallet ops |
+| Admin-α | ADMIN | Oversight, suspension management |
+
+**Scenarios (6 parallel):**
+
+1. **Full Ride Cycle (Cash Payment)** — request → match → accept → arrive → start → complete → confirm cash → verify wallet
+2. **Trip Cancellation Flow** — request → cancel → verify status + no payment created
+3. **Admin Oversight & Driver Management** — list drivers, view performance, suspend/lift
+4. **Driver Performance & Wallet** — check metrics, pending payments, wallet balance
+5. **Concurrent Ride Requests (Stress)** — 5 simultaneous trip requests from multiple riders
+6. **Authentication & Security** — invalid tokens, role escalation attempts, expired tokens
+
+**Live Dashboard:**
+
+- Served at `http://localhost:9473` via SSE (Server-Sent Events)
+- Real-time agent status cards with role badges and spinners
+- Per-scenario progress with step-by-step pass/fail indicators
+- Animated progress bar, summary counters, live log panel
+- Dark theme, monospace font, CSS animations
+
+**Running:**
+
+```bash
+# Prerequisites: Docker services + backend running
+npm run docker:up
+npm run dev --workspace=@ubercole/backend
+
+# Launch harness + dashboard
+npm run test:e2e
+# Dashboard: http://localhost:9473
+```
+
+**Design Decisions:**
+
+- Zero external dependencies (uses Node.js native `fetch`, `node:http`, `node:fs`)
+- Runs via `tsx` for TypeScript ESM support
+- `Promise.allSettled` for parallel scenario execution
+- Each step is independently timed and error-captured
+- Graceful handling of backend unavailability (clear exit message)
+- Health check against `/health/live` before starting
 
 ### Load Tests (k6)
 

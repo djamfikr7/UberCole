@@ -16,6 +16,7 @@ import Redis from 'ioredis';
 import { PrismaClient } from '@prisma/client';
 import { Server as SocketIOServer } from 'socket.io';
 import { logger } from '../utils/logger.js';
+import { notifyUser } from '../services/notification.service.js';
 
 const MAX_DRIVER_ATTEMPTS = 5;
 const OFFER_TIMEOUT_MS = 30_000;
@@ -97,9 +98,23 @@ export function startMatchingWorker(io: SocketIOServer, prisma: PrismaClient, re
             data: { status: 'MATCHED', driverId: driver.id, matchedAt: new Date() },
           });
 
-          const trip = await prisma.trip.findUnique({ where: { id: tripId }, select: { riderId: true } });
+          const trip = await prisma.trip.findUnique({ where: { id: tripId }, select: { riderId: true, pickupAddress: true } });
           if (trip) {
             io.to(`user:${trip.riderId}`).emit('match:found', { tripId, driverId: driver.userId });
+            // Persistent notification to rider
+            void notifyUser(prisma, trip.riderId, {
+              type: 'RIDE_MATCHED',
+              title: 'Driver found!',
+              body: `A driver is on the way to ${trip.pickupAddress}`,
+              data: { tripId, driverId: driver.userId },
+            });
+            // Persistent notification to driver
+            void notifyUser(prisma, driver.userId, {
+              type: 'TRIP_ASSIGNED',
+              title: 'New trip assigned',
+              body: `Pickup: ${trip.pickupAddress}`,
+              data: { tripId },
+            });
           }
 
           logger.info({ tripId, driverId: driver.userId }, 'Matching: trip matched!');
@@ -200,6 +215,12 @@ async function markNoDriverFound(prisma: PrismaClient, io: SocketIOServer, tripI
     const trip = await prisma.trip.findUnique({ where: { id: tripId }, select: { riderId: true } });
     if (trip) {
       io.to(`user:${trip.riderId}`).emit('match:failed', { tripId, reason: 'No drivers available' });
+      void notifyUser(prisma, trip.riderId, {
+        type: 'NO_DRIVER_FOUND',
+        title: 'No drivers available',
+        body: 'We couldn\u2019t find a driver nearby. Please try again in a few minutes.',
+        data: { tripId },
+      });
     }
   }
 }

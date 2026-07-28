@@ -18,6 +18,7 @@ import {
   getDriverPendingPayments,
   refundTrip,
 } from '../services/payments.service.js';
+import { notifyUser } from '../services/notification.service.js';
 
 const chargeSchema = z.object({
   tripId: z.string().min(1),
@@ -97,6 +98,17 @@ export const paymentRoutes: FastifyPluginAsync = async (fastify: FastifyInstance
       return reply.status(statusMap[result.error] ?? 422).send({
         error: result.error,
         message: result.message,
+      });
+    }
+
+    // Notify rider that cash payment was confirmed
+    const trip = await prisma.trip.findUnique({ where: { id: tripId }, select: { riderId: true, fareEstimate: true } });
+    if (trip) {
+      void notifyUser(prisma, trip.riderId, {
+        type: 'PAYMENT_CONFIRMED',
+        title: 'Payment received',
+        body: `Your cash payment of $${Number(trip.fareEstimate).toFixed(2)} was confirmed by the driver. Thank you!`,
+        data: { tripId, paymentId: result.paymentId },
       });
     }
 

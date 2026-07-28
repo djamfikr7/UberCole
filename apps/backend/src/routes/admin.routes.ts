@@ -6,6 +6,7 @@
 import { FastifyInstance, FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
 import { applySuspension, liftSuspension, getDriverPerformance } from '../services/driver-suspension.service.js';
+import { notifyUser } from '../services/notification.service.js';
 
 const approveDriverSchema = z.object({
   approved: z.boolean(),
@@ -324,6 +325,14 @@ export const adminRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
       data: { adminId, action: 'CONFIRM_WALLET_TOPUP', resource: 'WalletTopUp', resourceId: id, changes: { amount, userId: topUp.userId } },
     });
 
+    // Notify user their top-up was confirmed
+    void notifyUser(prisma, topUp.userId, {
+      type: 'TOPUP_CONFIRMED',
+      title: 'Wallet top-up confirmed',
+      body: `Your cash top-up of $${amount.toFixed(2)} has been confirmed. Your wallet balance has been updated.`,
+      data: { topUpId: id, amount },
+    });
+
     return reply.send({ topUp: confirmed });
   });
 
@@ -347,6 +356,16 @@ export const adminRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
 
     await prisma.auditLog.create({
       data: { adminId: (request.user as any).userId, action: 'REJECT_WALLET_TOPUP', resource: 'WalletTopUp', resourceId: id, changes: { reason, userId: topUp.userId } },
+    });
+
+    // Notify user their top-up was rejected
+    void notifyUser(prisma, topUp.userId, {
+      type: 'TOPUP_REJECTED',
+      title: 'Wallet top-up rejected',
+      body: reason
+        ? `Your top-up request was rejected. Reason: ${reason}`
+        : 'Your top-up request was rejected. Please contact support for details.',
+      data: { topUpId: id },
     });
 
     return reply.send({ topUp: updated });

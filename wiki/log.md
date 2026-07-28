@@ -1,6 +1,27 @@
 
 ---
 
+## 2026-07-28 (cont. 2) — V1 Notifications: centralized dispatcher + lifecycle wiring
+
+**Summary:** Implemented `notification.service.ts` — a centralized dispatcher that persists in-app Notification rows, emits realtime `notification:new` via Socket.IO, and fans-out to external delivery channel stubs (FCM/Twilio/SES) that gracefully skip when unconfigured. Wired into all trip lifecycle events.
+
+**Changes:**
+- `apps/backend/src/services/notification.service.ts` — NEW: `notifyUser()` + `initNotificationService(io)` + channel stubs
+- `apps/backend/src/workers/matching.worker.ts` — RIDE_MATCHED + TRIP_ASSIGNED + NO_DRIVER_FOUND notifications
+- `apps/backend/src/routes/trip.routes.ts` — TRIP_COMPLETED + TRIP_CANCELLED notifications
+- `apps/backend/src/routes/payment.routes.ts` — PAYMENT_CONFIRMED notification to rider
+- `apps/backend/src/routes/admin.routes.ts` — TOPUP_CONFIRMED + TOPUP_REJECTED notifications
+- `apps/backend/src/index.ts` — `initNotificationService(io)` call after Socket.IO setup
+- `wiki/modules/Notifications.md` — REWRITTEN from stale template to match implementation
+
+**Design decisions:**
+- Module-level `_io` holder avoids threading Socket.IO through every route signature.
+- `notifyUser()` never throws — all failures logged + swallowed (domain ops never disrupted).
+- External channels are env-gated stubs (zero new deps, CI stays green). Actual SDK integration deferred to V2.
+- BullMQ `notifications` queue remains declared-but-unused for now; V2 will route through it for async at-scale delivery.
+
+---
+
 ## 2026-07-28 (cont.) — V1 Wallet UI across rider/driver/admin + rider-mobile path fix
 
 **Summary:** Built the user-facing wallet on top of the cash-only backend and fixed a latent rider-mobile API-path bug.

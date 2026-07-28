@@ -38,6 +38,7 @@ import { healthRoutes } from './routes/health.routes.js';
 import { setupSocketHandlers } from './realtime/socket.handlers.js';
 import { startMatchingWorker } from './workers/matching.worker.js';
 import { processExpiredSuspensions } from './services/driver-suspension.service.js';
+import { initNotificationService } from './services/notification.service.js';
 
 // ─── Environment ──────────────────────────────────────────
 const PORT = parseInt(process.env.PORT || '3001', 10);
@@ -176,6 +177,7 @@ async function startServer() {
     },
   });
   setupSocketHandlers(io, prisma, redis);
+  initNotificationService(io);
   httpServer.listen(SOCKET_IO_PORT, () => {
     fastify.log.info(`🔌 Socket.IO realtime server on http://localhost:${SOCKET_IO_PORT}`);
   });

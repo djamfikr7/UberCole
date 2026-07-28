@@ -15,6 +15,7 @@ import { calculateFareEstimate } from '../services/pricing.service.js';
 import { validatePromo, lockPromoForUser } from '../services/promotions.service.js';
 import { chargeTrip } from '../services/payments.service.js';
 import { checkAndApplyAutoSuspension } from '../services/driver-suspension.service.js';
+import { notifyUser } from '../services/notification.service.js';
 import type { VehicleType } from '@prisma/client';
 
 // ─── Zod Schemas ────────────────────────────────────────────
@@ -296,6 +297,14 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       await checkAndApplyAutoSuspension(prisma, driverProfile.id);
     }
 
+    // Notify rider that trip is completed
+    void notifyUser(prisma, completedTrip.riderId, {
+      type: 'TRIP_COMPLETED',
+      title: 'Trip completed',
+      body: `Your trip to ${completedTrip.destinationAddress} is complete. Fare: $${Number(completedTrip.fareEstimate).toFixed(2)}`,
+      data: { tripId: id },
+    });
+
     return reply.send({
       trip: completedTrip,
       payment: 'error' in chargeResult
@@ -367,6 +376,26 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       where: { id },
       data: { status: cancelStatus, cancelledAt: new Date(), cancelReason: reason },
     });
+
+    // Notify the other party about the cancellation
+    if (role === 'RIDER' && trip.driverId) {
+      const driverProfile = await prisma.driverProfile.findUnique({ where: { id: trip.driverId }, select: { userId: true } });
+      if (driverProfile) {
+        void notifyUser(prisma, driverProfile.userId, {
+          type: 'TRIP_CANCELLED',
+          title: 'Trip cancelled',
+          body: 'The rider has cancelled this trip.',
+          data: { tripId: id },
+        });
+      }
+    } else if (role === 'DRIVER') {
+      void notifyUser(prisma, trip.riderId, {
+        type: 'TRIP_CANCELLED',
+        title: 'Trip cancelled',
+        body: 'The driver has cancelled this trip. We\u2019ll find you a new driver.',
+        data: { tripId: id },
+      });
+    }
 
     return reply.send({ trip: updated });
   });

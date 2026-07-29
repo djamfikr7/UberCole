@@ -1,0 +1,148 @@
+# =============================================================================
+# UberCole — Production Docker Compose
+# =============================================================================
+# Single-VM deployment for V1 (up to ~5k concurrent users).
+# Run from infrastructure/:
+#   docker compose -f docker-compose.prod.yml --env-file ../.env up -d
+#
+# Prerequisites:
+#   - Images built and tagged (see wiki/Deployment.md § Build)
+#   - .env populated with production secrets
+#   - DNS records pointing to this host
+# =============================================================================
+
+version: "3.9"
+
+services:
+  # ─── Caddy (reverse proxy + automatic TLS) ─────────────────
+  caddy:
+    image: caddy:2-alpine
+    container_name: ubercole-caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:80"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+  # ─── Backend API + Socket.IO ────────────────────────────────
+  backend:
+    image: ubercole/backend:${IMAGE_TAG:-latest}
+    container_name: ubercole-backend
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: ${DATABASE_URL}
+      REDIS_URL: ${REDIS_URL}
+      JWT_SECRET: ${JWT_SECRET}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET}
+      JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-15m}
+      JWT_REFRESH_EXPIRES_IN: ${JWT_REFRESH_EXPIRES_IN:-7d}
+      PORT: 3001
+      SOCKET_IO_PORT: 3002
+      NODE_ENV: production
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      CORS_ORIGIN: ${CORS_ORIGIN}
+      MINIO_ENDPOINT: ${MINIO_ENDPOINT}
+      MINIO_PORT: ${MINIO_PORT:-9000}
+      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY}
+      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY}
+      MINIO_USE_SSL: ${MINIO_USE_SSL:-false}
+      MINIO_BUCKET: ${MINIO_BUCKET:-ubercole}
+      OSRM_URL: ${OSRM_URL}
+      PHOTON_URL: ${PHOTON_URL}
+      FCM_SERVER_KEY: ${FCM_SERVER_KEY:-}
+      TWILIO_ACCOUNT_SID: ${TWILIO_ACCOUNT_SID:-}
+      TWILIO_AUTH_TOKEN: ${TWILIO_AUTH_TOKEN:-}
+      TWILIO_FROM_NUMBER: ${TWILIO_FROM_NUMBER:-}
+      SES_REGION: ${SES_REGION:-}
+      SES_ACCESS_KEY_ID: ${SES_ACCESS_KEY_ID:-}
+      SES_SECRET_ACCESS_KEY: ${SES_SECRET_ACCESS_KEY:-}
+      SES_FROM_EMAIL: ${SES_FROM_EMAIL:-}
+    ports:
+      - "3001:3001"
+      - "3002:3002"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:3001/health/live"]
+      interval: 15s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
+
+  # ─── Admin Web (Next.js) ────────────────────────────────────
+  admin-web:
+    image: ubercole/admin-web:${IMAGE_TAG:-latest}
+    container_name: ubercole-admin-web
+    restart: unless-stopped
+    environment:
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:3001}
+      NODE_ENV: production
+    ports:
+      - "3000:3000"
+    depends_on:
+      - backend
+
+  # ─── Dispatcher Web (Next.js) ───────────────────────────────
+  dispatcher-web:
+    image: ubercole/dispatcher-web:${IMAGE_TAG:-latest}
+    container_name: ubercole-dispatcher-web
+    restart: unless-stopped
+    environment:
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:3001}
+      NODE_ENV: production
+    ports:
+      - "3003:3003"
+    depends_on:
+      - backend
+
+  # ─── PostgreSQL + PostGIS ───────────────────────────────────
+  postgres:
+    image: postgis/postgis:16-3.4
+    container_name: ubercole-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-ubercole}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-ubercole}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    # Do NOT expose 5432 in production — internal only
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-ubercole}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # ─── Redis ──────────────────────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    container_name: ubercole-redis
+    restart: unless-stopped
+    command: redis-server --requirepass ${REDIS_PASSWORD:-} --maxmemory 256mb --maxmemory-policy allkeys-lru
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD:-}", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+volumes:
+  postgres-data:
+  redis-data:
+  caddy-data:
+  caddy-config:

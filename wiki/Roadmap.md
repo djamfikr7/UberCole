@@ -71,7 +71,7 @@ gantt
 - [x] [[modules/Dispatcher]]: manual assign/reassign override, available-drivers search, fleet ops dashboard
 - [x] [[modules/Admin]]: surge zone CRUD, user ban/unban, analytics KPI dashboard
 - [x] [[modules/Analytics]]: comprehensive KPI dashboard (trips, revenue, ratings, payment/vehicle/status breakdowns, 24h/7d/30d ranges)
-- [ ] Production deployment runbook documented
+- [x] Production deployment runbook documented
 
 **Exit Criteria:** Live in 1 city with 1000+ trips/day, dispatch working across peak surge windows.
 

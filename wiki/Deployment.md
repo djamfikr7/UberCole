@@ -1,12 +1,12 @@
 ---
-title: Deployment Architecture
-status: draft
-last_updated: 2026-07-11
+title: Deployment Architecture & Production Runbook
+status: implemented
+last_updated: 2026-07-28
 ---
 
-# Deployment Architecture
+# Deployment Architecture & Production Runbook
 
-Local-first development with Docker Compose. Production deploys prepared but environment-agnostic.
+Local-first development with Docker Compose. Production deploys via Docker Compose + Caddy on a single VM (V1), with k8s migration path for V2.
 
 ---
 
@@ -123,45 +123,122 @@ npm run -w @ubercole/backend db:reset
 
 Migrations are versioned in `apps/backend/prisma/migrations/` and committed.
 
-## Production Deployment (Target Architecture)
+## Production Deployment Runbook
 
-### Container Build
+### Prerequisites
 
-Each app ships a Docker image:
+| Requirement | Details |
+|-------------|--------|
+| VM | Ubuntu 22.04+, 4 vCPU, 8 GB RAM minimum |
+| Docker | Engine 24+ with Compose v2 plugin |
+| DNS | A records: `api.`, `realtime.`, `admin.`, `dispatch.` → VM IP |
+| Ports | 80, 443 open to internet; 3001/3002/3000/3003 internal only |
+| Secrets | `.env` file with production values (never committed) |
+
+### Step 1: Build Images
 
 ```bash
-docker build -t ubercole/backend:<sha> ./apps/backend
-docker build -t ubercole/admin-web:<sha> ./apps/admin-web
-docker build -t ubercole/dispatcher-web:<sha> ./apps/dispatcher-web
+# From repo root
+export IMAGE_TAG=$(git rev-parse --short HEAD)
+
+docker build -f apps/backend/Dockerfile -t ubercole/backend:$IMAGE_TAG .
+docker build -f apps/admin-web/Dockerfile -t ubercole/admin-web:$IMAGE_TAG .
+docker build -f apps/dispatcher-web/Dockerfile -t ubercole/dispatcher-web:$IMAGE_TAG .
 ```
 
-### Targets (preferred to least)
+### Step 2: Configure Environment
 
-1. **Self-hosted k3s/k8s**
-   - Helm charts or Kustomize manifests
-   - Single-region to start; multi-region in V2
-2. **Docker Swarm**
-   - Simpler than k8s, sufficient for moderate scale
-3. **Single VM + Docker Compose + Nginx + Caddy**
-   - Suitable for V1 MVP if traffic < 5k concurrent users
-
-### Reverse Proxy / TLS
-
-Caddy or Nginx terminates TLS in front of all services:
-
-```
-api.ubercole.com    → backend:3001
-realtime.ubercole.com → backend:3002 (WSS)
-admin.ubercole.com  → admin-web:3000
-dispatch.ubercole.com → dispatcher-web:3003
+```bash
+cp .env.example .env
+# Edit .env with production secrets:
+#   - Strong JWT_SECRET + JWT_REFRESH_SECRET (64+ chars)
+#   - POSTGRES_PASSWORD (strong random)
+#   - REDIS_PASSWORD
+#   - CORS_ORIGIN=https://admin.ubercole.com,https://dispatch.ubercole.com
+#   - NEXT_PUBLIC_API_URL=https://api.ubercole.com
+#   - Notification channel keys (FCM, Twilio, SES) if available
 ```
 
-### Auto-scaling
+### Step 3: Prepare Map Data (first deploy only)
 
-- Stateless backend pods scaled horizontally (HPA on CPU + custom metric)
-- Postgres vertical scale first; streaming replicas for reads
-- Redis cluster for cache, scale on memory
-- Socket.IO: requires sticky sessions OR Redis adapter (preferred)
+```bash
+cd infrastructure
+./../scripts/prepare-osrm.sh <algeria-latest.osm.pbf>
+# Photon data: download from download1.bbbike.org/osm/photon/
+```
+
+### Step 4: Start Services
+
+```bash
+cd infrastructure
+docker compose -f docker-compose.prod.yml --env-file ../.env up -d
+
+# Verify health
+curl -s http://localhost:3001/health/live   # {"status":"alive"}
+curl -s http://localhost:3001/health/ready  # all checks "ok"
+```
+
+### Step 5: Verify Deployment
+
+```bash
+# API smoke test
+curl https://api.ubercole.com/health/ready
+
+# Admin panel
+curl -sI https://admin.ubercole.com  # 200
+
+# Dispatcher
+curl -sI https://dispatch.ubercole.com  # 200
+
+# Socket.IO
+curl "https://realtime.ubercole.com/socket.io/?EIO=4&transport=polling"  # 200
+```
+
+### Step 6: Seed Admin User (first deploy only)
+
+```bash
+docker exec ubercole-backend npx tsx prisma/seed.ts
+```
+
+---
+
+## Rollback Procedure
+
+1. Identify last-known-good tag: `git log --oneline -5`
+2. Rebuild previous image OR retag: `docker tag ubercole/backend:<prev> ubercole/backend:latest`
+3. Redeploy: `docker compose -f docker-compose.prod.yml up -d backend`
+4. Database migrations are forward-only (never roll back schema)
+5. If RTO > 5 min: page on-call per [[IncidentResponse]]
+
+---
+
+## Scaling Guidelines (V1 → V2)
+
+| Component | V1 (single VM) | V2 (k8s) |
+|-----------|----------------|----------|
+| Backend | 1 container | HPA 2–10 pods |
+| Socket.IO | Same process | Redis adapter + sticky sessions |
+| PostgreSQL | Single instance | Primary + streaming replica |
+| Redis | Single instance | Redis Cluster (3 nodes) |
+| Web apps | 1 container each | 2+ replicas behind LB |
+
+---
+
+## Backup & Disaster Recovery
+
+| Asset | Method | Frequency | RPO |
+|-------|--------|-----------|-----|
+| PostgreSQL | `pg_dump` to S3/MinIO | Daily + WAL archiving | 1 hour |
+| Redis | RDB snapshot (volume) | Continuous | 5 min |
+| MinIO | Bucket replication | Continuous | 0 |
+| Map data | Re-downloadable | N/A | N/A |
+
+```bash
+# Manual backup
+docker exec ubercole-postgres pg_dump -U ubercole ubercole | gzip > backup-$(date +%F).sql.gz
+```
+
+---
 
 ## CI/CD Pipeline
 
@@ -180,14 +257,16 @@ PR opened / push to branch
   pr-comment with results
 ```
 
-### On merge to main
+### On merge to master
 
 ```
-build images → push to registry → update staging → smoke tests
-                                             ↓
-                                  manual approval
-                                             ↓
-                                  deploy to prod
+build images → tag with git SHA → push to registry
+  ↓
+deploy to staging → smoke tests (scripts/smoke-test.sh)
+  ↓
+manual approval gate
+  ↓
+deploy to production (docker compose -f docker-compose.prod.yml up -d)
 ```
 
 See [[ReleaseProcess]].
@@ -195,19 +274,16 @@ See [[ReleaseProcess]].
 ## Smoke Tests (Pre/Post Deploy)
 
 ```bash
-curl http://localhost:3001/health/live    # should 200
-curl http://localhost:3001/health/ready   # should 200 with all checks ok
-# Database query
-# Socket.IO connection test
-# MinIO bucket upload test
+# Run the full smoke suite
+bash scripts/smoke-test.sh
+
+# Or manual checks:
+curl http://localhost:3001/health/live    # 200 {"status":"alive"}
+curl http://localhost:3001/health/ready   # 200 all checks "ok"
+# Auth: POST /api/v1/auth/login → 200 + token
+# Trip: POST /api/v1/trips → 201
+# Socket.IO: ws://localhost:3002 → connection established
 ```
-
-## Rollback Procedure
-
-1. Tag last-known-good image
-2. Re-deploy previous image: `docker-compose pull && docker-compose up -d`
-3. If database migration: forward-fix (don't roll back) — schema changes compatible
-4. Page on-call if RTO > 5 minutes
 
 ## Related
 

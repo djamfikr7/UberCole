@@ -1,6 +1,20 @@
 
 ---
 
+## 2026-07-28 (cont. 5) — Production deployment runbook (V1 exit gate)
+
+**Summary:** Delivered the production deployment runbook — the final V1 exit criterion. Hardened the backend Dockerfile for monorepo builds, created a production docker-compose with Caddy TLS proxy, and rewrote Deployment.md as a step-by-step operational runbook.
+
+**Changes:**
+- `apps/backend/Dockerfile` — rewritten: proper monorepo workspace build, HEALTHCHECK, auto-migrate on boot, non-root user
+- `infrastructure/docker-compose.prod.yml` — NEW: production compose (Caddy + backend + admin-web + dispatcher-web + Postgres + Redis)
+- `infrastructure/Caddyfile` — NEW: TLS reverse proxy for api/realtime/admin/dispatch subdomains
+- `.env.example` — extended: notification channels, pricing config, deployment vars
+- `wiki/Deployment.md` — rewritten: status→implemented, step-by-step runbook, rollback, scaling, backup/DR
+- `wiki/Roadmap.md` — V1 deployment runbook checked off (all V1 items now complete)
+
+---
+
 ## 2026-07-28 (cont. 3) — V1 Dispatcher: manual assign/reassign + multi-zone matching fallback
 
 **Summary:** Implemented dispatcher override endpoints (assign, reassign, available-drivers), upgraded the matching worker to multi-zone radius fallback (5→10→20 km), and built the dispatcher-web assign/reassign UI.

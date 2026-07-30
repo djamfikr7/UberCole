@@ -1,132 +1,133 @@
 ---
 title: Realtime
-status: draft
-last_updated: 2026-07-11
+status: implemented
+last_updated: 2026-07-29
 parent_module: Realtime
 ---
 
 # Realtime
 
-Socket.IO rooms, events, and broadcast patterns.
+Socket.IO server with JWT authentication, driver location tracking via Redis GEO, trip event broadcasting, in-trip messaging, and connection lifecycle management.
 
 ---
 
 ## Overview
 
-The Realtime module socket.io rooms, events, and broadcast patterns. It is owned by the Realtime team.
+The Realtime module provides bidirectional communication between riders, drivers, and dispatchers via Socket.IO on a dedicated port (default 3002). It handles driver location updates (broadcast to dispatchers and active-trip riders), trip status events, in-trip chat messaging, and driver online/offline lifecycle. Redis is used for geo-spatial driver location storage and pub/sub for matching offer accept/decline signals. It is owned by the Realtime team.
 
-References: [[../../Vision]] · [[../../TechStack]] · [[../../Architecture]] · []
+References: [[../../Vision]] · [[../../TechStack]] · [[../../Architecture]] · [[Matching]]
 
 ## Requirements
 
 - Functional: see [[../../FunctionalRequirements]]
-- Non-functional: see [[../../NonFunctionalRequirements]]
+- Non-functional: see [[../../PerformanceTargets]]
 - Performance: see [[../../PerformanceTargets]]
 
 ## Business Rules
 
 Specific rules this module enforces:
 
-- All entities validate input via Zod schemas
-- Multi-tenant safe (V2)
-- Audit log entries for sensitive operations
+- All connections require a valid JWT access token (verified via `jsonwebtoken` library)
+- Connections join role-based rooms (`role:RIDER`, `role:DRIVER`, `role:DISPATCHER`) and personal rooms (`user:{userId}`)
+- Driver locations are stored in Redis GEO set (`drivers:locations`) for nearby queries by the matching worker
+- Driver disconnects automatically set status to OFFLINE and remove from Redis GEO set
+- Chat messages are capped at 500 characters and persisted to the `Message` model
+- Trip accept/decline signals use Redis pub/sub channels (`trip:offer:{tripId}:{driverUserId}`)
+- Dispatcher rooms receive all driver location and status broadcasts
 
 ## Architecture
 
-Pattern: Hexagonal / Domain-Driven Design
+Socket.IO runs on a separate HTTP server (not the Fastify HTTP server) on `SOCKET_IO_PORT` (default 3002).
 
 ```
 src/
-  domain/        # entity + value objects
-  service/        # use cases
-  routes/         # HTTP handler
-  realtime/       # socket handlers
-  integration/    # external services (Prisma, redis, etc.)
+  realtime/socket.handlers.ts  # All Socket.IO event handlers
+  services/notification.service.ts  # Socket-based notification delivery
 ```
+
+**Server setup** (in `index.ts`):
+- `createServer()` → `new SocketIOServer(httpServer, { cors: { origin: '*' } })`
+- `setupSocketHandlers(io, prisma, redis)` — registers all event handlers
+- `initNotificationService(io)` — enables push notification delivery via socket
 
 ## Database
 
-Prisma models: see `apps/backend/prisma/schema.prisma` — relevant models documented inline.
+No dedicated Prisma models for realtime. Uses:
+- `Conversation` / `Message` — for in-trip chat persistence
+- `DriverProfile` — updated on connect/disconnect (status, location)
+- `Trip` — updated on trip:status events
 
-```prisma
-model Xxx {
-  id String @id @default(cuid())
-  // ...
-}
-```
+## Socket.IO Events
 
-## API
+### Client → Server
 
-REST endpoints (versioned `/api/v1/...`):
+| Event | Payload | Description |
+|-------|---------|-------------|
+| `driver:location` | `{ lat, lng, heading? }` | Driver reports GPS position |
+| `driver:status` | `'ONLINE' \| 'OFFLINE'` | Driver goes online or offline |
+| `trip:accept` | `{ tripId }` | Driver accepts a trip offer |
+| `trip:decline` | `{ tripId }` | Driver declines a trip offer |
+| `trip:join` | `tripId` | Join a trip room for event broadcasting |
+| `trip:leave` | `tripId` | Leave a trip room |
+| `trip:status` | `{ tripId, status }` | Update trip status (broadcasts to trip room) |
+| `message:send` | `{ tripId, content }` | Send a chat message to trip room |
 
-| Method | Path | Description |
-|--------|------|-------------|
-| GET | /api/v1/realtime | List |
-| POST | /api/v1/realtime | Create |
-| GET | /api/v1/realtime/:id | Detail |
-| PATCH | /api/v1/realtime/:id | Update |
-| DELETE | /api/v1/realtime/:id | Soft delete |
+### Server → Client
 
-Errors follow [[../../APIStandards#error-format]].
+| Event | Payload | Target |
+|-------|---------|--------|
+| `driver:location` | `{ driverId, lat, lng, heading }` | Dispatchers + active trip room |
+| `driver:status` | `{ driverId, status }` | Dispatchers |
+| `trip:status` | `{ tripId, status, timestamp }` | Trip room participants |
+| `message:new` | `{ id, senderId, content, createdAt }` | Trip room participants |
 
-## State Machine
+### Rooms
 
-Where applicable, the entity lifecycle is:
+- `role:{RIDER|DRIVER|DISPATCHER|ADMIN}` — role-based broadcasts
+- `user:{userId}` — targeted personal events (trip offers, match notifications)
+- `trip:{tripId}` — trip-specific events (status changes, chat messages, driver location)
 
-```
-NEW → ACTIVE → (TEMP_INACTIVE) → ARCHIVED → DELETED
-   ↓       ↓           ↓
- [audit logging of all transitions]
-```
+## Connection Lifecycle
 
-Triggers: explicit user actions, system events (cancellation, expiry), or scheduled jobs.
+1. Client connects with JWT token in `socket.handshake.auth.token`
+2. Middleware verifies JWT, sets `socket.data.{userId, role, driverProfileId}`
+3. Client joins `role:{role}` and `user:{userId}` rooms
+4. **Driver connect:** Location tracked in Redis GEO set
+5. **Driver disconnect:** Removed from Redis GEO set, status set to OFFLINE, dispatchers notified
+6. Rider/admin/dispatcher disconnect: Room cleanup handled automatically by Socket.IO
 
 ## Error Cases
 
 | Error | When | Recovery |
 |-------|------|----------|
-| `not-found` | ID doesn't exist | Surface to user |
-| `validation-error` | Input fails schema | Highlight fields |
-| `conflict` | State machine rejected | Refresh + retry |
-| `unauthorized` | Token expired | Re-auth, retry |
-| `forbidden` | Role check failed | Show 403 page |
-| `upstream-unavailable` | External service down | Fallback or retry |
+| `Authentication required` | No token in handshake auth | Send valid JWT |
+| `Invalid token` | JWT verification fails | Re-authenticate, get new token |
+| Silent drop | Invalid payload (wrong types, missing fields) | Client sends correct payload |
+| Silent drop | Message content > 500 chars or empty | Client truncates message |
 
 ## Sequence Diagrams
 
 ```mermaid
 sequenceDiagram
-    participant Client
-    participant Service
-    participant DB
-    Client->>Service: Authenticated request
-    Service->>DB: Query / mutate
-    DB-->>Service: Result
-    Service-->>Client: JSON response
-```
-
-## Data Flow
-
-```
-Input → Validation → Auth → Service → Integration → Side Effects → Response
-                          ↑                          ↓
-                          └── logging/audit ──────┘
+    participant Driver
+    participant SocketIO
+    participant Redis
+    participant Dispatcher
+    Driver->>SocketIO: connect (JWT token)
+    SocketIO->>Redis: Verify JWT + lookup driverProfileId
+    SocketIO-->>Driver: Connected, joined rooms
+    Driver->>SocketIO: driver:location {lat, lng}
+    SocketIO->>Redis: GEOADD drivers:locations
+    SocketIO->>Dispatcher: emit driver:location
+    Driver->>SocketIO: trip:accept {tripId}
+    SocketIO->>Redis: PUBLISH trip:offer:{tripId}:{userId} "accept"
 ```
 
 ## Testing
 
-- Unit: Vitest, ≥80% line coverage
-- Integration: Supertest with ephemeral DB
-- Contract: Pact
-- E2E: Playwright (web), Detox (mobile)
-
-QA checklist:
-
-- [ ] Happy path
-- [ ] Validation errors
-- [ ] Auth/role errors
-- [ ] Cache hit/miss
-- [ ] Rate limit reactions
+- Unit: Vitest with mocked Socket.IO and Redis
+- Integration: E2E simulator tests verify real-time trip flow
+- Coverage threshold: ≥80% line coverage
 
 ## Known Risks
 
@@ -134,18 +135,22 @@ See [[../../RiskRegister]] — entity-specific risks documented inline.
 
 | Risk | Mitigation |
 |------|-----------|
-| Schema drift | Migrations are committed and tested |
-| Concurrency race | Optimistic locking + serialized requests where needed |
+| Unauthenticated connections | JWT middleware rejects invalid tokens |
+| Stale driver locations | Disconnect handler removes from Redis GEO |
+| Message flooding | 500-char limit; rate limiting on Fastify API |
 
 ## Future Improvements
 
-- V2: Multi-region
-- V2: Real-time analytics on events
-- V2: Integration with regional payment gateways
+- V2: Redis adapter for multi-instance Socket.IO (horizontal scaling)
+- V2: WebRTC for voice/video calls
+- V2: Typing indicators and read receipts for chat
+- V2: Message types: image, location sharing
 
 ## Related
 
 - [[../../Architecture]]
 - [[../../APIStandards]]
-- [[../../Security]]
-
+- [[Matching]]
+- [[Messaging]]
+- [[Notifications]]
+- [[Trips]]

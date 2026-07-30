@@ -1,21 +1,21 @@
 ---
 title: Trips
-status: draft
-last_updated: 2026-07-11
+status: implemented
+last_updated: 2026-07-29
 parent_module: Trips
 ---
 
 # Trips
 
-Trip lifecycle, state machine, status transitions.
+Trip lifecycle, state machine, fare calculation, matching, and completion with payment settlement.
 
 ---
 
 ## Overview
 
-The Trips module trip lifecycle, state machine, status transitions. It is owned by the Trips team.
+The Trips module manages the full ride lifecycle from rider request through driver matching, in-progress transit, and completion with payment. It integrates with [[Pricing]] for fare estimation, [[Matching]] for driver assignment, [[Payments]] for settlement, and [[Ratings]] for post-trip feedback. It is owned by the Trips team.
 
-References: [[../../Vision]] · [[../../TechStack]] · [[../../Architecture]] · []
+References: [[../../Vision]] · [[../../TechStack]] · [[../../Architecture]] · [[../../BusinessRules]]
 
 ## Requirements
 
@@ -28,105 +28,171 @@ References: [[../../Vision]] · [[../../TechStack]] · [[../../Architecture]] ·
 Specific rules this module enforces:
 
 - All entities validate input via Zod schemas
-- Multi-tenant safe (V2)
-- Audit log entries for sensitive operations
+- A rider can only have one active trip at a time (status not in terminal states)
+- Fare is calculated at request time using the [[Pricing]] engine (distance, duration, surge, promo, night surcharge, booking fee)
+- Promo codes are validated and locked atomically with trip creation to prevent double-use
+- Matching is enqueued to BullMQ; the matching worker handles driver assignment
+- Surge demand is registered in Redis GEO for the pickup location
+- Trip completion triggers payment creation via `chargeTrip` and updates driver stats
+- Rating a trip updates receiver's average and may trigger driver suspension evaluation
+- Simulator endpoints exist for E2E testing (non-production only)
 
 ## Architecture
 
-Pattern: Hexagonal / Domain-Driven Design
+Pattern: Route plugin registered on Fastify prefix `/api/v1/trips`.
 
 ```
 src/
-  domain/        # entity + value objects
-  service/        # use cases
-  routes/         # HTTP handler
-  realtime/       # socket handlers
-  integration/    # external services (Prisma, redis, etc.)
+  routes/trip.routes.ts       # HTTP handlers + Zod validation
+  services/pricing.service.ts # Fare calculation engine
+  services/payments.service.ts # Payment + settlement
+  workers/matching.worker.ts  # BullMQ driver matching
 ```
 
 ## Database
 
-Prisma models: see `apps/backend/prisma/schema.prisma` — relevant models documented inline.
+Prisma models: `apps/backend/prisma/schema.prisma` — relevant model: `Trip`.
 
-```prisma
-model Xxx {
-  id String @id @default(cuid())
-  // ...
-}
-```
+**Trip** — full ride record. Key fields: `riderId`, `driverId` (nullable until matched), locations (`pickupLat/Lng`, `destinationLat/Lng`, addresses), route (`routeEncoded`, `distanceMeters`, `estimatedDurationSec`, `actualDurationSec`), vehicle type, fare breakdown (`fareEstimate`, `fareFinal`, `surgeMultiplier`, `baseFare`, `distanceFare`, `timeFare`, `surgeFare`, `promoDiscount`), status (TripStatus enum), timing (`requestedAt`, `matchedAt`, `driverArrivedAt`, `startedAt`, `completedAt`, `cancelledAt`, `cancelReason`), payment (`paymentMethod`, `paymentStatus`, `paymentId`), ratings (`riderRating`, `driverRating`), `conversationId`, `promoCode`.
 
 ## API
 
-REST endpoints (versioned `/api/v1/...`):
+REST endpoints (versioned `/api/v1/trips/...`):
 
-| Method | Path | Description |
-|--------|------|-------------|
-| GET | /api/v1/trips | List |
-| POST | /api/v1/trips | Create |
-| GET | /api/v1/trips/:id | Detail |
-| PATCH | /api/v1/trips/:id | Update |
-| DELETE | /api/v1/trips/:id | Soft delete |
+| Method | Path | Auth | Description |
+|--------|------|------|-------------|
+| POST | /api/v1/trips | Rider | Request a new trip (fare calc + matching enqueue) |
+| GET | /api/v1/trips | Any | List trips (rider: own, driver: assigned, admin: all) |
+| GET | /api/v1/trips/:id | Any | Trip detail with rider/driver/payment/ratings |
+| POST | /api/v1/trips/:id/complete | Driver | Complete trip → payment + driver stats update |
+| POST | /api/v1/trips/:id/accept | Driver | Accept a trip offer (via Redis pub/sub) |
+| POST | /api/v1/trips/:id/cancel | Any | Cancel trip (role-dependent behavior) |
+| POST | /api/v1/trips/:id/rate | Any | Rate 1–5 stars + optional comment |
+| POST | /api/v1/trips/cleanup-active | Simulator | Clean up active trips (test only) |
+| POST | /api/v1/trips/:id/sim-assign | Simulator | Force-assign a driver (test only) |
+| POST | /api/v1/trips/:id/sim-advance | Simulator | Advance trip to next state (test only) |
+
+### POST /trips (Request Trip)
+
+**Body:**
+```json
+{
+  "pickupLat": 40.7128,
+  "pickupLng": -74.006,
+  "pickupAddress": "123 Main St",
+  "destinationLat": 40.75,
+  "destinationLng": -73.97,
+  "destinationAddress": "456 Broadway",
+  "vehicleType": "ECONOMY",
+  "paymentMethod": "CASH",
+  "promoCode": "SAVE10"
+}
+```
+
+**Response (201):** `{ trip, fareEstimate, breakdown }`
+
+**Flow:**
+1. Check rider has no active trip
+2. Count rider's completed trips (for new-user surge suppression)
+3. Calculate fare with pricing service
+4. Validate and lock promo code (if provided)
+5. Create trip atomically with promo lock
+6. Enqueue matching job to BullMQ
+7. Register demand in Redis GEO set
+
+### POST /trips/:id/complete
+
+Driver completes the trip. Triggers:
+1. Transition status → COMPLETED
+2. Call `chargeTrip` (creates PENDING cash payment or deducts wallet)
+3. Update driver stats (`totalTrips`, `completedTrips30d`, `unconfirmedPayments` for cash)
+4. Evaluate driver suspension thresholds
+
+### POST /trips/:id/accept
+
+Driver accepts a trip offer. Publishes `accept` to Redis channel `trip:offer:{tripId}:{driverUserId}`, which the matching worker listens for to finalize the MATCHED transition.
+
+### POST /trips/:id/cancel
+
+- Rider can cancel if status is REQUESTED, MATCHING, or MATCHED
+- Driver can cancel if status is MATCHED, DRIVER_ARRIVING, or ARRIVED
+- System cancels via matching timeout → `CANCELLED_BY_SYSTEM` or `NO_DRIVER_FOUND`
+- Notifies the other party
+
+### POST /trips/:id/rate
+
+**Body:** `{ score: 1-5, comment?: string }`
+
+Creates a Rating record, updates receiver's `ratingAvg` via aggregate, and re-evaluates driver suspension if the rated user is a driver.
 
 Errors follow [[../../APIStandards#error-format]].
 
 ## State Machine
 
-Where applicable, the entity lifecycle is:
-
 ```
-NEW → ACTIVE → (TEMP_INACTIVE) → ARCHIVED → DELETED
-   ↓       ↓           ↓
- [audit logging of all transitions]
+REQUESTED ──→ MATCHING ──→ MATCHED ──→ DRIVER_ARRIVING ──→ ARRIVED ──→ IN_PROGRESS ──→ COMPLETED
+    │             │            │
+    └──→ CANCELLED_BY_RIDER   └──→ CANCELLED_BY_DRIVER
+                    │
+         MATCHING ──→ NO_DRIVER_FOUND
+                    ──→ CANCELLED_BY_SYSTEM
 ```
 
-Triggers: explicit user actions, system events (cancellation, expiry), or scheduled jobs.
+Terminal states: `COMPLETED`, `CANCELLED_BY_RIDER`, `CANCELLED_BY_DRIVER`, `CANCELLED_BY_SYSTEM`, `NO_DRIVER_FOUND`
 
 ## Error Cases
 
 | Error | When | Recovery |
 |-------|------|----------|
-| `not-found` | ID doesn't exist | Surface to user |
-| `validation-error` | Input fails schema | Highlight fields |
-| `conflict` | State machine rejected | Refresh + retry |
-| `unauthorized` | Token expired | Re-auth, retry |
-| `forbidden` | Role check failed | Show 403 page |
-| `upstream-unavailable` | External service down | Fallback or retry |
+| `ACTIVE_TRIP_EXISTS` | Rider already has an active trip | Complete or cancel existing trip |
+| `VALIDATION_ERROR` | Input fails Zod schema | Highlight fields |
+| `TRIP_NOT_FOUND` | ID doesn't exist | Surface to user |
+| `FORBIDDEN` | Wrong role or not a participant | Show 403 |
+| `INVALID_STATUS_TRANSITION` | State machine rejected the transition | Refresh trip state |
+| `PROMO_INVALID` / `PROMO_EXPIRED` | Promo code validation failed | Remove promo and retry |
+| `RATING_EXISTS` | User already rated this trip | No action needed |
 
 ## Sequence Diagrams
 
 ```mermaid
 sequenceDiagram
-    participant Client
-    participant Service
-    participant DB
-    Client->>Service: Authenticated request
-    Service->>DB: Query / mutate
-    DB-->>Service: Result
-    Service-->>Client: JSON response
+    participant Rider
+    participant API
+    participant BullMQ
+    participant Worker
+    participant Driver
+    Rider->>API: POST /trips {pickup, destination}
+    API->>API: Calculate fare + validate promo
+    API->>BullMQ: Enqueue matching job
+    API-->>Rider: {trip, fareEstimate}
+    Worker->>Worker: Find nearest drivers (5→10→20km)
+    Worker->>Driver: Emit trip:offer via Socket.IO
+    Driver->>Worker: trip:accept via Redis pub/sub
+    Worker->>API: Finalize MATCHED
+    API->>Rider: Emit match:found via Socket.IO
 ```
 
 ## Data Flow
 
 ```
-Input → Validation → Auth → Service → Integration → Side Effects → Response
-                          ↑                          ↓
-                          └── logging/audit ──────┘
+Trip Request → Zod Validation → Auth → Fare Calculation → Promo Lock →
+  Prisma Create → BullMQ Enqueue → Redis GEO Demand → Response
 ```
 
 ## Testing
 
-- Unit: Vitest, ≥80% line coverage
-- Integration: Supertest with ephemeral DB
-- Contract: Pact
-- E2E: Playwright (web), Detox (mobile)
+- Unit: Vitest for fare calculation (pricing.service.test.ts)
+- Integration: auth.routes.test.ts patterns with ephemeral DB
+- E2E: Playwright simulator tests (6/6 scenarios passing)
 
 QA checklist:
 
-- [ ] Happy path
-- [ ] Validation errors
-- [ ] Auth/role errors
-- [ ] Cache hit/miss
-- [ ] Rate limit reactions
+- [x] Happy path (request → match → complete → rate)
+- [x] Cancellation by rider, driver, system
+- [x] Promo code application and rejection
+- [x] Surge pricing for new vs returning users
+- [x] Concurrent trip request rejection
+- [ ] Driver acceptance race condition
 
 ## Known Risks
 
@@ -134,18 +200,23 @@ See [[../../RiskRegister]] — entity-specific risks documented inline.
 
 | Risk | Mitigation |
 |------|-----------|
-| Schema drift | Migrations are committed and tested |
-| Concurrency race | Optimistic locking + serialized requests where needed |
+| Double-booking (rider requests while trip active) | Active trip check before creation |
+| Promo double-use | Atomic lock within trip creation transaction |
+| Matching timeout | BullMQ retries + NO_DRIVER_FOUND fallback |
 
 ## Future Improvements
 
-- V2: Multi-region
-- V2: Real-time analytics on events
-- V2: Integration with regional payment gateways
+- V2: Scheduled rides (advance booking)
+- V2: Multi-stop trips
+- V2: Trip pooling / shared rides
+- V2: Route recalculation mid-trip
 
 ## Related
 
 - [[../../Architecture]]
 - [[../../APIStandards]]
-- [[../../Security]]
-
+- [[../../BusinessRules]]
+- [[Matching]]
+- [[Pricing]]
+- [[Payments]]
+- [[Ratings]]

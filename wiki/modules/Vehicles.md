@@ -1,21 +1,21 @@
 ---
 title: Vehicles
-status: draft
-last_updated: 2026-07-11
+status: implemented
+last_updated: 2026-07-29
 parent_module: Vehicles
 ---
 
 # Vehicles
 
-Vehicles registered per driver; multi-vehicle drivers supported.
+Driver vehicle registration, multi-vehicle support, active vehicle selection, and document management.
 
 ---
 
 ## Overview
 
-The Vehicles module vehicles registered per driver; multi-vehicle drivers supported. It is owned by the Vehicles team.
+The Vehicles module allows drivers to register multiple vehicles, set an active vehicle for trips, and upload required documents (license, insurance, registration, photos). Vehicle type affects pricing tier and matching eligibility. It is owned by the Drivers team.
 
-References: [[../../Vision]] · [[../../TechStack]] · [[../../Architecture]] · []
+References: [[../../Vision]] · [[../../TechStack]] · [[../../Architecture]] · [[Drivers]]
 
 ## Requirements
 
@@ -28,105 +28,118 @@ References: [[../../Vision]] · [[../../TechStack]] · [[../../Architecture]] ·
 Specific rules this module enforces:
 
 - All entities validate input via Zod schemas
-- Multi-tenant safe (V2)
-- Audit log entries for sensitive operations
+- Only drivers can register vehicles (role check enforced)
+- Plate numbers must be unique across the system (409 on duplicate)
+- Vehicle type determines `isXL` and `isLuxury` flags automatically (XL type → isXL, LUX type → isLuxury)
+- Active vehicle must belong to the requesting driver
+- Documents support expiry dates for insurance and registration renewal tracking
+- Document types: DRIVERS_LICENSE, VEHICLE_INSURANCE, VEHICLE_REGISTRATION, PROFILE_PHOTO, VEHICLE_PHOTO
+- Document review status: PENDING → APPROVED/REJECTED (admin workflow)
 
 ## Architecture
 
-Pattern: Hexagonal / Domain-Driven Design
+Pattern: Routes nested under the driver routes prefix `/api/v1/drivers/me/...`.
 
 ```
 src/
-  domain/        # entity + value objects
-  service/        # use cases
-  routes/         # HTTP handler
-  realtime/       # socket handlers
-  integration/    # external services (Prisma, redis, etc.)
+  routes/driver.routes.ts  # Vehicle + document endpoints within driver profile
 ```
 
 ## Database
 
-Prisma models: see `apps/backend/prisma/schema.prisma` — relevant models documented inline.
+Prisma models: `apps/backend/prisma/schema.prisma` — relevant models: `Vehicle`, `DriverDocument`.
 
-```prisma
-model Xxx {
-  id String @id @default(cuid())
-  // ...
-}
-```
+**Vehicle** — driver-owned vehicle. Fields: `driverId` (FK → DriverProfile), `make`, `model`, `year` (1990–current+1), `color`, `plateNumber` (unique), `type` (VehicleType: ECONOMY/COMFORT/PREMIUM/XL/LUX/BIKE), `status` (VehicleStatus: ACTIVE/INACTIVE/PENDING/REJECTED), `seats` (1–8, default 4), `hasAC`, `allowsPets`, `isXL`, `isLuxury`, `photoUrls[]`.
+
+**DriverDocument** — uploaded documents for verification. Fields: `driverId` (FK → DriverProfile), `type` (DocumentType), `status` (DocumentStatus: PENDING/APPROVED/REJECTED/EXPIRED), `fileUrl`, `reviewedBy`, `reviewedAt`, `rejectionReason`, `expiryDate`.
 
 ## API
 
-REST endpoints (versioned `/api/v1/...`):
+REST endpoints (versioned `/api/v1/drivers/me/...`):
 
-| Method | Path | Description |
-|--------|------|-------------|
-| GET | /api/v1/vehicles | List |
-| POST | /api/v1/vehicles | Create |
-| GET | /api/v1/vehicles/:id | Detail |
-| PATCH | /api/v1/vehicles/:id | Update |
-| DELETE | /api/v1/vehicles/:id | Soft delete |
+| Method | Path | Auth | Description |
+|--------|------|------|-------------|
+| POST | /api/v1/drivers/me/vehicles | Driver | Register a new vehicle |
+| GET | /api/v1/drivers/me/vehicles | Driver | List all registered vehicles |
+| PATCH | /api/v1/drivers/me/active-vehicle | Driver | Set the active vehicle for trips |
+| POST | /api/v1/drivers/me/documents | Driver | Upload a driver document |
+
+### POST /drivers/me/vehicles
+
+**Body (Zod validated):**
+```json
+{
+  "make": "Toyota",
+  "model": "Camry",
+  "year": 2022,
+  "color": "White",
+  "plateNumber": "ABC-1234",
+  "type": "ECONOMY",
+  "seats": 4,
+  "hasAC": true,
+  "allowsPets": false
+}
+```
+
+**Response (201):** `{ vehicle }`
+
+**Auto-detection:** `type: "XL"` → `isXL: true`; `type: "LUX"` → `isLuxury: true`
+
+### PATCH /drivers/me/active-vehicle
+
+**Body:** `{ vehicleId }` — must belong to the requesting driver.
+
+### POST /drivers/me/documents
+
+**Body (Zod validated):**
+```json
+{
+  "type": "DRIVERS_LICENSE",
+  "fileUrl": "https://minio.example.com/docs/license.jpg",
+  "expiryDate": "2027-12-31T00:00:00Z"
+}
+```
+
+**Response (201):** `{ document }`
 
 Errors follow [[../../APIStandards#error-format]].
-
-## State Machine
-
-Where applicable, the entity lifecycle is:
-
-```
-NEW → ACTIVE → (TEMP_INACTIVE) → ARCHIVED → DELETED
-   ↓       ↓           ↓
- [audit logging of all transitions]
-```
-
-Triggers: explicit user actions, system events (cancellation, expiry), or scheduled jobs.
 
 ## Error Cases
 
 | Error | When | Recovery |
 |-------|------|----------|
-| `not-found` | ID doesn't exist | Surface to user |
-| `validation-error` | Input fails schema | Highlight fields |
-| `conflict` | State machine rejected | Refresh + retry |
-| `unauthorized` | Token expired | Re-auth, retry |
-| `forbidden` | Role check failed | Show 403 page |
-| `upstream-unavailable` | External service down | Fallback or retry |
+| `FORBIDDEN` | Non-driver accessing vehicle endpoints | Show 403 |
+| `VALIDATION_ERROR` | Input fails Zod schema | Highlight fields |
+| `PLATE_EXISTS` | Plate number already registered | Use different plate |
+| `DRIVER_PROFILE_NOT_FOUND` | No driver profile for user | Register as driver first |
+| `VEHICLE_NOT_FOUND` | Vehicle not found or not owned by driver | Verify vehicle ID |
 
-## Sequence Diagrams
+## State Machine
 
-```mermaid
-sequenceDiagram
-    participant Client
-    participant Service
-    participant DB
-    Client->>Service: Authenticated request
-    Service->>DB: Query / mutate
-    DB-->>Service: Result
-    Service-->>Client: JSON response
-```
-
-## Data Flow
+Vehicle lifecycle:
 
 ```
-Input → Validation → Auth → Service → Integration → Side Effects → Response
-                          ↑                          ↓
-                          └── logging/audit ──────┘
+PENDING ──→ ACTIVE     (admin approval)
+    │
+    ├──→ REJECTED      (admin rejection)
+    │
+    └──→ INACTIVE      (driver deactivation)
+```
+
+Document lifecycle:
+
+```
+PENDING ──→ APPROVED   (admin review)
+    │
+    ├──→ REJECTED      (admin review with reason)
+    │
+    └──→ EXPIRED       (expiryDate passed, scheduled job)
 ```
 
 ## Testing
 
-- Unit: Vitest, ≥80% line coverage
-- Integration: Supertest with ephemeral DB
-- Contract: Pact
-- E2E: Playwright (web), Detox (mobile)
-
-QA checklist:
-
-- [ ] Happy path
-- [ ] Validation errors
-- [ ] Auth/role errors
-- [ ] Cache hit/miss
-- [ ] Rate limit reactions
+- Integration: ephemeral DB with Fastify inject
+- Coverage threshold: ≥80% line coverage
 
 ## Known Risks
 
@@ -134,18 +147,19 @@ See [[../../RiskRegister]] — entity-specific risks documented inline.
 
 | Risk | Mitigation |
 |------|-----------|
-| Schema drift | Migrations are committed and tested |
-| Concurrency race | Optimistic locking + serialized requests where needed |
+| Duplicate plate registration | Unique constraint + pre-check |
+| Expired documents on active drivers | Scheduled expiry check job |
+| Cross-driver vehicle access | Scoped queries with driverId check |
 
 ## Future Improvements
 
-- V2: Multi-region
-- V2: Real-time analytics on events
-- V2: Integration with regional payment gateways
+- V2: Vehicle inspection photo workflow with AI verification
+- V2: Vehicle capacity-based matching (XL for 5+ passengers)
+- V2: Insurance renewal reminders and automatic deactivation
 
 ## Related
 
 - [[../../Architecture]]
 - [[../../APIStandards]]
-- [[../../Security]]
-
+- [[Drivers]]
+- [[Trips]]

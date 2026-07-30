@@ -1,21 +1,21 @@
 ---
 title: Ratings
-status: draft
-last_updated: 2026-07-11
+status: implemented
+last_updated: 2026-07-29
 parent_module: Ratings
 ---
 
 # Ratings
 
-1-5 rating post-trip; affects profile averages.
+Post-trip 1–5 star ratings with optional comments, profile average recalculation, and driver suspension evaluation.
 
 ---
 
 ## Overview
 
-The Ratings module 1-5 rating post-trip; affects profile averages. It is owned by the Ratings team.
+The Ratings module allows riders and drivers to rate each other after a completed trip. Ratings are 1–5 stars with an optional text comment. Each user can rate only once per trip. Rating submission triggers profile average recalculation and, for driver ratings, suspension threshold evaluation. It is owned by the Ratings team.
 
-References: [[../../Vision]] · [[../../TechStack]] · [[../../Architecture]] · []
+References: [[../../Vision]] · [[../../TechStack]] · [[../../Architecture]] · [[Trips]]
 
 ## Requirements
 
@@ -28,105 +28,105 @@ References: [[../../Vision]] · [[../../TechStack]] · [[../../Architecture]] ·
 Specific rules this module enforces:
 
 - All entities validate input via Zod schemas
-- Multi-tenant safe (V2)
-- Audit log entries for sensitive operations
+- Ratings are 1–5 stars (integer); submitted via `POST /trips/:id/rate`
+- Each user can rate only once per trip (duplicate check before creation)
+- Rating updates the receiver's `ratingAvg` via aggregate recalculation (not incremental)
+- Driver ratings trigger suspension evaluation (low rating average threshold)
+- Rating records are immutable once created (no edit or delete)
+- Trip must be in `COMPLETED` status to be rated
+- The `riderRating` and `driverRating` fields on Trip are set for quick reference
 
 ## Architecture
 
-Pattern: Hexagonal / Domain-Driven Design
+Pattern: Rating creation is handled in `trip.routes.ts` (`POST /trips/:id/rate`). Read-only aggregation is in `rating.routes.ts`.
 
 ```
 src/
-  domain/        # entity + value objects
-  service/        # use cases
-  routes/         # HTTP handler
-  realtime/       # socket handlers
-  integration/    # external services (Prisma, redis, etc.)
+  routes/trip.routes.ts    # POST /trips/:id/rate (creation + avg update)
+  routes/rating.routes.ts  # GET /ratings/user/:userId, GET /ratings/me
 ```
 
 ## Database
 
-Prisma models: see `apps/backend/prisma/schema.prisma` — relevant models documented inline.
+Prisma models: `apps/backend/prisma/schema.prisma` — relevant model: `Rating`.
 
-```prisma
-model Xxx {
-  id String @id @default(cuid())
-  // ...
-}
-```
+**Rating** — post-trip rating record. Fields: `tripId` (FK → Trip), `fromUserId` (FK → User), `toUserId` (FK → User), `score` (1–5 SmallInt), `comment` (optional string).
+
+**Profile stats:** `DriverProfile.ratingAvg`, `RiderProfile.ratingAvg` — updated via aggregate on each new rating.
 
 ## API
 
-REST endpoints (versioned `/api/v1/...`):
+REST endpoints (versioned `/api/v1/ratings/...`):
 
-| Method | Path | Description |
-|--------|------|-------------|
-| GET | /api/v1/ratings | List |
-| POST | /api/v1/ratings | Create |
-| GET | /api/v1/ratings/:id | Detail |
-| PATCH | /api/v1/ratings/:id | Update |
-| DELETE | /api/v1/ratings/:id | Soft delete |
+| Method | Path | Auth | Description |
+|--------|------|------|-------------|
+| GET | /api/v1/ratings/user/:userId | Bearer | Aggregate ratings for a user (average + recent 10) |
+| GET | /api/v1/ratings/me | Bearer | Ratings received by current user with trip details |
+| POST | /api/v1/trips/:id/rate | Bearer | Submit a 1–5 rating for a completed trip |
+
+### POST /trips/:id/rate
+
+**Body:**
+```json
+{
+  "score": 4,
+  "comment": "Great driver, very smooth ride"
+}
+```
+
+**Response:** `{ rating, newAverage }`
+
+**Flow:**
+1. Verify trip is COMPLETED
+2. Check user hasn't already rated this trip
+3. Create Rating record
+4. Set `riderRating` or `driverRating` on Trip
+5. Recalculate receiver's `ratingAvg` from aggregate
+6. If receiver is a driver, evaluate suspension thresholds
+
+### GET /ratings/user/:userId
+
+**Response:** `{ average, total, recent: [{ score, comment, trip, createdAt }] }`
+
+### GET /ratings/me
+
+Returns ratings received by the authenticated user, including trip details.
 
 Errors follow [[../../APIStandards#error-format]].
-
-## State Machine
-
-Where applicable, the entity lifecycle is:
-
-```
-NEW → ACTIVE → (TEMP_INACTIVE) → ARCHIVED → DELETED
-   ↓       ↓           ↓
- [audit logging of all transitions]
-```
-
-Triggers: explicit user actions, system events (cancellation, expiry), or scheduled jobs.
 
 ## Error Cases
 
 | Error | When | Recovery |
 |-------|------|----------|
-| `not-found` | ID doesn't exist | Surface to user |
-| `validation-error` | Input fails schema | Highlight fields |
-| `conflict` | State machine rejected | Refresh + retry |
-| `unauthorized` | Token expired | Re-auth, retry |
-| `forbidden` | Role check failed | Show 403 page |
-| `upstream-unavailable` | External service down | Fallback or retry |
+| `TRIP_NOT_COMPLETED` | Trip not in COMPLETED status | Wait for trip to end |
+| `RATING_EXISTS` | User already rated this trip | No action needed |
+| `FORBIDDEN` | User is not a trip participant | Show 403 |
+| `VALIDATION_ERROR` | Score outside 1–5 or invalid type | Highlight fields |
+
+## State Machine
+
+Ratings are immutable once created — no state transitions.
 
 ## Sequence Diagrams
 
 ```mermaid
 sequenceDiagram
-    participant Client
-    participant Service
+    participant User
+    participant API
     participant DB
-    Client->>Service: Authenticated request
-    Service->>DB: Query / mutate
-    DB-->>Service: Result
-    Service-->>Client: JSON response
-```
-
-## Data Flow
-
-```
-Input → Validation → Auth → Service → Integration → Side Effects → Response
-                          ↑                          ↓
-                          └── logging/audit ──────┘
+    User->>API: POST /trips/:id/rate {score, comment}
+    API->>DB: Check trip completed + no duplicate rating
+    API->>DB: CREATE Rating
+    API->>DB: Recalculate receiver ratingAvg
+    API->>DB: Evaluate driver suspension (if driver rated)
+    DB-->>API: Updated average
+    API-->>User: { rating, newAverage }
 ```
 
 ## Testing
 
-- Unit: Vitest, ≥80% line coverage
-- Integration: Supertest with ephemeral DB
-- Contract: Pact
-- E2E: Playwright (web), Detox (mobile)
-
-QA checklist:
-
-- [ ] Happy path
-- [ ] Validation errors
-- [ ] Auth/role errors
-- [ ] Cache hit/miss
-- [ ] Rate limit reactions
+- Integration: ephemeral DB with Fastify inject
+- Coverage threshold: ≥80% line coverage
 
 ## Known Risks
 
@@ -134,18 +134,20 @@ See [[../../RiskRegister]] — entity-specific risks documented inline.
 
 | Risk | Mitigation |
 |------|-----------|
-| Schema drift | Migrations are committed and tested |
-| Concurrency race | Optimistic locking + serialized requests where needed |
+| Rating manipulation (self-rating) | Only trip participants can rate; one rating per trip |
+| Average calculation drift | Full aggregate recalculation on each new rating |
 
 ## Future Improvements
 
-- V2: Multi-region
-- V2: Real-time analytics on events
-- V2: Integration with regional payment gateways
+- V2: Text review moderation queue (see [[Reviews]])
+- V2: Rating breakdown by category (cleanliness, driving, communication)
+- V2: Driver response to rider ratings
+- V2: Rating trend analysis for suspension decisions
 
 ## Related
 
 - [[../../Architecture]]
 - [[../../APIStandards]]
-- [[../../Security]]
-
+- [[Trips]]
+- [[Drivers]]
+- [[Reviews]]

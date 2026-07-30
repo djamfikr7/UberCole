@@ -1,21 +1,21 @@
 ---
 title: Users
-status: draft
-last_updated: 2026-07-11
+status: implemented
+last_updated: 2026-07-29
 parent_module: Users
 ---
 
 # Users
 
-User accounts (riders) and rider profile.
+User account management, profile CRUD, password change, and saved places for riders.
 
 ---
 
 ## Overview
 
-The Users module user accounts (riders) and rider profile. It is owned by the Users team.
+The Users module provides profile management for all user roles. Riders can update their profile, change passwords (with forced re-login), and manage saved places (Home, Work, etc.). It is owned by the Users team.
 
-References: [[../../Vision]] · [[../../TechStack]] · [[../../Architecture]] · []
+References: [[../../Vision]] · [[../../TechStack]] · [[../../Architecture]] · [[Authentication]]
 
 ## Requirements
 
@@ -28,105 +28,99 @@ References: [[../../Vision]] · [[../../TechStack]] · [[../../Architecture]] ·
 Specific rules this module enforces:
 
 - All entities validate input via Zod schemas
-- Multi-tenant safe (V2)
-- Audit log entries for sensitive operations
+- Profile updates are limited to `fullName` (2–100 chars) and `avatarUrl` (valid URL)
+- Password change requires current password verification (Argon2 verify)
+- Changing password revokes all active refresh tokens (force re-login on all devices)
+- New password must be 8–128 characters, hashed with Argon2id
+- Saved places are rider-only; role check enforced
+- Saved place deletion uses `deleteMany` scoped to the rider's profile (prevents cross-user access)
 
 ## Architecture
 
-Pattern: Hexagonal / Domain-Driven Design
+Pattern: Route plugin registered on Fastify prefix `/api/v1/users`.
 
 ```
 src/
-  domain/        # entity + value objects
-  service/        # use cases
-  routes/         # HTTP handler
-  realtime/       # socket handlers
-  integration/    # external services (Prisma, redis, etc.)
+  routes/user.routes.ts  # HTTP handlers + Zod validation
 ```
 
 ## Database
 
-Prisma models: see `apps/backend/prisma/schema.prisma` — relevant models documented inline.
+Prisma models: `apps/backend/prisma/schema.prisma` — relevant models: `User`, `RiderProfile`, `SavedPlace`.
 
-```prisma
-model Xxx {
-  id String @id @default(cuid())
-  // ...
-}
-```
+**User** — core account (see [[Authentication]]). Profile endpoints return user with `riderProfile` (including `savedPlaces`) or `driverProfile` (including `activeVehicle`, `vehicles`).
+
+**SavedPlace** — rider bookmarked locations. Fields: `riderId` (FK → RiderProfile), `label` (Home, Work, etc.), `address`, `lat`, `lng`.
 
 ## API
 
-REST endpoints (versioned `/api/v1/...`):
+REST endpoints (versioned `/api/v1/users/...`):
 
-| Method | Path | Description |
-|--------|------|-------------|
-| GET | /api/v1/users | List |
-| POST | /api/v1/users | Create |
-| GET | /api/v1/users/:id | Detail |
-| PATCH | /api/v1/users/:id | Update |
-| DELETE | /api/v1/users/:id | Soft delete |
+| Method | Path | Auth | Description |
+|--------|------|------|-------------|
+| GET | /api/v1/users/me | Bearer | Get full user profile with role-specific details |
+| PATCH | /api/v1/users/me | Bearer | Update fullName and/or avatarUrl |
+| POST | /api/v1/users/me/change-password | Bearer | Change password (verifies current, revokes all sessions) |
+| GET | /api/v1/users/me/saved-places | Bearer | List rider's saved places |
+| POST | /api/v1/users/me/saved-places | Bearer (Rider) | Add a saved place |
+| DELETE | /api/v1/users/me/saved-places/:id | Bearer | Remove a saved place |
+
+### PATCH /users/me
+
+**Body:**
+```json
+{
+  "fullName": "Updated Name",
+  "avatarUrl": "https://example.com/avatar.jpg"
+}
+```
+
+### POST /users/me/change-password
+
+**Body:**
+```json
+{
+  "currentPassword": "oldpass",
+  "newPassword": "new-secure-password"
+}
+```
+
+Revokes all refresh tokens for the user after updating the password hash.
+
+### POST /users/me/saved-places
+
+**Body (Rider only):**
+```json
+{
+  "label": "Home",
+  "address": "123 Main St, City",
+  "lat": 40.7128,
+  "lng": -74.006
+}
+```
+
+**Response (201):** `{ savedPlace }`
 
 Errors follow [[../../APIStandards#error-format]].
-
-## State Machine
-
-Where applicable, the entity lifecycle is:
-
-```
-NEW → ACTIVE → (TEMP_INACTIVE) → ARCHIVED → DELETED
-   ↓       ↓           ↓
- [audit logging of all transitions]
-```
-
-Triggers: explicit user actions, system events (cancellation, expiry), or scheduled jobs.
 
 ## Error Cases
 
 | Error | When | Recovery |
 |-------|------|----------|
-| `not-found` | ID doesn't exist | Surface to user |
-| `validation-error` | Input fails schema | Highlight fields |
-| `conflict` | State machine rejected | Refresh + retry |
-| `unauthorized` | Token expired | Re-auth, retry |
-| `forbidden` | Role check failed | Show 403 page |
-| `upstream-unavailable` | External service down | Fallback or retry |
+| `NOT_FOUND` | User not found in DB | Re-authenticate |
+| `VALIDATION_ERROR` | Input fails Zod schema | Highlight fields |
+| `INVALID_CREDENTIALS` | Current password wrong on change-password | Retry with correct password |
+| `RIDER_PROFILE_NOT_FOUND` | Non-rider accessing saved places | Use correct role |
+| `FORBIDDEN` | Non-rider trying to create saved places | Show 403 |
 
-## Sequence Diagrams
+## State Machine
 
-```mermaid
-sequenceDiagram
-    participant Client
-    participant Service
-    participant DB
-    Client->>Service: Authenticated request
-    Service->>DB: Query / mutate
-    DB-->>Service: Result
-    Service-->>Client: JSON response
-```
-
-## Data Flow
-
-```
-Input → Validation → Auth → Service → Integration → Side Effects → Response
-                          ↑                          ↓
-                          └── logging/audit ──────┘
-```
+User account lifecycle is managed by [[Authentication]] and Admin modules. This module only mutates profile fields.
 
 ## Testing
 
-- Unit: Vitest, ≥80% line coverage
-- Integration: Supertest with ephemeral DB
-- Contract: Pact
-- E2E: Playwright (web), Detox (mobile)
-
-QA checklist:
-
-- [ ] Happy path
-- [ ] Validation errors
-- [ ] Auth/role errors
-- [ ] Cache hit/miss
-- [ ] Rate limit reactions
+- Integration: ephemeral DB with Fastify inject
+- Coverage threshold: ≥80% line coverage
 
 ## Known Risks
 
@@ -134,18 +128,19 @@ See [[../../RiskRegister]] — entity-specific risks documented inline.
 
 | Risk | Mitigation |
 |------|-----------|
-| Schema drift | Migrations are committed and tested |
-| Concurrency race | Optimistic locking + serialized requests where needed |
+| Password brute force on change-password | Requires current password + Argon2 verify |
+| Cross-user saved place deletion | Scoped deleteMany with rider profile check |
 
 ## Future Improvements
 
-- V2: Multi-region
-- V2: Real-time analytics on events
-- V2: Integration with regional payment gateways
+- V2: Email/phone verification on update
+- V2: Avatar upload to MinIO (currently URL-only)
+- V2: Profile visibility settings
 
 ## Related
 
 - [[../../Architecture]]
 - [[../../APIStandards]]
 - [[../../Security]]
-
+- [[Authentication]]
+- [[Drivers]]

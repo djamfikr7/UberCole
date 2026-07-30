@@ -1,7 +1,7 @@
 ---
 title: Wallet
-status: draft
-last_updated: 2026-07-25
+status: implemented
+last_updated: 2026-07-29
 parent_module: Wallet
 ---
 

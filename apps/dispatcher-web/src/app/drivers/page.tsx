@@ -1,0 +1,116 @@
+'use client';
+/**
+ * DP-003 Driver Availability Panel
+ * Real-time list of online/offline/busy drivers with location.
+ */
+import { useCallback, useEffect, useState } from 'react';
+import { api } from '@/lib/api-client';
+import { getSocket } from '@/lib/socket-client';
+
+interface DriverInfo {
+  id: string;
+  status: 'ONLINE' | 'OFFLINE' | 'BUSY';
+  user: { fullName: string; phone?: string };
+  vehicle?: { make: string; model: string; plate: string };
+  currentLat?: number;
+  currentLng?: number;
+  rating: number;
+  tripsToday: number;
+}
+
+const STATUS_STYLES: Record<string, string> = {
+  ONLINE: 'bg-green-100 text-green-700 border-green-200',
+  BUSY: 'bg-yellow-100 text-yellow-700 border-yellow-200',
+  OFFLINE: 'bg-gray-100 text-gray-500 border-gray-200',
+};
+
+export default function DriversPage() {
+  const [drivers, setDrivers] = useState<DriverInfo[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [filter, setFilter] = useState<'all' | 'ONLINE' | 'BUSY' | 'OFFLINE'>('all');
+  const [search, setSearch] = useState('');
+
+  const fetchDrivers = useCallback(async () => {
+    try {
+      const res = await api.get<{ drivers: DriverInfo[] }>('/api/v1/dispatch/drivers');
+      setDrivers(res.drivers ?? []);
+    } catch { /* keep last known */ } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchDrivers();
+    const interval = setInterval(fetchDrivers, 5000);
+
+    const socket = getSocket();
+    const onStatus = (data: { driverId: string; status: string }) => {
+      setDrivers(prev => prev.map(d => d.id === data.driverId ? { ...d, status: data.status as DriverInfo['status'] } : d));
+    };
+    socket.on('driver:status', onStatus);
+
+    return () => { clearInterval(interval); socket.off('driver:status', onStatus); };
+  }, [fetchDrivers]);
+
+  const filtered = drivers.filter(d => {
+    if (filter !== 'all' && d.status !== filter) return false;
+    if (search && !d.user.fullName.toLowerCase().includes(search.toLowerCase())) return false;
+    return true;
+  });
+
+  const counts = {
+    online: drivers.filter(d => d.status === 'ONLINE').length,
+    busy: drivers.filter(d => d.status === 'BUSY').length,
+    offline: drivers.filter(d => d.status === 'OFFLINE').length,
+  };
+
+  if (loading) return <div className="flex items-center justify-center h-screen text-slate-400">Loading drivers...</div>;
+
+  return (
+    <div className="min-h-screen bg-slate-900 text-white p-6">
+      <header className="mb-6">
+        <h1 className="text-2xl font-bold">Driver Fleet</h1>
+        <div className="flex gap-4 mt-2 text-sm">
+          <span className="text-green-400">{counts.online} Online</span>
+          <span className="text-yellow-400">{counts.busy} Busy</span>
+          <span className="text-slate-400">{counts.offline} Offline</span>
+        </div>
+      </header>
+
+      <div className="flex gap-4 mb-6">
+        <input
+          className="bg-slate-800 border border-slate-700 rounded px-3 py-2 w-64 text-sm text-white placeholder-slate-500"
+          placeholder="Search driver..."
+          value={search}
+          onChange={e => setSearch(e.target.value)}
+        />
+        {(['all', 'ONLINE', 'BUSY', 'OFFLINE'] as const).map(f => (
+          <button key={f} onClick={() => setFilter(f)}
+            className={`px-3 py-2 rounded text-sm ${filter === f ? 'bg-blue-600 text-white' : 'bg-slate-800 text-slate-300'}`}>
+            {f === 'all' ? 'All' : f.charAt(0) + f.slice(1).toLowerCase()}
+          </button>
+        ))}
+      </div>
+
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+        {filtered.map(d => (
+          <div key={d.id} className={`rounded-lg border p-4 ${STATUS_STYLES[d.status]}`}>
+            <div className="flex justify-between items-start">
+              <div>
+                <p className="font-semibold text-slate-900">{d.user.fullName}</p>
+                <p className="text-xs text-slate-600">{d.vehicle ? `${d.vehicle.make} ${d.vehicle.model} · ${d.vehicle.plate}` : 'No vehicle'}</p>
+              </div>
+              <span className="text-xs font-bold uppercase">{d.status}</span>
+            </div>
+            <div className="flex gap-4 mt-3 text-xs text-slate-600">
+              <span>Rating: {d.rating?.toFixed(1) ?? '—'}★</span>
+              <span>Trips today: {d.tripsToday ?? 0}</span>
+              {d.user.phone && <span>{d.user.phone}</span>}
+            </div>
+          </div>
+        ))}
+      </div>
+      {filtered.length === 0 && <p className="text-slate-500 mt-8 text-center">No drivers match the filter.</p>}
+    </div>
+  );
+}

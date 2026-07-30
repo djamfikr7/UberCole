@@ -43,6 +43,7 @@ import { savedPlacesRoutes } from './routes/saved-places.routes.js';
 import { adminExtendedRoutes } from './routes/admin-extended.routes.js';
 import { driverExtendedRoutes } from './routes/driver-extended.routes.js';
 import { registerIdempotencyHook } from './utils/idempotency.js';
+import { AppError } from './utils/app-error.js';
 import { setupSocketHandlers } from './realtime/socket.handlers.js';
 import { startMatchingWorker } from './workers/matching.worker.js';
 import { processExpiredSuspensions } from './services/driver-suspension.service.js';
@@ -180,6 +181,26 @@ async function startServer() {
 
   // --- Idempotency hook (Redis-backed, spec §26.3) ---
   registerIdempotencyHook(fastify, redis);
+
+  // --- Global Error Handler (spec §26 / wiki/ErrorHandling.md) ---
+  fastify.setErrorHandler((error: any, request: any, reply: any) => {
+    if (error instanceof AppError) {
+      const level = error.statusCode >= 500 ? 'error' : 'warn';
+      fastify.log[level]({ err: error, code: error.code, requestId: request.id }, error.message);
+      return reply.status(error.statusCode).send(error.toJSON());
+    }
+    // Zod validation errors from Fastify schema validation
+    if (error.validation) {
+      return reply.status(400).send({ error: { code: 'VALIDATION_ERROR', message: 'Input validation failed', details: error.validation } });
+    }
+    // Rate limit errors from @fastify/rate-limit
+    if (error.statusCode === 429) {
+      return reply.status(429).send({ error: { code: 'RATE_LIMITED', message: 'Too many requests. Please retry later.' } });
+    }
+    // Unexpected errors
+    fastify.log.error({ err: error, requestId: request.id }, 'Unhandled error');
+    return reply.status(500).send({ error: { code: 'INTERNAL_ERROR', message: 'An unexpected error occurred' } });
+  });
 
   // --- Start HTTP ---
   await fastify.listen({ port: PORT, host: '0.0.0.0' });

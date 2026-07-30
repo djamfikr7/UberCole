@@ -1,6 +1,44 @@
 
 ---
 
+## 2026-07-25 (cont. 7) — Full screen inventory build-out (all 4 apps)
+
+**Summary:** Implemented ~30 new screens across all 4 applications to address the complete spec Part IV screen inventory. Added cross-cutting i18n (fr/ar/en) and analytics tracking foundations.
+
+**Driver mobile (6 new screens):**
+- `(tabs)/notifications.tsx` — D-014 Push notifications list, mark read
+- `(tabs)/support.tsx` — D-015 Help & support ticket creation
+- `(tabs)/schedule.tsx` — D-016 Weekly availability grid, auto-accept, max distance
+- `(tabs)/ratings.tsx` — D-017 Ratings summary + recent feedback list
+- `(tabs)/wallet.tsx` — D-018 Wallet balance, transactions, payout request
+- `(tabs)/vehicle.tsx` — D-021 Vehicle management (created earlier)
+
+**Admin web (8 new pages):**
+- `pricing/page.tsx` — A-006 Pricing config CRUD (base, per-km, per-min by vehicle/city)
+- `payments/page.tsx` — A-007 Payment management with refund
+- `notifications/page.tsx` — A-014 Broadcast push notification composer
+- `ratings/page.tsx` — A-015 Ratings moderation (flag, remove)
+- `settings/page.tsx` — A-016 System settings (commission, maintenance mode, locale)
+- `admins/page.tsx` — A-017 Admin user management (create, enable/disable)
+- `audit-log/page.tsx` — A-018 Audit log viewer (search, filter, paginate)
+- `feature-flags/page.tsx` — A-019 Feature flags (toggle, rollout %)
+
+**Dispatcher web (5 new pages + nav):**
+- `drivers/page.tsx` — DP-003 Driver fleet panel (online/busy/offline, real-time)
+- `alerts/page.tsx` — DP-005 Alerts & incidents (SOS, stuck trips, acknowledge)
+- `zones/page.tsx` — DP-006 Zone management (surge, geofence, restricted)
+- `reports/page.tsx` — DP-008 Shift reports (daily stats, revenue, completion rate)
+- `trips/page.tsx` — DP-007 Trip detail + manual driver assignment
+- `components/dispatcher-nav.tsx` — Shared navigation bar
+
+**Cross-cutting packages:**
+- `packages/shared/src/i18n.ts` — i18n foundation (fr/ar/en, RTL support, t() function)
+- `packages/shared/src/analytics.ts` — Analytics event taxonomy + tracker interface (Noop, Console, HTTP batched)
+- `packages/utils/src/index.ts` — Shared utilities (formatCurrency, haversine, etc.)
+- `apps/backend/src/utils/app-error.ts` — AppError class hierarchy (9 error types)
+
+---
+
 ## 2026-07-25 (cont. 6) — Spec gap remediation (20 findings)
 
 **Summary:** Addressed all 20 gaps identified in the spec-vs-codebase audit. Implemented 5 critical missing features (KYC, cancellation policy, messaging, support tickets, saved places), 8 significant engineering items (idempotency, circuit breakers, audit log viewer, feature flags, soft delete, PostGIS), and 6 moderate items (wiki docs, driver schedule, emergency endpoint, design assets).

@@ -8,6 +8,10 @@
  *   import { someUtil } from '@ubercole/shared';
  */
 
-// Placeholder — exports will be added as the project grows.
-
 export const SHARED_VERSION = '0.0.1';
+
+// i18n
+export * from './i18n';
+
+// Analytics
+export * from './analytics';

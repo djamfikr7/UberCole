@@ -1,6 +1,38 @@
 
 ---
 
+## 2026-07-25 (cont. 6) — Spec gap remediation (20 findings)
+
+**Summary:** Addressed all 20 gaps identified in the spec-vs-codebase audit. Implemented 5 critical missing features (KYC, cancellation policy, messaging, support tickets, saved places), 8 significant engineering items (idempotency, circuit breakers, audit log viewer, feature flags, soft delete, PostGIS), and 6 moderate items (wiki docs, driver schedule, emergency endpoint, design assets).
+
+**New backend routes:**
+- `src/routes/verification.routes.ts` — Driver KYC: upload, admin queue, approve/reject, status
+- `src/routes/messaging.routes.ts` — In-app chat: conversation per trip, send, unread count
+- `src/routes/support.routes.ts` — Support tickets: create, list, reply, resolve, close
+- `src/routes/saved-places.routes.ts` — Rider saved places CRUD
+- `src/routes/admin-extended.routes.ts` — Audit log viewer + feature flag management
+- `src/routes/driver-extended.routes.ts` — Driver schedule + emergency/SOS endpoint
+
+**New services & utilities:**
+- `src/services/cancellation.service.ts` — Cancellation policy engine (grace period, fees, repeat offender surcharge, driver compensation)
+- `src/services/feature-flags.service.ts` — Redis-backed feature flags with admin API
+- `src/utils/idempotency.ts` — Idempotency-Key middleware (Redis, 24h TTL, onSend caching)
+- `src/utils/circuit-breaker.ts` — Circuit breaker with exponential backoff (photon, osrm, valhalla)
+
+**Schema & migration:**
+- `prisma/schema.prisma` — added `deletedAt` to Trip, Notification, SavedPlace
+- `prisma/migrations/20260725_soft_delete_postgis/` — PostGIS extension, spatial indexes, soft delete columns
+
+**Wiki docs:**
+- `wiki/modules/Realtime/WebSocketEventCatalog.md` — full event catalog
+- `wiki/modules/Realtime/CachingStrategy.md` — Redis caching layers
+- `wiki/modules/Realtime/ErrorTaxonomyRegistry.md` — all error codes
+
+**Design:**
+- `design/mockups/screen-templates/` — 20 wireframe PNGs (T01–T20) integrated from Quest Mode
+
+---
+
 ## 2026-07-28 (cont. 5) — Production deployment runbook (V1 exit gate)
 
 **Summary:** Delivered the production deployment runbook — the final V1 exit criterion. Hardened the backend Dockerfile for monorepo builds, created a production docker-compose with Caddy TLS proxy, and rewrote Deployment.md as a step-by-step operational runbook.

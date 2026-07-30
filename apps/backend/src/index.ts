@@ -36,6 +36,13 @@ import { adminRoutes } from './routes/admin.routes.js';
 import { notificationRoutes } from './routes/notification.routes.js';
 import { dispatcherRoutes } from './routes/dispatcher.routes.js';
 import { healthRoutes } from './routes/health.routes.js';
+import { verificationRoutes } from './routes/verification.routes.js';
+import { messagingRoutes } from './routes/messaging.routes.js';
+import { supportRoutes } from './routes/support.routes.js';
+import { savedPlacesRoutes } from './routes/saved-places.routes.js';
+import { adminExtendedRoutes } from './routes/admin-extended.routes.js';
+import { driverExtendedRoutes } from './routes/driver-extended.routes.js';
+import { registerIdempotencyHook } from './utils/idempotency.js';
 import { setupSocketHandlers } from './realtime/socket.handlers.js';
 import { startMatchingWorker } from './workers/matching.worker.js';
 import { processExpiredSuspensions } from './services/driver-suspension.service.js';
@@ -164,6 +171,15 @@ async function startServer() {
   await fastify.register(adminRoutes, { prefix: '/api/v1/admin' });
   await fastify.register(notificationRoutes, { prefix: '/api/v1/notifications' });
   await fastify.register(dispatcherRoutes, { prefix: '/api/v1/dispatcher' });
+  await fastify.register(verificationRoutes, { prefix: '/api/v1/verification' });
+  await fastify.register(messagingRoutes, { prefix: '/api/v1/messages' });
+  await fastify.register(supportRoutes, { prefix: '/api/v1/support' });
+  await fastify.register(savedPlacesRoutes, { prefix: '/api/v1/places' });
+  await fastify.register(adminExtendedRoutes, { prefix: '/api/v1/admin-ext' });
+  await fastify.register(driverExtendedRoutes, { prefix: '/api/v1/drivers-ext' });
+
+  // --- Idempotency hook (Redis-backed, spec §26.3) ---
+  registerIdempotencyHook(fastify, redis);
 
   // --- Start HTTP ---
   await fastify.listen({ port: PORT, host: '0.0.0.0' });

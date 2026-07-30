@@ -358,6 +358,7 @@ model Trip {
   
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
+  deletedAt   DateTime?
 
   // Relations
   payment     Payment?
@@ -579,6 +580,7 @@ model Notification {
   data        Json?
   
   readAt      DateTime?
+  deletedAt   DateTime?
   
   createdAt   DateTime @default(now())
 
@@ -671,6 +673,7 @@ model SavedPlace {
   
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
+  deletedAt   DateTime?
 
   @@index([riderId])
 }

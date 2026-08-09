@@ -18,6 +18,7 @@ enum UserRole {
   DRIVER
   ADMIN
   DISPATCHER
+  MERCHANT
 }
 
 enum UserStatus {

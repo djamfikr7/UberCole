@@ -1,0 +1,8 @@
+/**
+ * Global stylesheet — NativeWind/Tailwind directives.
+ * Imported once from src/app/_layout.tsx.
+ */
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;

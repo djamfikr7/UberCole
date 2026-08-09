@@ -19,6 +19,9 @@ function HomeIcon({ color, size }: TabIconProps) {
 function TripsIcon({ color, size }: TabIconProps) {
   return <Ionicons name="time-outline" size={size} color={color} />;
 }
+function OrdersIcon({ color, size }: TabIconProps) {
+  return <Ionicons name="receipt-outline" size={size} color={color} />;
+}
 function WalletIcon({ color, size }: TabIconProps) {
   return <Ionicons name="wallet-outline" size={size} color={color} />;
 }
@@ -64,6 +67,13 @@ export default function TabsLayout() {
         options={{
           title: t('nav.trips'),
           tabBarIcon: ({ color, size }) => <TripsIcon color={color} size={size} />,
+        }}
+      />
+      <Tabs.Screen
+        name="orders"
+        options={{
+          title: t('nav.orders'),
+          tabBarIcon: ({ color, size }) => <OrdersIcon color={color} size={size} />,
         }}
       />
       <Tabs.Screen

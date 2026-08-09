@@ -102,17 +102,106 @@ export const foodRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
     return reply.send({ merchants });
   });
 
-  // GET /merchants/me — owner view
+  // GET /merchants/me — owner view (items + slots + recent orders)
   fastify.get('/merchants/me', { preHandler: [authenticate] }, async (request, reply) => {
     const { userId } = request.user as { userId: string };
     const merchant = await prisma.merchant.findUnique({
       where: { userId },
-      include: { items: true, orders: { orderBy: { createdAt: 'desc' }, take: 20 } },
+      include: { items: true, slots: true, orders: { orderBy: { createdAt: 'desc' }, take: 20 } },
     });
     if (!merchant) {
       return reply.status(404).send({ error: 'NOT_FOUND', message: 'No merchant account' });
     }
     return reply.send({ merchant });
+  });
+
+  // GET /merchants/me/orders — owner order inbox (status filter + pagination)
+  fastify.get('/merchants/me/orders', { preHandler: [authenticate] }, async (request, reply) => {
+    const { userId } = request.user as { userId: string };
+    const merchant = await prisma.merchant.findUnique({ where: { userId }, select: { id: true } });
+    if (!merchant) {
+      return reply.status(404).send({ error: 'NOT_FOUND', message: 'No merchant account' });
+    }
+    const query = request.query as { status?: string; limit?: string; offset?: string };
+    const statuses = ['CREATED', 'CONFIRMED', 'DELIVERED', 'CANCELLED'];
+    const where: Record<string, unknown> = { merchantId: merchant.id };
+    if (query.status && statuses.includes(query.status)) where.status = query.status;
+    const limit = Math.min(parseInt(query.limit ?? '50', 10) || 50, 200);
+    const offset = Math.max(parseInt(query.offset ?? '0', 10) || 0, 0);
+    const [orders, total] = await Promise.all([
+      prisma.merchantOrder.findMany({ where, orderBy: { createdAt: 'desc' }, skip: offset, take: limit }),
+      prisma.merchantOrder.count({ where }),
+    ]);
+    return reply.send({ orders, pagination: { limit, offset, total } });
+  });
+
+  // GET /merchants/me/stats — owner dashboard: today's orders/revenue, pending, top items
+  fastify.get('/merchants/me/stats', { preHandler: [authenticate] }, async (request, reply) => {
+    const { userId } = request.user as { userId: string };
+    const merchant = await prisma.merchant.findUnique({ where: { userId }, select: { id: true } });
+    if (!merchant) {
+      return reply.status(404).send({ error: 'NOT_FOUND', message: 'No merchant account' });
+    }
+    const startOfDay = new Date();
+    startOfDay.setHours(0, 0, 0, 0);
+    const [todayOrders, todayAgg, pending, open] = await Promise.all([
+      prisma.merchantOrder.count({ where: { merchantId: merchant.id, createdAt: { gte: startOfDay } } }),
+      prisma.merchantOrder.aggregate({
+        where: { merchantId: merchant.id, createdAt: { gte: startOfDay }, status: { notIn: ['CANCELLED'] } },
+        _sum: { total: true },
+      }),
+      prisma.merchantOrder.count({ where: { merchantId: merchant.id, status: { in: ['CREATED', 'CONFIRMED'] } } }),
+      prisma.merchantOrder.count({ where: { merchantId: merchant.id, status: { notIn: ['CANCELLED', 'DELIVERED'] } } }),
+    ]);
+    return reply.send({ stats: { todayOrders, todayRevenue: Number(todayAgg._sum.total ?? 0), pending, open } });
+  });
+
+  // PATCH /merchants/me/items/:id — owner updates item (name/price/category/availability)
+  fastify.patch('/merchants/me/items/:id', { preHandler: [authenticate] }, async (request, reply) => {
+    const { userId } = request.user as { userId: string };
+    const { id } = request.params as { id: string };
+    const merchant = await prisma.merchant.findUnique({ where: { userId }, select: { id: true } });
+    if (!merchant) {
+      return reply.status(404).send({ error: 'NOT_FOUND', message: 'No merchant account' });
+    }
+    const item = await prisma.merchantItem.findFirst({ where: { id, merchantId: merchant.id } });
+    if (!item) {
+      return reply.status(404).send({ error: 'NOT_FOUND', message: 'Item not found' });
+    }
+    const parseResult = z.object({
+      name: z.string().min(2).max(200).optional(),
+      price: z.number().min(0).max(100000).optional(),
+      category: z.string().max(100).optional(),
+      isAvailable: z.boolean().optional(),
+    }).safeParse(request.body);
+    if (!parseResult.success) {
+      return reply.status(400).send({ error: 'VALIDATION_ERROR', details: parseResult.error.flatten() });
+    }
+    const updated = await prisma.merchantItem.update({
+      where: { id },
+      data: {
+        ...(parseResult.data.name !== undefined ? { name: parseResult.data.name } : {}),
+        ...(parseResult.data.price !== undefined ? { price: parseResult.data.price } : {}),
+        ...(parseResult.data.category !== undefined ? { category: parseResult.data.category } : {}),
+        ...(parseResult.data.isAvailable !== undefined ? { isAvailable: parseResult.data.isAvailable } : {}),
+      },
+    });
+    return reply.send({ item: updated });
+  });
+
+  // GET /merchants/orders/me — the RIDER's own merchant orders (unified Orders hub)
+  fastify.get('/merchants/orders/me', { preHandler: [authenticate] }, async (request, reply) => {
+    const { userId } = request.user as { userId: string };
+    const query = request.query as { status?: string; limit?: string };
+    const where: Record<string, unknown> = { userId };
+    if (query.status) where.status = query.status;
+    const orders = await prisma.merchantOrder.findMany({
+      where,
+      orderBy: { createdAt: 'desc' },
+      take: Math.min(parseInt(query.limit ?? '30', 10) || 30, 100),
+      include: { merchant: { select: { id: true, name: true, kind: true } } },
+    });
+    return reply.send({ orders });
   });
 
   // POST /merchants/me/items — owner adds menu item

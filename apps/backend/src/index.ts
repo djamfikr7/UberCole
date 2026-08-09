@@ -116,6 +116,7 @@ async function startServer() {
       'http://localhost:3031',  // driver-mobile (expo web)
       'http://localhost:8081',  // rider-mobile (expo go)
       'http://localhost:8082',  // driver-mobile (expo go)
+      'http://localhost:8083',  // merchant-mobile (expo go)
     ],
     credentials: true,
   });

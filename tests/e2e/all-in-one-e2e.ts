@@ -394,6 +394,75 @@ ok('C6', gOrder2.status === 409 && gOrder2.json.error === 'SLOT_FULL', `slot cap
 const gDetail = await api('GET', `/merchants/${gmId}`, riderT);
 ok('C6', gDetail.status === 200 && gDetail.json.merchant?.slots?.length >= 1 && gDetail.json.merchant?.items?.length >= 1, 'merchant detail includes slots + items');
 
+// ════════════════════════════════════════════════════════════
+// PART D — MERCHANT APP (P-M05) + UNIFIED ORDERS HUB
+// ════════════════════════════════════════════════════════════
+console.log('\n════════ PART D — MERCHANT FLOW ════════\n');
+
+// D1. MERCHANT role registration
+const merchEmail = `merchant-e2e-${Date.now().toString(36)}@test.com`;
+const merchReg = await api('POST', '/auth/register', undefined, {
+  email: merchEmail, password: 'Merchant12345!', fullName: 'E2E Epicier', role: 'MERCHANT',
+});
+ok('D1', merchReg.status === 201 && merchReg.json.user?.role === 'MERCHANT', `MERCHANT role registration (${merchReg.status})`);
+const merchT = merchReg.json.accessToken || merchReg.json.token;
+
+// D2. Merchant onboarding (no merchant yet → create one)
+const noMerch = await api('GET', '/merchants/me', merchT);
+ok('D2', noMerch.status === 404, `fresh account has no merchant → 404 (${noMerch.status})`);
+const onboard = await api('POST', '/merchants', merchT, { name: 'Épicerie E2E Test', kind: 'GROCERY' });
+ok('D2', onboard.status === 201 && onboard.json.merchant?.kind === 'GROCERY', `merchant onboarded (${onboard.status})`);
+const dupMerch = await api('POST', '/merchants', merchT, { name: 'Duplicate', kind: 'GROCERY' });
+ok('D2', dupMerch.status === 409 && dupMerch.json.error === 'ALREADY_REGISTERED', `duplicate onboarding → 409 (${dupMerch.status})`);
+
+// D3. Menu management: add item + availability toggle (PATCH)
+const addItem = await api('POST', '/merchants/me/items', merchT, { name: 'Pizza margherita', price: 600, category: 'PLATS' });
+ok('D3', addItem.status === 201, `item added (${addItem.status})`);
+const itemId = addItem.json.item.id;
+const toggle = await api('PATCH', `/merchants/me/items/${itemId}`, merchT, { isAvailable: false, price: 550 });
+ok('D3', toggle.status === 200 && toggle.json.item.isAvailable === false && Number(toggle.json.item.price) === 550, 'item availability + price PATCH');
+const toggleBack = await api('PATCH', `/merchants/me/items/${itemId}`, merchT, { isAvailable: true });
+ok('D3', toggleBack.status === 200 && toggleBack.json.item.isAvailable === true, 'item back online');
+const otherToggle = await api('PATCH', `/merchants/me/items/${itemId}`, riderT, { isAvailable: false });
+ok('D3', otherToggle.status === 404, `non-owner item PATCH → 404 (${otherToggle.status})`);
+
+// D3b. Full loop: rider orders from the new merchant → lands in the owner inbox
+const merchId = onboard.json.merchant.id;
+const riderOrder = await api('POST', `/merchants/${merchId}/orders`, riderT, {
+  items: [{ itemId, qty: 1 }],
+  dropoffLat: 36.7538, dropoffLng: 3.0588, dropoffAddress: 'Rue Didouche Mourad',
+});
+ok('D3', riderOrder.status === 201 && riderOrder.json.order?.merchantId === merchId, `rider ordered from new merchant (total ${riderOrder.json.order?.total} DA)`);
+
+// D4. Merchant order inbox + stats (rider orders from Part C land here)
+const me = await api('GET', '/merchants/me', merchT);
+ok('D4', me.status === 200 && me.json.merchant?.items?.length >= 1 && Array.isArray(me.json.merchant?.slots), `owner view with items+slots (${me.json.merchant?.items?.length} items)`);
+const stats = await api('GET', '/merchants/me/stats', merchT);
+ok('D4', stats.status === 200 && typeof stats.json.stats?.todayOrders === 'number' && typeof stats.json.stats?.todayRevenue === 'number', `merchant stats (${stats.json.stats?.todayOrders} today)`);
+const inbox = await api('GET', '/merchants/me/orders', merchT);
+ok('D4', inbox.status === 200 && Array.isArray(inbox.json.orders) && typeof inbox.json.pagination?.total === 'number', `order inbox (${inbox.json.pagination?.total} total)`);
+const inboxHasRider = await api('GET', '/merchants/me/orders?status=CONFIRMED', merchT);
+ok('D4', inboxHasRider.status === 200 && inboxHasRider.json.orders?.some((o: { id: string }) => o.id === riderOrder.json.order.id), 'rider order visible in owner inbox (CONFIRMED)');
+const inboxDelivered = await api('GET', '/merchants/me/orders?status=DELIVERED', merchT);
+ok('D4', inboxDelivered.status === 200 && inboxDelivered.json.orders?.every((o: { status: string }) => o.status === 'DELIVERED'), 'status filter works');
+
+// D5. Unified Orders hub — rider sees their own merchant orders
+const riderOrders = await api('GET', '/merchants/orders/me', riderT);
+ok('D5', riderOrders.status === 200 && riderOrders.json.orders?.length >= 1 && riderOrders.json.orders[0].merchant?.name, `rider orders hub: ${riderOrders.json.orders?.length ?? 0} orders with merchant ctx`);
+const riderOrdersActive = await api('GET', '/merchants/orders/me?status=CONFIRMED', riderT);
+ok('D5', riderOrdersActive.status === 200 && riderOrdersActive.json.orders?.every((o: { status: string }) => o.status === 'CONFIRMED'), 'rider orders status filter works');
+
+// D6. Cleanup: remove the e2e merchant user + merchant row
+const merchUser = await prisma.user.findUnique({ where: { email: merchEmail } });
+if (merchUser) {
+  await prisma.merchantItem.deleteMany({ where: { merchantId: (await prisma.merchant.findUnique({ where: { userId: merchUser.id } }))!.id } });
+  await prisma.merchantOrder.deleteMany({ where: { merchantId: (await prisma.merchant.findUnique({ where: { userId: merchUser.id } }))!.id } });
+  await prisma.merchantSlot.deleteMany({ where: { merchantId: (await prisma.merchant.findUnique({ where: { userId: merchUser.id } }))!.id } });
+  await prisma.merchant.deleteMany({ where: { userId: merchUser.id } });
+  await prisma.user.delete({ where: { id: merchUser.id } });
+}
+ok('D6', true, 'merchant e2e user cleaned up');
+
 
 // ════════════════════════════════════════════════════════════
 // PART B — STRESS SUITE
@@ -496,7 +565,7 @@ ok('S8', burst.every((r) => r.status === 201) && burst5xx === 0, `trip burst: ${
 const healthRes = await fetch('http://localhost:3001/health/live');
 const healthEnd = { status: healthRes.status, json: {} };
 ok('S9', healthEnd.status === 200, `backend stable after all stress (health ${healthEnd.status})`);
-ok('S9', totalErrors <= 35, `total non-2xx across suite: ${totalErrors} (expected ~30 from deliberate rejection/error scenarios)`);
+ok('S9', totalErrors <= 40, `total non-2xx across suite: ${totalErrors} (expected ~35 from deliberate rejection/error scenarios)`);
 console.log(`\n  p95 latency across ${latencies.length} calls: ${p95(latencies)}ms`);
 
 // ─── Cleanup stress users ───────────────────────────────────

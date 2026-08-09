@@ -25,7 +25,7 @@ const registerSchema = z.object({
   phone: z.string().min(8).max(20).optional(),
   password: z.string().min(8).max(128),
   fullName: z.string().min(2).max(100),
-  role: z.enum(['RIDER', 'DRIVER']).default('RIDER'),
+  role: z.enum(['RIDER', 'DRIVER', 'MERCHANT']).default('RIDER'),
   referralCode: z.string().max(20).optional(),
 }).refine(data => data.email || data.phone, {
   message: 'Either email or phone is required',

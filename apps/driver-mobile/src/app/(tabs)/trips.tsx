@@ -1,12 +1,16 @@
 /**
- * (tabs)/trips.tsx — Driver trip history
+ * (tabs)/trips.tsx — Driver Trip History (D3 Panel 2)
  *
- * Fetches trips from GET /api/v1/trips, shows them in a FlatList
- * with status badges, fare amount, pickup/destination addresses.
+ * Day / Week / Month filter over the driver's trips, grouped as status cards
+ * (Completed / Cancelled / active) with time and fare.
+ *
+ * Endpoint: GET /api/v1/trips?limit=100  (driver-scoped by the backend).
  */
 
-import { useEffect, useState } from 'react';
-import { View, Text, FlatList, StyleSheet, ActivityIndicator, RefreshControl } from 'react-native';
+import { useCallback, useMemo, useState } from 'react';
+import { View, Text, FlatList, TouchableOpacity, ActivityIndicator, RefreshControl } from 'react-native';
+import { useFocusEffect } from 'expo-router';
+import { Ionicons } from '@expo/vector-icons';
 import { api } from '../../lib/api-client';
 
 interface Trip {
@@ -14,37 +18,44 @@ interface Trip {
   status: string;
   pickupAddress: string;
   destinationAddress: string;
-  fareEstimate: number;
+  fareEstimate: string | number;
   vehicleType: string;
   requestedAt: string;
+  completedAt?: string | null;
 }
 
 interface TripsResponse {
   trips: Trip[];
-  pagination: { page: number; limit: number; total: number; pages: number };
 }
 
-const statusColors: Record<string, string> = {
-  COMPLETED: '#10b981',
-  IN_PROGRESS: '#3b82f6',
-  MATCHED: '#3b82f6',
-  DRIVER_ARRIVING: '#3b82f6',
-  MATCHING: '#f59e0b',
-  REQUESTED: '#f59e0b',
-  CANCELLED_BY_RIDER: '#ef4444',
-  CANCELLED_BY_DRIVER: '#ef4444',
-};
+type Range = 'Day' | 'Week' | 'Month';
+
+const RANGES: Range[] = ['Day', 'Week', 'Month'];
+
+const RANGE_DAYS: Record<Range, number> = { Day: 1, Week: 7, Month: 31 };
+
+function statusTone(status: string): { label: string; cls: string; icon: keyof typeof Ionicons.glyphMap } {
+  if (status === 'COMPLETED') return { label: 'Completed', cls: 'text-status-success', icon: 'checkmark-circle' };
+  if (status.startsWith('CANCELLED')) return { label: 'Cancelled', cls: 'text-status-error', icon: 'close-circle' };
+  return { label: status.replace(/_/g, ' ').toLowerCase(), cls: 'text-status-info', icon: 'time' };
+}
+
+function timeLabel(iso: string): string {
+  const d = new Date(iso);
+  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
 
 export default function TripsScreen() {
+  const [range, setRange] = useState<Range>('Week');
   const [trips, setTrips] = useState<Trip[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  async function fetchTrips() {
+  const fetchTrips = useCallback(async () => {
+    setError(null);
     try {
-      setError(null);
-      const res = await api.get<TripsResponse>('/api/v1/trips?limit=50');
+      const res = await api.get<TripsResponse>('/api/v1/trips?limit=100');
       setTrips(res.trips);
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : 'Failed to load trips');
@@ -52,90 +63,99 @@ export default function TripsScreen() {
       setLoading(false);
       setRefreshing(false);
     }
-  }
-
-  useEffect(() => {
-    fetchTrips();
   }, []);
 
-  function onRefresh() {
-    setRefreshing(true);
-    fetchTrips();
-  }
+  useFocusEffect(useCallback(() => { void fetchTrips(); }, [fetchTrips]));
 
-  if (loading) {
-    return (
-      <View style={styles.center}>
-        <ActivityIndicator size="large" color="#3b82f6" />
-      </View>
-    );
-  }
+  const filtered = useMemo(() => {
+    const cutoff = Date.now() - RANGE_DAYS[range] * 24 * 60 * 60 * 1000;
+    return trips.filter((t) => new Date(t.requestedAt).getTime() >= cutoff);
+  }, [trips, range]);
 
-  if (error !== null) {
-    return (
-      <View style={styles.center}>
-        <Text style={styles.error}>{error}</Text>
-      </View>
-    );
-  }
-
-  if (trips.length === 0) {
-    return (
-      <View style={styles.center}>
-        <Text style={styles.empty}>No trips yet</Text>
-      </View>
-    );
-  }
+  const completedCount = filtered.filter((t) => t.status === 'COMPLETED').length;
+  const earned = filtered
+    .filter((t) => t.status === 'COMPLETED')
+    .reduce((sum, t) => sum + Number(t.fareEstimate ?? 0), 0);
 
   const renderItem = ({ item }: { item: Trip }) => {
-    const statusColor = statusColors[item.status] ?? '#64748b';
-
+    const tone = statusTone(item.status);
     return (
-      <View style={styles.tripCard}>
-        <View style={styles.tripHeader}>
-          <View style={[styles.statusBadge, { backgroundColor: statusColor + '20' }]}>
-            <Text style={[styles.statusText, { color: statusColor }]}>{item.status.replace(/_/g, ' ')}</Text>
+      <View className="bg-surface-card rounded-xl p-lg mb-md border border-border">
+        <View className="flex-row items-center justify-between mb-sm">
+          <View className="flex-row items-center">
+            <Ionicons name={tone.icon} size={18} color={item.status === 'COMPLETED' ? '#10B981' : item.status.startsWith('CANCELLED') ? '#EF4444' : '#0EA5E9'} />
+            <Text className={`text-body ml-sm ${tone.cls}`}>{tone.label}</Text>
           </View>
-          <Text style={styles.fareText}>${item.fareEstimate?.toFixed(2)}</Text>
+          <Text className="text-caption text-text-tertiary">{timeLabel(item.requestedAt)}</Text>
         </View>
-
-        <Text style={styles.addressText} numberOfLines={1}>pickup {item.pickupAddress}</Text>
-        <Text style={styles.addressText} numberOfLines={1}>dropoff {item.destinationAddress}</Text>
-
-        <View style={styles.tripFooter}>
-          <Text style={styles.metaText}>{item.vehicleType}</Text>
-          <Text style={styles.metaText}>{new Date(item.requestedAt).toLocaleDateString()}</Text>
-          <Text style={styles.tripId}>#{item.id.slice(-6)}</Text>
+        <Text className="text-bodySmall text-text-secondary" numberOfLines={1}>
+          {item.pickupAddress}
+        </Text>
+        <Text className="text-bodySmall text-text-secondary mb-sm" numberOfLines={1}>
+          {item.destinationAddress}
+        </Text>
+        <View className="flex-row justify-between pt-sm border-t border-border">
+          <Text className="text-caption text-text-tertiary">{item.vehicleType}</Text>
+          <Text className="text-bodySmall text-text-primary">${Number(item.fareEstimate ?? 0).toFixed(2)}</Text>
         </View>
       </View>
     );
   };
 
   return (
-    <FlatList
-      style={styles.container}
-      contentContainerStyle={styles.content}
-      data={trips}
-      keyExtractor={(item) => item.id}
-      renderItem={renderItem}
-      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#3b82f6" />}
-    />
+    <View className="flex-1 bg-surface-background">
+      <View style={{ paddingTop: 56, paddingHorizontal: 16, paddingBottom: 12 }}>
+        <Text className="text-heading1 text-text-primary mb-md">Trip History</Text>
+
+        {/* Range filter */}
+        <View className="flex-row bg-surface-input rounded-lg p-xs mb-md">
+          {RANGES.map((r) => (
+            <TouchableOpacity
+              key={r}
+              className={`flex-1 py-sm rounded-md items-center ${range === r ? 'bg-brand-secondary' : ''}`}
+              onPress={() => setRange(r)}
+            >
+              <Text className={`text-button ${range === r ? 'text-text-inverse' : 'text-text-secondary'}`}>{r}</Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+
+        {/* Summary */}
+        <View className="flex-row gap-md">
+          <View className="flex-1 bg-surface-card rounded-lg p-md border border-border">
+            <Text className="text-heading3 text-text-primary">{completedCount}</Text>
+            <Text className="text-caption text-text-tertiary">Completed</Text>
+          </View>
+          <View className="flex-1 bg-surface-card rounded-lg p-md border border-border">
+            <Text className="text-heading3 text-brand-secondary">${earned.toFixed(2)}</Text>
+            <Text className="text-caption text-text-tertiary">Earned</Text>
+          </View>
+        </View>
+      </View>
+
+      {loading ? (
+        <View className="flex-1 items-center justify-center">
+          <ActivityIndicator size="large" color="#10B981" />
+        </View>
+      ) : error !== null ? (
+        <View className="flex-1 items-center justify-center px-xl">
+          <Text className="text-bodySmall text-status-error text-center">{error}</Text>
+        </View>
+      ) : (
+        <FlatList
+          data={filtered}
+          keyExtractor={(item) => item.id}
+          renderItem={renderItem}
+          contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 32 }}
+          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); void fetchTrips(); }} tintColor="#10B981" />}
+          ListEmptyComponent={
+            <View className="items-center py-3xl">
+              <Ionicons name="receipt-outline" size={40} color="#CBD5E1" />
+              <Text className="text-body text-text-tertiary mt-md">No trips in this period</Text>
+            </View>
+          }
+        />
+      )}
+    </View>
   );
 }
-
-const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#0f172a' },
-  content: { padding: 16 },
-  center: { flex: 1, backgroundColor: '#0f172a', justifyContent: 'center', alignItems: 'center' },
-  tripCard: { backgroundColor: '#1e293b', borderRadius: 12, padding: 16, marginBottom: 12 },
-  tripHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 },
-  statusBadge: { borderRadius: 6, paddingHorizontal: 8, paddingVertical: 4 },
-  statusText: { fontSize: 12, fontWeight: '600' },
-  fareText: { color: '#10b981', fontSize: 18, fontWeight: 'bold' },
-  addressText: { color: '#94a3b8', fontSize: 13, marginTop: 4 },
-  tripFooter: { flexDirection: 'row', gap: 12, marginTop: 12, paddingTop: 12, borderTopWidth: 1, borderTopColor: '#334155' },
-  metaText: { color: '#64748b', fontSize: 12 },
-  tripId: { color: '#64748b', fontSize: 12, fontFamily: 'monospace', marginLeft: 'auto' },
-  error: { color: '#ef4444', fontSize: 14 },
-  empty: { color: '#64748b', fontSize: 16 },
-});

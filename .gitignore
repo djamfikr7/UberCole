@@ -56,3 +56,6 @@ temp/
 test-results/
 playwright-report/
 tests/e2e/screenshots/
+
+# Local voice recordings / uploads
+uploads/

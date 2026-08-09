@@ -1,76 +1,105 @@
-import { useEffect, useState, useCallback } from 'react';
-import { View, Text, FlatList, RefreshControl } from 'react-native';
+/**
+ * (tabs)/ratings.tsx — Driver Ratings & Feedback
+ *
+ * Average rating, star histogram, and recent rider feedback.
+ *
+ * Endpoint: GET /api/v1/ratings/me → { avgRating, totalRatings, ratings[] }
+ *   each rating: { score, comment, createdAt, trip: { pickupAddress, destinationAddress } }
+ */
+
+import { useCallback, useMemo, useState } from 'react';
+import { View, Text, FlatList, RefreshControl, ActivityIndicator } from 'react-native';
+import { useFocusEffect } from 'expo-router';
+import { Ionicons } from '@expo/vector-icons';
 import { api } from '../../lib/api-client';
 
 interface Rating {
   id: string;
-  stars: number;
+  score: number;
   comment: string | null;
-  trip: { pickupAddress: string; destinationAddress: string; completedAt: string };
-  rider: { fullName: string };
+  createdAt: string;
+  trip?: { pickupAddress: string; destinationAddress: string } | null;
 }
 
-interface RatingSummary {
-  average: number;
-  total: number;
-  breakdown: Record<number, number>;
+interface RatingsResponse {
+  avgRating: number;
+  totalRatings: number;
+  ratings: Rating[];
+}
+
+function Stars({ n, size = 14 }: { n: number; size?: number }) {
+  return (
+    <View className="flex-row">
+      {[1, 2, 3, 4, 5].map((i) => (
+        <Ionicons key={i} name={i <= n ? 'star' : 'star-outline'} size={size} color="#F59E0B" />
+      ))}
+    </View>
+  );
 }
 
 export default function RatingsScreen() {
-  const [summary, setSummary] = useState<RatingSummary>({ average: 0, total: 0, breakdown: {} });
-  const [ratings, setRatings] = useState<Rating[]>([]);
+  const [data, setData] = useState<RatingsResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
 
   const fetchData = useCallback(async () => {
     try {
-      const [sumRes, listRes] = await Promise.all([
-        api.get<RatingSummary>('/api/v1/driver/ratings/summary'),
-        api.get<{ ratings: Rating[] }>('/api/v1/driver/ratings?limit=20'),
-      ]);
-      setSummary(sumRes);
-      setRatings(listRes.ratings || []);
-    } catch { /* silent */ } finally {
+      const res = await api.get<RatingsResponse>('/api/v1/ratings/me');
+      setData(res);
+    } catch {
+      /* silent */
+    } finally {
       setLoading(false);
       setRefreshing(false);
     }
   }, []);
 
-  useEffect(() => { fetchData(); }, [fetchData]);
+  useFocusEffect(useCallback(() => { void fetchData(); }, [fetchData]));
 
-  const renderStars = (n: number) => '★'.repeat(n) + '☆'.repeat(5 - n);
+  const breakdown = useMemo(() => {
+    const counts: Record<number, number> = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
+    for (const r of data?.ratings ?? []) {
+      const s = Math.round(r.score);
+      if (s >= 1 && s <= 5) counts[s] = (counts[s] ?? 0) + 1;
+    }
+    return counts;
+  }, [data]);
 
   if (loading) {
     return (
-      <View className="flex-1 items-center justify-center bg-gray-50">
-        <Text className="text-gray-400">Loading...</Text>
+      <View className="flex-1 items-center justify-center bg-surface-background">
+        <ActivityIndicator size="large" color="#10B981" />
       </View>
     );
   }
 
-  return (
-    <View className="flex-1 bg-gray-50">
-      <View className="px-4 pt-14 pb-3 bg-white border-b border-gray-100">
-        <Text className="text-xl font-bold text-gray-900 mb-4">Ratings & Feedback</Text>
+  const avg = data?.avgRating ?? 0;
+  const total = data?.totalRatings ?? 0;
+  const ratings = data?.ratings ?? [];
 
-        {/* Summary card */}
-        <View className="flex-row items-center mb-4">
-          <View className="items-center mr-6">
-            <Text className="text-4xl font-bold text-gray-900">{summary.average.toFixed(1)}</Text>
-            <Text className="text-yellow-500 text-lg">{renderStars(Math.round(summary.average))}</Text>
-            <Text className="text-xs text-gray-500 mt-1">{summary.total} ratings</Text>
+  return (
+    <View className="flex-1 bg-surface-background">
+      <View style={{ paddingTop: 56, paddingHorizontal: 16, paddingBottom: 12 }}>
+        <Text className="text-heading1 text-text-primary mb-lg">Ratings &amp; Feedback</Text>
+
+        {/* Summary */}
+        <View className="bg-surface-card rounded-xl p-lg border border-border flex-row items-center">
+          <View className="items-center pr-lg mr-lg border-r border-border">
+            <Text className="text-display text-text-primary">{avg.toFixed(1)}</Text>
+            <Stars n={Math.round(avg)} size={16} />
+            <Text className="text-caption text-text-tertiary mt-xs">{total} ratings</Text>
           </View>
           <View className="flex-1">
-            {[5, 4, 3, 2, 1].map(star => {
-              const count = summary.breakdown[star] || 0;
-              const pct = summary.total > 0 ? (count / summary.total) * 100 : 0;
+            {[5, 4, 3, 2, 1].map((star) => {
+              const count = breakdown[star] ?? 0;
+              const pct = total > 0 ? (count / total) * 100 : 0;
               return (
-                <View key={star} className="flex-row items-center mb-1">
-                  <Text className="text-xs text-gray-500 w-4">{star}</Text>
-                  <View className="flex-1 h-2 bg-gray-100 rounded-full mx-2 overflow-hidden">
-                    <View className="h-full bg-yellow-400 rounded-full" style={{ width: `${pct}%` }} />
+                <View key={star} className="flex-row items-center mb-xs">
+                  <Text className="text-caption text-text-tertiary w-4">{star}</Text>
+                  <View className="flex-1 h-2 bg-surface-input rounded-full mx-sm overflow-hidden">
+                    <View className="h-full bg-status-warning rounded-full" style={{ width: `${pct}%` }} />
                   </View>
-                  <Text className="text-xs text-gray-400 w-8">{count}</Text>
+                  <Text className="text-caption text-text-tertiary w-6">{count}</Text>
                 </View>
               );
             })}
@@ -78,27 +107,33 @@ export default function RatingsScreen() {
         </View>
       </View>
 
-      {/* Recent ratings */}
       <FlatList
         data={ratings}
-        keyExtractor={item => item.id}
-        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); fetchData(); }} />}
-        contentContainerClassName="p-4"
-        ListHeaderComponent={<Text className="font-semibold text-gray-700 mb-3">Recent Feedback</Text>}
-        ListEmptyComponent={<Text className="text-center text-gray-400 mt-6">No ratings yet</Text>}
+        keyExtractor={(item) => item.id}
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); void fetchData(); }} tintColor="#10B981" />}
+        contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 32 }}
+        ListHeaderComponent={<Text className="text-heading3 text-text-primary mb-md">Recent Feedback</Text>}
+        ListEmptyComponent={
+          <View className="items-center py-3xl">
+            <Ionicons name="star-outline" size={40} color="#CBD5E1" />
+            <Text className="text-body text-text-tertiary mt-md">No ratings yet</Text>
+          </View>
+        }
         renderItem={({ item }) => (
-          <View className="bg-white rounded-xl p-4 mb-3">
-            <View className="flex-row justify-between items-center mb-1">
-              <Text className="font-medium text-gray-800">{item.rider?.fullName || 'Rider'}</Text>
-              <Text className="text-yellow-500">{renderStars(item.stars)}</Text>
+          <View className="bg-surface-card rounded-xl p-lg mb-md border border-border">
+            <View className="flex-row justify-between items-center mb-sm">
+              <Stars n={Math.round(item.score)} />
+              <Text className="text-caption text-text-tertiary">{new Date(item.createdAt).toLocaleDateString()}</Text>
             </View>
-            <Text className="text-xs text-gray-400 mb-2">
-              {item.trip?.pickupAddress} → {item.trip?.destinationAddress}
-            </Text>
-            {item.comment ? (
-              <Text className="text-sm text-gray-600 italic">"{item.comment}"</Text>
+            {item.trip != null && (
+              <Text className="text-caption text-text-tertiary mb-sm" numberOfLines={1}>
+                {item.trip.pickupAddress} → {item.trip.destinationAddress}
+              </Text>
+            )}
+            {item.comment != null && item.comment.length > 0 ? (
+              <Text className="text-bodySmall text-text-secondary italic">“{item.comment}”</Text>
             ) : (
-              <Text className="text-sm text-gray-300 italic">No comment</Text>
+              <Text className="text-bodySmall text-text-disabled italic">No comment</Text>
             )}
           </View>
         )}

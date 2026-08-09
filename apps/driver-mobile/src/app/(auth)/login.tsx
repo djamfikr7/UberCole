@@ -5,7 +5,7 @@ import { useAuth } from '../../lib/auth';
 
 export default function LoginScreen() {
   const router = useRouter();
-  const { login, isLoading, error } = useAuth();
+  const { login, isAuthenticating, error } = useAuth();
   const [email, setEmail] = useState('driver@ubercole.test');
   const [password, setPassword] = useState('driver12345');
 
@@ -26,8 +26,8 @@ export default function LoginScreen() {
 
       {error && <Text style={s.error}>{error}</Text>}
 
-      <TouchableOpacity style={s.button} onPress={handleSubmit} disabled={isLoading}>
-        <Text style={s.buttonText}>{isLoading ? 'Signing in…' : 'Sign in'}</Text>
+      <TouchableOpacity style={s.button} onPress={handleSubmit} disabled={isAuthenticating}>
+        <Text style={s.buttonText}>{isAuthenticating ? 'Signing in…' : 'Sign in'}</Text>
       </TouchableOpacity>
     </View>
   );

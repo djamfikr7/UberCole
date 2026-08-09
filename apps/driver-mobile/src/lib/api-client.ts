@@ -55,12 +55,15 @@ async function request<T>(method: string, path: string, body?: unknown, _retried
   // under exactOptionalPropertyTypes (BodyInit | null).
   const bodyPayload: string | null = body !== undefined && body !== null ? JSON.stringify(body) : null;
 
+  // Only send Content-Type when there IS a body — Fastify rejects
+  // "Body cannot be empty when content-type is set to application/json"
+  // on bodyless POSTs (deliveries assign/pickup/deliver, jobs, etc.).
+  const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
+  if (bodyPayload !== null) headers['Content-Type'] = 'application/json';
+
   const res = await fetch(`${API_URL}${path}`, {
     method,
-    headers: {
-      'Content-Type': 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    },
+    headers,
     body: bodyPayload,
   });
 

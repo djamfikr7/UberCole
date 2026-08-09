@@ -7,19 +7,28 @@
 
 import { Tabs } from 'expo-router';
 import { Platform } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import { useI18n } from '@ubercole/shared';
 
-// Tab icon components — placeholder empty circles until Lucide icons are wired.
-// Kept as actual components (not <Platform />) because Platform is a module,
-// not a JSX element. Platform.OS is still used below for iOS sizing.
+// Tab bar icons (template R1: Home / Activity / Wallet / Profile).
 type TabIconProps = { color: string; size: number };
 
 function HomeIcon({ color, size }: TabIconProps) {
-  void color;
-  void size;
-  return null;
+  return <Ionicons name="home" size={size} color={color} />;
+}
+function TripsIcon({ color, size }: TabIconProps) {
+  return <Ionicons name="time-outline" size={size} color={color} />;
+}
+function WalletIcon({ color, size }: TabIconProps) {
+  return <Ionicons name="wallet-outline" size={size} color={color} />;
+}
+function SettingsIcon({ color, size }: TabIconProps) {
+  return <Ionicons name="person-outline" size={size} color={color} />;
 }
 
 export default function TabsLayout() {
+  // Localized tab labels (P05) — re-renders on locale change via the store.
+  const { t } = useI18n();
   return (
     <Tabs
       screenOptions={{
@@ -40,46 +49,60 @@ export default function TabsLayout() {
         },
       }}
     >
+      {/* Primary tabs — a clean 4-tab bar: Home, Trips, Wallet, Settings.
+          `trip-history` is the real screen file (the old `trips` entry pointed
+          at a nonexistent route). */}
       <Tabs.Screen
         name="home"
         options={{
-          title: 'Home',
+          title: t('nav.home'),
           tabBarIcon: ({ color, size }) => <HomeIcon color={color} size={size} />,
         }}
       />
       <Tabs.Screen
-        name="fare-estimate"
+        name="trip-history"
         options={{
-          title: 'Fare',
-        }}
-      />
-      <Tabs.Screen
-        name="request-ride"
-        options={{
-          title: 'Request',
-        }}
-      />
-      <Tabs.Screen
-        name="trips"
-        options={{
-          title: 'Trips',
-          // Placeholder until full screen is built
+          title: t('nav.trips'),
+          tabBarIcon: ({ color, size }) => <TripsIcon color={color} size={size} />,
         }}
       />
       <Tabs.Screen
         name="wallet"
         options={{
-          title: 'Wallet',
-          // Placeholder
+          title: t('nav.wallet'),
+          tabBarIcon: ({ color, size }) => <WalletIcon color={color} size={size} />,
         }}
       />
       <Tabs.Screen
         name="settings"
         options={{
-          title: 'Settings',
-          // Placeholder
+          title: t('nav.settings'),
+          tabBarIcon: ({ color, size }) => <SettingsIcon color={color} size={size} />,
         }}
       />
+      {/* Secondary / flow screens — still routable via router.push()/Link, but
+          hidden from the tab bar (href: null) so navigation stays logical. */}
+      <Tabs.Screen name="fare-estimate" options={{ href: null }} />
+      <Tabs.Screen name="request-ride" options={{ href: null }} />
+      <Tabs.Screen name="negotiate" options={{ href: null }} />
+      <Tabs.Screen name="notifications" options={{ href: null }} />
+      <Tabs.Screen name="promotions" options={{ href: null }} />
+      <Tabs.Screen name="support" options={{ href: null }} />
+      <Tabs.Screen name="chat-support" options={{ href: null }} />
+      <Tabs.Screen name="safety" options={{ href: null }} />
+      <Tabs.Screen name="trip-tracking" options={{ href: null }} />
+      <Tabs.Screen name="trip-summary" options={{ href: null }} />
+      <Tabs.Screen name="rate-driver" options={{ href: null }} />
+      <Tabs.Screen name="trip-detail" options={{ href: null }} />
+      <Tabs.Screen name="trip-chat" options={{ href: null }} />
+      <Tabs.Screen name="call-history" options={{ href: null }} />
+      <Tabs.Screen name="shared-rides" options={{ href: null }} />
+      <Tabs.Screen name="courier" options={{ href: null }} />
+      <Tabs.Screen name="food" options={{ href: null }} />
+      <Tabs.Screen name="grocery" options={{ href: null }} />
+      <Tabs.Screen name="loyalty" options={{ href: null }} />
+      <Tabs.Screen name="roadside" options={{ href: null }} />
+      <Tabs.Screen name="fleet" options={{ href: null }} />
     </Tabs>
   );
 }

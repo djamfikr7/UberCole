@@ -10,6 +10,7 @@ const NAV_ITEMS = [
   { href: '/drivers', label: 'Drivers' },
   { href: '/alerts', label: 'Alerts' },
   { href: '/zones', label: 'Zones' },
+  { href: '/broadcast', label: 'Broadcast' },
   { href: '/reports', label: 'Reports' },
 ];
 

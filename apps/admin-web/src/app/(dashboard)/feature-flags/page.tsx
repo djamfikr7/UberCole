@@ -1,90 +1,135 @@
 'use client';
-/**
- * A-019 Feature Flags Management
- * Toggle feature flags for gradual rollout.
- */
-import { useEffect, useState } from 'react';
 
-interface FeatureFlag {
-  id: string;
-  key: string;
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { Flag, ToggleLeft } from 'lucide-react';
+import { api } from '@/lib/api-client';
+import { Badge } from '@/components/ui/badge';
+import { EmptyState, ErrorState, CardSkeleton } from '@/components/ui/state-views';
+import { useToast } from '@/components/ui/toast';
+
+/**
+ * A-019 Feature Flags — 1785335029.png
+ * Redis-backed gradual-rollout toggles (FF-1..FF-3). Optimistic switch updates.
+ */
+
+type FlagMap = Record<string, boolean>;
+
+interface FlagMeta {
   name: string;
   description: string;
-  enabled: boolean;
-  rolloutPercent: number;
-  updatedAt: string;
+  group: 'Core Platform' | 'Notification Channels' | 'V2 Roadmap';
+}
+
+const FLAG_META: Record<string, FlagMeta> = {
+  surge_pricing: { name: 'Surge Pricing', description: 'Dynamic fare multipliers during high demand.', group: 'Core Platform' },
+  wallet_payments: { name: 'Wallet Payments', description: 'Pay for trips from the in-app wallet balance.', group: 'Core Platform' },
+  promo_codes: { name: 'Promo Codes', description: 'Allow riders to redeem promotional codes.', group: 'Core Platform' },
+  in_app_messaging: { name: 'In-App Messaging', description: 'Rider ↔ driver chat within an active trip.', group: 'Core Platform' },
+  driver_kyc: { name: 'Driver KYC', description: 'Require document verification before drivers go online.', group: 'Core Platform' },
+  cancellation_fees: { name: 'Cancellation Fees', description: 'Charge riders for late cancellations.', group: 'Core Platform' },
+  referral_program: { name: 'Referral Program', description: 'Reward users for inviting new riders and drivers.', group: 'Core Platform' },
+  push_notifications: { name: 'Push Notifications', description: 'FCM push delivery. Requires FCM config.', group: 'Notification Channels' },
+  sms_notifications: { name: 'SMS Notifications', description: 'Twilio SMS delivery. Requires Twilio config.', group: 'Notification Channels' },
+  email_notifications: { name: 'Email Notifications', description: 'SES email delivery. Requires SES config.', group: 'Notification Channels' },
+  multi_vehicle: { name: 'Multi-Vehicle Fleet', description: 'Drivers manage and switch between multiple vehicles.', group: 'V2 Roadmap' },
+  scheduled_rides: { name: 'Scheduled Rides', description: 'Book trips in advance for a later pickup.', group: 'V2 Roadmap' },
+  shared_rides: { name: 'Shared Rides', description: 'Pool multiple riders heading the same direction.', group: 'V2 Roadmap' },
+  driver_schedule: { name: 'Driver Scheduling', description: 'Drivers set weekly availability windows.', group: 'V2 Roadmap' },
+};
+
+const GROUP_ORDER: FlagMeta['group'][] = ['Core Platform', 'Notification Channels', 'V2 Roadmap'];
+
+function metaFor(key: string): FlagMeta {
+  return FLAG_META[key] ?? { name: key, description: 'Custom feature flag.', group: 'Core Platform' };
 }
 
 export default function FeatureFlagsPage() {
-  const [flags, setFlags] = useState<FeatureFlag[]>([]);
-  const [loading, setLoading] = useState(true);
+  const qc = useQueryClient();
+  const { toast } = useToast();
 
-  useEffect(() => {
-    fetch('/api/v1/admin/feature-flags', { headers: { Authorization: `Bearer ${localStorage.getItem('accessToken')}` } })
-      .then(r => r.json()).then(d => { setFlags(d.flags || []); setLoading(false); })
-      .catch(() => setLoading(false));
-  }, []);
+  const { data, isLoading, error, refetch } = useQuery({
+    queryKey: ['feature-flags'],
+    queryFn: () => api.get<{ flags: FlagMap }>('/api/v1/admin-ext/feature-flags'),
+  });
 
-  const toggle = async (flag: FeatureFlag) => {
-    const updated = { ...flag, enabled: !flag.enabled };
-    setFlags(prev => prev.map(f => f.id === flag.id ? updated : f));
-    await fetch(`/api/v1/admin/feature-flags/${flag.id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${localStorage.getItem('accessToken')}` },
-      body: JSON.stringify({ enabled: updated.enabled }),
-    });
-  };
+  const toggle = useMutation({
+    mutationFn: ({ flag, enabled }: { flag: string; enabled: boolean }) =>
+      api.put(`/api/v1/admin-ext/feature-flags/${flag}`, { enabled }),
+    onMutate: async ({ flag, enabled }) => {
+      await qc.cancelQueries({ queryKey: ['feature-flags'] });
+      const prev = qc.getQueryData<{ flags: FlagMap }>(['feature-flags']);
+      if (prev) qc.setQueryData(['feature-flags'], { flags: { ...prev.flags, [flag]: enabled } });
+      return { prev };
+    },
+    onError: (_e, _v, ctx) => {
+      if (ctx?.prev) qc.setQueryData(['feature-flags'], ctx.prev);
+      toast('Failed to update flag', 'error');
+    },
+    onSettled: () => qc.invalidateQueries({ queryKey: ['feature-flags'] }),
+  });
 
-  const setRollout = async (flag: FeatureFlag, pct: number) => {
-    setFlags(prev => prev.map(f => f.id === flag.id ? { ...f, rolloutPercent: pct } : f));
-    await fetch(`/api/v1/admin/feature-flags/${flag.id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${localStorage.getItem('accessToken')}` },
-      body: JSON.stringify({ rolloutPercent: pct }),
-    });
-  };
-
-  if (loading) return <div className="p-8 text-gray-500">Loading...</div>;
+  const flags = data?.flags ?? {};
+  const keys = Object.keys(flags);
+  const enabledCount = keys.filter((k) => flags[k]).length;
 
   return (
-    <div className="p-8">
-      <h1 className="text-2xl font-bold mb-6">Feature Flags</h1>
-
-      <div className="space-y-4">
-        {flags.map(flag => (
-          <div key={flag.id} className="bg-white rounded-lg border p-5 flex items-center justify-between">
-            <div className="flex-1">
-              <div className="flex items-center gap-3">
-                <h3 className="font-semibold">{flag.name}</h3>
-                <code className="text-xs bg-gray-100 px-2 py-0.5 rounded">{flag.key}</code>
-              </div>
-              <p className="text-sm text-gray-500 mt-1">{flag.description}</p>
-              <p className="text-xs text-gray-400 mt-1">Updated {new Date(flag.updatedAt).toLocaleString()}</p>
-            </div>
-            <div className="flex items-center gap-6">
-              {/* Rollout slider */}
-              <div className="text-center">
-                <input
-                  type="range" min={0} max={100} step={5}
-                  value={flag.rolloutPercent}
-                  onChange={e => setRollout(flag, +e.target.value)}
-                  className="w-24"
-                  disabled={!flag.enabled}
-                />
-                <p className="text-xs text-gray-500 mt-1">{flag.rolloutPercent}% rollout</p>
-              </div>
-              {/* Toggle */}
-              <button
-                onClick={() => toggle(flag)}
-                className={`relative w-12 h-6 rounded-full transition-colors ${flag.enabled ? 'bg-green-500' : 'bg-gray-300'}`}
-              >
-                <span className={`absolute top-0.5 w-5 h-5 bg-white rounded-full shadow transition-transform ${flag.enabled ? 'left-6' : 'left-0.5'}`} />
-              </button>
-            </div>
-          </div>
-        ))}
-        {flags.length === 0 && <p className="text-gray-400">No feature flags configured.</p>}
+    <div className="space-y-4 p-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold">Feature Flags</h1>
+          <p className="mt-1 text-sm text-slate-500">Gradual rollout toggles, applied in real time</p>
+        </div>
+        <Badge variant="info">{enabledCount} of {keys.length} enabled</Badge>
       </div>
+
+      {error ? (
+        <ErrorState title="Failed to load feature flags" onRetry={() => refetch()} className="rounded-lg border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-800" />
+      ) : isLoading ? (
+        <div className="grid gap-3 md:grid-cols-2"><CardSkeleton /><CardSkeleton /><CardSkeleton /><CardSkeleton /></div>
+      ) : keys.length === 0 ? (
+        <EmptyState icon={<Flag size={20} />} title="No feature flags" description="Flags are seeded from the default set on startup." />
+      ) : (
+        <div className="space-y-6">
+          {GROUP_ORDER.map((group) => {
+            const groupKeys = keys.filter((k) => metaFor(k).group === group);
+            if (groupKeys.length === 0) return null;
+            return (
+              <div key={group}>
+                <h2 className="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-400">{group}</h2>
+                <div className="grid gap-3 md:grid-cols-2">
+                  {groupKeys.map((key) => (
+                    <FlagCard key={key} flagKey={key} enabled={flags[key]} onToggle={(enabled) => toggle.mutate({ flag: key, enabled })} />
+                  ))}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function FlagCard({ flagKey, enabled, onToggle }: { flagKey: string; enabled: boolean; onToggle: (enabled: boolean) => void }) {
+  const meta = metaFor(flagKey);
+  return (
+    <div className="flex items-center justify-between gap-4 rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-700 dark:bg-slate-800/60">
+      <div className="min-w-0">
+        <div className="flex items-center gap-2">
+          <h3 className="font-semibold text-slate-900 dark:text-slate-100">{meta.name}</h3>
+          <code className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-500 dark:bg-slate-900 dark:text-slate-400">{flagKey}</code>
+        </div>
+        <p className="mt-1 truncate text-sm text-slate-500 dark:text-slate-400">{meta.description}</p>
+      </div>
+      <button
+        role="switch"
+        aria-checked={enabled}
+        aria-label={`Toggle ${meta.name}`}
+        onClick={() => onToggle(!enabled)}
+        className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${enabled ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-slate-600'}`}
+      >
+        <span className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-all ${enabled ? 'left-[22px]' : 'left-0.5'}`} />
+      </button>
     </div>
   );
 }

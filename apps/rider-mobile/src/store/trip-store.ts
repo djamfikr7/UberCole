@@ -16,8 +16,10 @@ export type TripStatus =
   | 'searching'
   | 'driver_matched'
   | 'driver_arriving'
+  | 'arrived'
   | 'in_progress'
   | 'completed'
+  | 'no_driver_found'
   | 'cancelled';
 
 export interface Location {
@@ -41,6 +43,7 @@ export interface TripDriver {
   id: string;
   fullName: string;
   rating: number;
+  phone?: string;
   vehicle: {
     make: string;
     model: string;

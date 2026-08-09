@@ -1,95 +1,150 @@
 'use client';
-/**
- * A-017 Admin User Management
- * Create/manage admin & dispatcher accounts, assign roles.
- */
-import { useEffect, useState } from 'react';
 
-interface AdminUser {
+import { useMemo } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { Check, Minus, ShieldCheck, UserCog, X } from 'lucide-react';
+import { api } from '@/lib/api-client';
+import { Table, THead, TBody, TR, TH, TD } from '@/components/ui/table';
+import { Badge } from '@/components/ui/badge';
+import { EmptyState, ErrorState, TableSkeleton } from '@/components/ui/state-views';
+
+/**
+ * A-017 Admins & Roles — 1785335029.png (Roles & Permissions)
+ * Staff account directory + capability matrix derived from actual route authorization.
+ */
+
+interface StaffUser {
   id: string;
+  email: string | null;
+  phone: string | null;
   fullName: string;
-  email: string;
-  role: string;
-  isActive: boolean;
-  lastLoginAt: string | null;
+  role: 'ADMIN' | 'DISPATCHER';
+  status: string;
   createdAt: string;
 }
 
+interface UsersResponse {
+  users: StaffUser[];
+  pagination: { page: number; limit: number; total: number; pages: number };
+}
+
+const ROLE_VARIANT: Record<string, 'warning' | 'info' | 'neutral'> = {
+  ADMIN: 'warning',
+  DISPATCHER: 'info',
+};
+
+// Capability matrix — mirrors the backend authorize() guards.
+type Access = 'yes' | 'no' | 'partial';
+interface Capability {
+  label: string;
+  admin: Access;
+  dispatcher: Access;
+  note?: string;
+}
+const CAPABILITIES: Capability[] = [
+  { label: 'User management (edit / suspend)', admin: 'yes', dispatcher: 'no' },
+  { label: 'Driver approval & suspension', admin: 'yes', dispatcher: 'no' },
+  { label: 'Verification queue review', admin: 'yes', dispatcher: 'yes' },
+  { label: 'Trip monitoring & history', admin: 'yes', dispatcher: 'yes' },
+  { label: 'Manual dispatch & reassignment', admin: 'yes', dispatcher: 'yes' },
+  { label: 'Surge zone management', admin: 'yes', dispatcher: 'partial', note: 'Dispatchers view zones; editing is admin-only' },
+  { label: 'Pricing rule configuration', admin: 'yes', dispatcher: 'no' },
+  { label: 'Promotion management', admin: 'yes', dispatcher: 'no' },
+  { label: 'Broadcast notifications', admin: 'yes', dispatcher: 'no' },
+  { label: 'Feature flag toggles', admin: 'yes', dispatcher: 'no' },
+  { label: 'Audit log access', admin: 'yes', dispatcher: 'no' },
+];
+
+function AccessIcon({ access }: { access: Access }) {
+  if (access === 'yes') return <Check size={16} className="text-emerald-500" aria-label="Allowed" />;
+  if (access === 'partial') return <Minus size={16} className="text-amber-500" aria-label="Partial" />;
+  return <X size={16} className="text-slate-300 dark:text-slate-600" aria-label="Denied" />;
+}
+
 export default function AdminsPage() {
-  const [admins, setAdmins] = useState<AdminUser[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [showForm, setShowForm] = useState(false);
-  const [form, setForm] = useState({ fullName: '', email: '', password: '', role: 'ADMIN' });
+  const { data, isLoading, error, refetch } = useQuery({
+    queryKey: ['staff-users'],
+    queryFn: () => api.get<UsersResponse>('/api/v1/admin/users?limit=200'),
+  });
 
-  useEffect(() => {
-    fetch('/api/v1/admin/users', { headers: { Authorization: `Bearer ${localStorage.getItem('accessToken')}` } })
-      .then(r => r.json()).then(d => { setAdmins(d.users || []); setLoading(false); })
-      .catch(() => setLoading(false));
-  }, []);
-
-  const create = async () => {
-    await fetch('/api/v1/admin/users', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${localStorage.getItem('accessToken')}` },
-      body: JSON.stringify(form),
-    });
-    setShowForm(false);
-    window.location.reload();
-  };
-
-  const toggleActive = async (user: AdminUser) => {
-    await fetch(`/api/v1/admin/users/${user.id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${localStorage.getItem('accessToken')}` },
-      body: JSON.stringify({ isActive: !user.isActive }),
-    });
-    setAdmins(prev => prev.map(a => a.id === user.id ? { ...a, isActive: !a.isActive } : a));
-  };
-
-  const roleColor: Record<string, string> = { ADMIN: 'bg-purple-100 text-purple-700', DISPATCHER: 'bg-blue-100 text-blue-700', SUPER_ADMIN: 'bg-red-100 text-red-700' };
-
-  if (loading) return <div className="p-8 text-gray-500">Loading...</div>;
+  const staff = useMemo(
+    () => (data?.users ?? []).filter((u) => u.role === 'ADMIN' || u.role === 'DISPATCHER'),
+    [data]
+  );
 
   return (
-    <div className="p-8">
-      <div className="flex justify-between items-center mb-6">
-        <h1 className="text-2xl font-bold">Admin Users</h1>
-        <button onClick={() => setShowForm(!showForm)} className="px-4 py-2 bg-blue-600 text-white rounded-md text-sm">{showForm ? 'Cancel' : '+ New Admin'}</button>
+    <div className="space-y-6 p-6">
+      <div>
+        <h1 className="text-2xl font-bold">Admins & Roles</h1>
+        <p className="mt-1 text-sm text-slate-500">Staff accounts and what each role can do</p>
       </div>
 
-      {showForm && (
-        <div className="bg-white rounded-lg border p-4 mb-6 grid grid-cols-4 gap-4">
-          <input className="border rounded px-3 py-2" placeholder="Full Name" value={form.fullName} onChange={e => setForm({ ...form, fullName: e.target.value })} />
-          <input className="border rounded px-3 py-2" placeholder="Email" type="email" value={form.email} onChange={e => setForm({ ...form, email: e.target.value })} />
-          <input className="border rounded px-3 py-2" placeholder="Password" type="password" value={form.password} onChange={e => setForm({ ...form, password: e.target.value })} />
-          <select className="border rounded px-3 py-2" value={form.role} onChange={e => setForm({ ...form, role: e.target.value })}>
-            <option value="ADMIN">Admin</option>
-            <option value="DISPATCHER">Dispatcher</option>
-            <option value="SUPER_ADMIN">Super Admin</option>
-          </select>
-          <button onClick={create} className="col-span-4 px-4 py-2 bg-green-600 text-white rounded-md">Create User</button>
+      {/* Staff accounts */}
+      <section className="rounded-lg border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-800/40">
+        <div className="flex items-center gap-2 border-b border-slate-200 px-4 py-3 dark:border-slate-700">
+          <UserCog size={16} className="text-slate-400" />
+          <h2 className="text-sm font-semibold">Staff accounts</h2>
+          <Badge variant="neutral">{staff.length}</Badge>
         </div>
-      )}
+        {error ? (
+          <ErrorState title="Failed to load staff" onRetry={() => refetch()} />
+        ) : isLoading ? (
+          <TableSkeleton rows={3} cols={5} />
+        ) : staff.length === 0 ? (
+          <EmptyState icon={<UserCog size={20} />} title="No staff accounts" description="Admin and dispatcher accounts will appear here." />
+        ) : (
+          <Table>
+            <THead>
+              <TR><TH>Name</TH><TH>Email</TH><TH>Role</TH><TH>Status</TH><TH>Since</TH></TR>
+            </THead>
+            <TBody>
+              {staff.map((u) => (
+                <TR key={u.id}>
+                  <TD className="font-medium">{u.fullName}</TD>
+                  <TD className="text-slate-500">{u.email ?? u.phone ?? '—'}</TD>
+                  <TD><Badge variant={ROLE_VARIANT[u.role] ?? 'neutral'}>{u.role}</Badge></TD>
+                  <TD><Badge variant={u.status === 'ACTIVE' ? 'success' : 'neutral'}>{u.status}</Badge></TD>
+                  <TD className="text-xs text-slate-500">{new Date(u.createdAt).toLocaleDateString()}</TD>
+                </TR>
+              ))}
+            </TBody>
+          </Table>
+        )}
+      </section>
 
-      <table className="w-full bg-white rounded-lg border">
-        <thead className="bg-gray-50 text-left text-sm text-gray-600">
-          <tr><th className="p-3">Name</th><th className="p-3">Email</th><th className="p-3">Role</th><th className="p-3">Status</th><th className="p-3">Last Login</th><th className="p-3">Actions</th></tr>
-        </thead>
-        <tbody>
-          {admins.map(a => (
-            <tr key={a.id} className="border-t">
-              <td className="p-3 font-medium">{a.fullName}</td>
-              <td className="p-3">{a.email}</td>
-              <td className="p-3"><span className={`px-2 py-1 rounded-full text-xs ${roleColor[a.role] || 'bg-gray-100'}`}>{a.role}</span></td>
-              <td className="p-3"><span className={`px-2 py-1 rounded-full text-xs ${a.isActive ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-700'}`}>{a.isActive ? 'Active' : 'Disabled'}</span></td>
-              <td className="p-3 text-sm text-gray-500">{a.lastLoginAt ? new Date(a.lastLoginAt).toLocaleString() : 'Never'}</td>
-              <td className="p-3">
-                <button onClick={() => toggleActive(a)} className={`text-sm underline ${a.isActive ? 'text-red-600' : 'text-green-600'}`}>{a.isActive ? 'Disable' : 'Enable'}</button>
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+      {/* Roles & permissions matrix */}
+      <section className="rounded-lg border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-800/40">
+        <div className="flex items-center gap-2 border-b border-slate-200 px-4 py-3 dark:border-slate-700">
+          <ShieldCheck size={16} className="text-slate-400" />
+          <h2 className="text-sm font-semibold">Roles & permissions</h2>
+        </div>
+        <Table>
+          <THead>
+            <TR>
+              <TH>Capability</TH>
+              <TH className="text-center">Admin</TH>
+              <TH className="text-center">Dispatcher</TH>
+            </TR>
+          </THead>
+          <TBody>
+            {CAPABILITIES.map((c) => (
+              <TR key={c.label}>
+                <TD>
+                  <span className="font-medium">{c.label}</span>
+                  {c.note && <p className="text-xs text-slate-400">{c.note}</p>}
+                </TD>
+                <TD className="text-center"><AccessIcon access={c.admin} /></TD>
+                <TD className="text-center"><AccessIcon access={c.dispatcher} /></TD>
+              </TR>
+            ))}
+          </TBody>
+        </Table>
+        <div className="flex items-center gap-4 border-t border-slate-200 px-4 py-3 text-xs text-slate-400 dark:border-slate-700">
+          <span className="flex items-center gap-1"><Check size={14} className="text-emerald-500" /> Full access</span>
+          <span className="flex items-center gap-1"><Minus size={14} className="text-amber-500" /> Limited</span>
+          <span className="flex items-center gap-1"><X size={14} className="text-slate-300" /> No access</span>
+        </div>
+      </section>
     </div>
   );
 }

@@ -10,6 +10,66 @@ Every functional capability of the platform organized by [[Modules|module]].
 
 ---
 
+## [[Cities|Cities (ADR-0016)]]
+| ID | Description | Endpoint | Priority |
+|------------|-------------|----------|----------|
+| FR-CITY-001 | List active cities | GET /cities | P0 |
+| FR-CITY-002 | City details (timezone, currency, boundary) | GET /cities/:id | P1 |
+| FR-CITY-003 | Admin: create city | POST /admin/cities | P0 |
+| FR-CITY-004 | Admin: update city (boundary, currency, active) | PATCH /admin/cities/:id | P1 |
+| FR-CITY-005 | Pricing rules / promotions / surge zones scoped by city FK | System | P0 |
+
+## [[Negotiation|Negotiable Pricing (ADR-0017)]]
+
+inDrive-style fare bargaining: rider posts an offer → eligible drivers accept/counter within 60 s → rider picks a response → Trip created `MATCHED` at the agreed amount (surge bypassed). Gated by feature flag `negotiable_pricing`.
+
+| ID | Description | Endpoint | Priority |
+|------------|-------------|----------|----------|
+| FR-NEG-001 | Rider posts fare offer (>= 70% algorithmic floor) | POST /negotiation/offers | P0 |
+| FR-NEG-002 | One active offer per rider | System (409 ACTIVE_OFFER_EXISTS) | P0 |
+| FR-NEG-003 | Fan-out offer to eligible nearby drivers (GEO) | BullMQ fanout job | P0 |
+| FR-NEG-004 | Driver accepts offered amount | POST /negotiation/offers/:id/accept | P0 |
+| FR-NEG-005 | Driver counter-offer (>= floor) | POST /negotiation/offers/:id/counter | P0 |
+| FR-NEG-006 | Rider views responses with driver cards (rating, vehicle) | GET /negotiation/offers/:id | P0 |
+| FR-NEG-007 | Rider picks a response → MATCHED trip at agreed fare | POST /negotiation/offers/:id/accept | P0 |
+| FR-NEG-008 | Rider withdraws open offer | POST /negotiation/offers/:id/withdraw | P1 |
+| FR-NEG-009 | Offer auto-expires after 60 s (delayed job) | System (BullMQ expire) | P0 |
+| FR-NEG-010 | Floor + algorithmic fare preview | GET /negotiation/floor | P1 |
+| FR-NEG-011 | Realtime events: negotiation:offer/response/accepted/chosen/expired | Socket.IO | P0 |
+
+## [[SharedRides|Shared Rides — Algeria (ADR-0018)]]
+
+Seats are the unit of trade: taxi-collectif lines, inter-wilaya shared rides, scheduled departures (recurring templates), and gathering group bookings. Full spec: [[modules/SharedRides]].
+
+| ID | Description | Endpoint | Priority |
+|------------|-------------|----------|----------|
+| FR-SHR-001 | Driver publishes a route/line (permit-gated for intercity) | POST /shared-routes | P0 |
+| FR-SHR-002 | Rider searches corridors + date | GET /shared-routes/search | P0 |
+| FR-SHR-003 | Driver creates recurring RideTemplate (frequency, days, time, price/seat) | POST /shared-routes/:id/templates | P0 |
+| FR-SHR-004 | Template materializes departures automatically (BullMQ T-24h/T-12h/T-2h/T-0) | System | P0 |
+| FR-SHR-005 | Rider books seats (CASH or WALLET) | POST /departures/:id/bookings | P0 |
+| FR-SHR-006 | Departure threshold: < minSeatsToDepart at T-2h → auto-cancel + notify | System | P0 |
+| FR-SHR-007 | Per-rider cash confirmation at drop-off | POST /departures/:id/bookings/:bid/confirm-cash | P0 |
+| FR-SHR-008 | Gathering mode: whole-vehicle private booking (multi-stop, threshold bypass) | POST /shared-rides/gathering | P1 |
+| FR-SHR-009 | Demand-first seat requests with driver responses (negotiation pattern) | POST /seat-requests | P1 |
+| FR-SHR-010 | Live ride room: status, driver location, per-stop arrival | Socket `ride:{id}` | P1 |
+| FR-SHR-011 | VAN/MINIBUS vehicle classes (7–9 / 12–16 seats) + INTERCITY_PERMIT document | Admin | P1 |
+
+## [[ServiceVerticals|Service Verticals — Algeria (ADR-0019)]]
+
+Scooter/moto, food delivery, car services, goods/courier — cash-first, DZD, flag-gated. Full spec: [[modules/ServiceVerticals]].
+
+| ID | Description | Endpoint | Priority |
+|------------|-------------|----------|----------|
+| FR-SV-001 | P2P moto rides (BIKE vertical complete: helmet flag, class-A license) | Existing /trips | P0 |
+| FR-SV-002 | Intra-city document courier with recipient COD | POST /deliveries | P0 |
+| FR-SV-003 | Merchant onboarding + catalog + order → auto-delivery | POST /merchants | P1 |
+| FR-SV-004 | Courier-collected COD with merchant payout on confirmation | POST /deliveries/:id/confirm-cash | P1 |
+| FR-SV-005 | Roadside/towing provider jobs (fixed DZD catalog) | POST /roadside/requests | P1 |
+| FR-SV-006 | Vehicle maintenance records + garage bookings + reminders | POST /maintenance/bookings | P2 |
+| FR-SV-007 | Fleet scooters: QR unlock, per-minute wallet charge, parking zones | POST /fleet/rides/start | P2 |
+| FR-SV-008 | Intercity parcel piggyback on shared rides (ParcelSeat) | POST /departures/:id/parcels | P2 |
+
 ## [[Authentication|Authentication & Authorization]]
 
 | ID | FR-AUTH-001 |

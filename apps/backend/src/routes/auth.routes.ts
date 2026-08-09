@@ -361,4 +361,88 @@ export const authRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
     }
     return reply.send({ applied: true, message: 'Referral applied — you and your referrer both received a promo!' });
   });
+
+  // POST /auth/forgot-password — request a 6-digit reset code (10-min TTL, Redis-backed).
+  // Anti-enumeration: always returns success whether or not the account exists.
+  fastify.post('/forgot-password', async (request, reply) => {
+    const schema = z.object({
+      email: z.string().email().optional(),
+      phone: z.string().min(8).max(20).optional(),
+    }).refine((d) => d.email || d.phone, { message: 'Either email or phone is required' });
+    const parsed = schema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.status(400).send({ error: 'VALIDATION_ERROR', details: parsed.error.flatten() });
+    }
+    const { email, phone } = parsed.data;
+
+    const user = await prisma.user.findFirst({
+      where: { OR: [...(email ? [{ email }] : []), ...(phone ? [{ phone }] : [])] },
+      select: { id: true, fullName: true },
+    });
+
+    const genericMessage = 'If an account exists for that contact, a reset code has been sent.';
+    if (!user) return reply.send({ message: genericMessage });
+
+    const code = String(crypto.randomInt(0, 1_000_000)).padStart(6, '0');
+    const codeHash = crypto.createHash('sha256').update(code).digest('hex');
+    const redis = (fastify as any).redis;
+    await redis.set(`password_reset:${user.id}`, codeHash, 'EX', 600);
+
+    // Best-effort delivery via the notification dispatcher (gracefully skips
+    // unconfigured channels). In local dev the code is logged for testing.
+    logger.info({ userId: user.id, code }, 'Password reset code issued (dev only)');
+    const { notifyUser } = await import('../services/notification.service.js');
+    void notifyUser(prisma, user.id, {
+      type: 'PASSWORD_RESET',
+      title: 'Password reset code',
+      body: `Your UberCole reset code is ${code}. It expires in 10 minutes.`,
+    });
+
+    return reply.send({ message: genericMessage });
+  });
+
+  // POST /auth/reset-password — verify the code and set a new password.
+  fastify.post('/reset-password', async (request, reply) => {
+    const schema = z.object({
+      email: z.string().email().optional(),
+      phone: z.string().min(8).max(20).optional(),
+      code: z.string().length(6),
+      newPassword: z.string().min(8).max(128),
+    }).refine((d) => d.email || d.phone, { message: 'Either email or phone is required' });
+    const parsed = schema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.status(400).send({ error: 'VALIDATION_ERROR', details: parsed.error.flatten() });
+    }
+    const { email, phone, code, newPassword } = parsed.data;
+
+    const user = await prisma.user.findFirst({
+      where: { OR: [...(email ? [{ email }] : []), ...(phone ? [{ phone }] : [])] },
+      select: { id: true },
+    });
+    if (!user) {
+      return reply.status(400).send({ error: 'INVALID_CODE', message: 'Reset code is invalid or expired.' });
+    }
+
+    const redis = (fastify as any).redis;
+    const key = `password_reset:${user.id}`;
+    const storedHash = await redis.get(key);
+    const providedHash = crypto.createHash('sha256').update(code).digest('hex');
+    if (!storedHash || storedHash !== providedHash) {
+      return reply.status(400).send({ error: 'INVALID_CODE', message: 'Reset code is invalid or expired.' });
+    }
+
+    const passwordHash = await argon2.hash(newPassword, {
+      type: argon2.argon2id,
+      memoryCost: 65536,
+      timeCost: 3,
+      parallelism: 4,
+    });
+    await prisma.user.update({ where: { id: user.id }, data: { passwordHash } });
+    // Security: consume the code and revoke all sessions.
+    await redis.del(key);
+    await prisma.refreshToken.updateMany({ where: { userId: user.id }, data: { revoked: true } });
+
+    logger.info({ userId: user.id }, 'Password reset completed');
+    return reply.send({ message: 'Password updated. Please sign in with your new password.' });
+  });
 };

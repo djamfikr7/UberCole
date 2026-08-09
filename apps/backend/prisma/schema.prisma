@@ -48,6 +48,8 @@ enum VehicleType {
   XL
   LUX
   BIKE
+  VAN      // ADR-0018: 7–9 seat shared rides
+  MINIBUS  // ADR-0018: 12–16 seat inter-wilaya
 }
 
 enum VehicleStatus {
@@ -85,6 +87,7 @@ enum DocumentType {
   VEHICLE_REGISTRATION
   PROFILE_PHOTO
   VEHICLE_PHOTO
+  INTERCITY_PERMIT // ADR-0018: inter-wilaya passenger transport permit
 }
 
 enum DocumentStatus {
@@ -92,6 +95,7 @@ enum DocumentStatus {
   APPROVED
   REJECTED
   EXPIRED
+  UNDER_REVIEW // adopted from parallel checkout (20260729000001)
 }
 
 enum PromoType {
@@ -104,6 +108,28 @@ enum TopUpStatus {
   PENDING
   CONFIRMED
   REJECTED
+}
+
+// ─── Cities ────────────────────────────────────────────────
+// ADR-0016: First-Class City Model — the geographic/currency/timezone
+// anchor for pricing, intercity routes, and per-market configuration.
+
+model City {
+  id          String   @id @default(cuid())
+  name        String
+  countryCode String
+  timezone    String   @default("UTC")
+  currency    String   @default("USD")
+  boundaryGeo String?  @db.Text // GeoJSON polygon
+  isActive    Boolean  @default(true)
+
+  // Relations
+  pricingRules PricingRule[]
+  promotions   Promotion[]
+  surgeZones   SurgeZone[]
+
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
 }
 
 // ─── User & Auth ───────────────────────────────────────────
@@ -136,6 +162,8 @@ model User {
   supportTickets SupportTicket[]
   messagesSent   Message[]  @relation("MessageSender")
   conversations  Conversation[] @relation("UserConversations")
+  deviceTokens   DeviceToken[]
+  notificationPreference NotificationPreference?
 
   createdAt     DateTime    @default(now())
   updatedAt     DateTime    @updatedAt
@@ -143,6 +171,7 @@ model User {
 
   @@index([role, status])
   @@index([phone])
+  @@index([deletedAt])
 }
 
 model RefreshToken {
@@ -218,6 +247,13 @@ model DriverProfile {
   
   // Schedule
   onlineHours    Json?
+
+  // Adopted from parallel checkout: driver fee obligations + device tokens,
+  // quest progress, subscription (see 20260808130000_adopt_parallel_checkout_tables)
+  outstandingPlatformFee Decimal       @default(0) @db.Decimal(12, 2)
+  feeDeadline            DateTime?
+  questProgress      DriverQuestProgress[]
+  subscription       DriverSubscription?
   
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
@@ -349,6 +385,11 @@ model Trip {
   // Promo
   promoCode   String?
   
+  // Negotiation (ADR-0017 / CompetitiveFeatures §3): when this trip was
+  // created from a negotiated fare, the winning offer is referenced here
+  // and surge is bypassed (the agreed amount replaces algorithmic pricing).
+  negotiationOfferId String?
+  
   // Ratings
   riderRating Int?  @db.SmallInt
   driverRating Int? @db.SmallInt
@@ -392,6 +433,7 @@ model PricingRule {
   
   // Geography
   cityId      String?
+  city        City?    @relation(fields: [cityId], references: [id])
   
   isActive    Boolean      @default(true)
   effectiveFrom DateTime
@@ -410,9 +452,66 @@ model SurgeZone {
   zoneGeo     String   @db.Text  // GeoJSON polygon
   multiplier  Float    @default(1.0)
   isActive    Boolean  @default(true)
+
+  cityId      String?
+  city        City?    @relation(fields: [cityId], references: [id])
   
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
+
+  @@index([cityId, isActive])
+}
+
+// ─── Negotiation (inDrive-style fare bargaining) ────────────
+// ADR-0017 / CompetitiveFeatures §3: rider posts an offer, drivers accept
+// or counter, rider picks the winning response → Trip is created MATCHED
+// with the agreed amount as fareFinal (surge bypassed).
+
+model NegotiationOffer {
+  id          String   @id @default(cuid())
+  riderId     String
+
+  // Locations
+  pickupLat       Float
+  pickupLng       Float
+  pickupAddress   String
+  destinationLat  Float
+  destinationLng  Float
+  destinationAddress String
+
+  // Terms
+  vehicleType  VehicleType   @default(ECONOMY)
+  paymentMethod PaymentMethod @default(CASH)
+  offeredAmount Decimal      @db.Decimal(12, 2)
+  floorAmount  Decimal       @db.Decimal(12, 2) // system floor = 70% of algorithmic fare
+  status       String        @default("OPEN")  // OPEN, ACCEPTED, WITHDRAWN, EXPIRED
+  expiresAt    DateTime
+
+  // Result
+  acceptedResponseId String?
+  tripId       String?       // created trip on acceptance
+
+  responses    NegotiationResponse[]
+
+  createdAt    DateTime      @default(now())
+
+  @@index([status, expiresAt])
+  @@index([riderId, status])
+}
+
+model NegotiationResponse {
+  id          String   @id @default(cuid())
+  offerId     String
+  offer       NegotiationOffer @relation(fields: [offerId], references: [id], onDelete: Cascade)
+
+  driverId    String
+  type        String   // ACCEPT (offered amount) or COUNTER (own price)
+  amount      Decimal  @db.Decimal(12, 2)
+  status      String   @default("PENDING") // PENDING, CHOSEN, DECLINED, EXPIRED
+
+  respondedAt DateTime @default(now())
+
+  @@index([offerId, status])
 }
 
 // ─── Payments & Wallet ─────────────────────────────────────
@@ -522,6 +621,7 @@ model Promotion {
   applicableVehicleTypes VehicleType[]
   minTripFare  Decimal?  @db.Decimal(12, 2)
   cityId       String?
+  city         City?     @relation(fields: [cityId], references: [id])
   
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
@@ -585,6 +685,8 @@ model Notification {
   createdAt   DateTime @default(now())
 
   @@index([userId, readAt])
+
+  deliveries NotificationDelivery[]
 }
 
 // ─── Messaging ─────────────────────────────────────────────
@@ -723,6 +825,487 @@ model DriverSuspension {
 enum SuspensionType {
   TEMPORARY
   PERMANENT
+}
+
+// ─── Adopted from parallel checkout (20260808130000) ────────
+// Device tokens (FCM registration), driver quests/bonuses, driver
+// subscriptions, notification preferences + delivery tracking. These were
+// created by a parallel checkout via `db push` with no migration records;
+// adopted as first-class models so this workspace's schema is the superset
+// and `prisma migrate dev` no longer sees drift.
+
+model DeviceToken {
+  id         String   @id @default(cuid())
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  token      String   @unique
+  platform   String   @default("ANDROID")
+  lastUsedAt DateTime?
+
+  createdAt  DateTime @default(now())
+
+  @@index([userId])
+}
+
+model DriverQuest {
+  id          String      @id @default(cuid())
+  title       String
+  description String?
+  targetTrips Int
+  bonusAmount Decimal     @db.Decimal(12, 2)
+  validFrom   DateTime
+  validTo     DateTime
+  isActive    Boolean     @default(true)
+  minRating   Float?
+  applicableVehicleTypes VehicleType[]
+
+  progress    DriverQuestProgress[]
+
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+
+  @@index([isActive, validFrom, validTo])
+}
+
+model DriverQuestProgress {
+  id            String   @id @default(cuid())
+  questId       String
+  quest         DriverQuest @relation(fields: [questId], references: [id], onDelete: Cascade)
+  driverId      String
+  driver        DriverProfile @relation(fields: [driverId], references: [id], onDelete: Cascade)
+  completedTrips Int     @default(0)
+  isCompleted   Boolean  @default(false)
+  bonusPaid     Boolean  @default(false)
+  bonusPaidAt   DateTime?
+
+  enrolledAt    DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@unique([questId, driverId])
+  @@index([driverId, isCompleted])
+}
+
+model DriverSubscription {
+  id         String   @id @default(cuid())
+  driverId   String   @unique
+  driver     DriverProfile @relation(fields: [driverId], references: [id], onDelete: Cascade)
+  tier       String   @default("PRO")
+  status     String   @default("ACTIVE")
+  startsAt   DateTime @default(now())
+  expiresAt  DateTime
+  monthlyFee Decimal  @default(0) @db.Decimal(12, 2)
+  autoRenew  Boolean  @default(true)
+
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@index([status, expiresAt])
+}
+
+model NotificationPreference {
+  id           String   @id @default(cuid())
+  userId       String   @unique
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  pushEnabled  Boolean  @default(true)
+  smsEnabled   Boolean  @default(true)
+  emailEnabled Boolean  @default(true)
+  mutedTypes   String[] @default([])
+
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+}
+
+model NotificationDelivery {
+  id             String   @id @default(cuid())
+  notificationId String
+  notification   Notification @relation(fields: [notificationId], references: [id], onDelete: Cascade)
+  channel        String
+  status         String
+  providerError  String?
+  sentAt         DateTime @default(now())
+
+  @@index([notificationId])
+  @@index([channel, status])
+}
+
+// ─── Shared Rides (ADR-0018: Algeria collectif + inter-wilaya) ───
+
+enum SharedRideMode {
+  COLLECTIF   // intra-city registered line (taxi collectif)
+  INTERCITY   // inter-wilaya corridor
+  GATHERING   // private whole-vehicle group booking
+}
+
+model SharedRoute {
+  id                String         @id @default(cuid())
+  mode              SharedRideMode
+  originCityId      String
+  destinationCityId String
+  lineId            String?        // registered collectif line code
+  name              String
+  permitDocUrl      String?        // intercity permit attestation
+  isActive          Boolean        @default(true)
+
+  stops     SharedRouteStop[]
+  templates RideTemplate[]
+  rides     SharedRide[]
+
+  createdAt         DateTime       @default(now())
+
+  @@index([originCityId, destinationCityId, isActive])
+}
+
+model SharedRouteStop {
+  id       String   @id @default(cuid())
+  routeId  String
+  route    SharedRoute @relation(fields: [routeId], references: [id], onDelete: Cascade)
+  sequence Int
+  type     String   // PICKUP, DROPOFF
+  lat      Float
+  lng      Float
+  address  String
+
+  @@index([routeId, sequence])
+}
+
+model RideTemplate {
+  id               String      @id @default(cuid())
+  driverId         String      // DriverProfile id
+  vehicleId        String
+  routeId          String
+  route            SharedRoute @relation(fields: [routeId], references: [id], onDelete: Cascade)
+  totalSeats       Int
+  pricePerSeat     Decimal     @db.Decimal(12, 2) // DZD
+  minSeatsToDepart Int         @default(2)
+  frequency        String      // ONCE, DAILY, WEEKLY
+  daysOfWeek       Int[]       // 0=Sunday..6=Saturday (WEEKLY)
+  departureTime    String      // "HH:MM" (city timezone)
+  firstDepartureAt DateTime?   // ONCE: exact departure; otherwise next occurrence
+  validFrom        DateTime    @default(now())
+  validTo          DateTime?
+  status           String      @default("ACTIVE") // ACTIVE, PAUSED, ENDED
+
+  rides SharedRide[]
+
+  createdAt        DateTime    @default(now())
+
+  @@index([routeId, status])
+}
+
+model SharedRide {
+  id               String       @id @default(cuid())
+  templateId       String?
+  template         RideTemplate? @relation(fields: [templateId], references: [id])
+  driverId         String       // DriverProfile id
+  vehicleId        String
+  routeId          String
+  route            SharedRoute  @relation(fields: [routeId], references: [id])
+  mode             SharedRideMode @default(INTERCITY)
+  departureAt      DateTime
+  arrivalAt        DateTime?
+  totalSeats       Int
+  bookedSeats      Int          @default(0)
+  pricePerSeat     Decimal      @db.Decimal(12, 2)
+  minSeatsToDepart Int          @default(2)
+  thresholdMet     Boolean      @default(false)
+  status           String       @default("PUBLISHED") // SCHEDULED, PUBLISHED, FULL, DEPARTED, COMPLETED, CANCELLED
+  cancellationReason String?
+  currentLat       Float?
+  currentLng       Float?
+  departedAt       DateTime?
+  completedAt      DateTime?
+
+  stops    SharedRideStop[]
+  bookings SeatBooking[]
+
+  createdAt        DateTime     @default(now())
+
+  @@index([routeId, departureAt, status])
+  @@index([driverId, status])
+  @@index([status, departureAt])
+}
+
+model SharedRideStop {
+  id        String     @id @default(cuid())
+  rideId    String
+  ride      SharedRide @relation(fields: [rideId], references: [id], onDelete: Cascade)
+  sequence  Int
+  type      String
+  lat       Float
+  lng       Float
+  address   String
+  arrivedAt DateTime?
+
+  @@index([rideId, sequence])
+}
+
+model SeatBooking {
+  id           String     @id @default(cuid())
+  rideId       String
+  ride         SharedRide @relation(fields: [rideId], references: [id], onDelete: Cascade)
+  riderId      String
+  seats        Int        @default(1)
+  amount       Decimal    @db.Decimal(12, 2)
+  paymentMethod PaymentMethod @default(CASH)
+  status       String     @default("CONFIRMED") // RESERVED, CONFIRMED, COMPLETED, CANCELLED
+  cashCollectedByDriver Boolean @default(false)
+  paymentId    String?
+  pickupStopSeq  Int?
+  dropoffStopSeq Int?
+
+  createdAt    DateTime   @default(now())
+
+  @@index([rideId, status])
+  @@index([riderId, status])
+}
+
+// ─── Courier / Delivery (ADR-0019) ───────────────────────────
+
+model Delivery {
+  id             String   @id @default(cuid())
+  senderId       String
+  courierId      String?  // DriverProfile id
+  serviceType    String   @default("COURIER") // COURIER, FOOD
+  parcelWeightKg Float?
+  declaredValue  Decimal? @db.Decimal(12, 2)
+  codAmount      Decimal? @db.Decimal(12, 2) // recipient pays on delivery
+  pickupLat      Float
+  pickupLng      Float
+  pickupAddress  String
+  dropoffLat     Float
+  dropoffLng     Float
+  dropoffAddress String
+  status         String   @default("REQUESTED") // REQUESTED, ASSIGNED, PICKED_UP, DELIVERED, CANCELLED
+  fare           Decimal  @db.Decimal(12, 2)
+  paymentMethod  PaymentMethod @default(CASH)
+  codCollected   Boolean  @default(false)
+  merchantOrderId String?
+  trackingToken  String   @unique
+  deliveredAt    DateTime?
+
+  createdAt      DateTime @default(now())
+
+  @@index([senderId, status])
+  @@index([courierId, status])
+  @@index([status])
+}
+
+// ─── Car Services (ADR-0019: roadside / towing / maintenance) ──
+
+enum ServiceProviderType {
+  TOWING
+  ROADSIDE
+  GARAGE
+  MECHANIC
+}
+
+model ServiceProvider {
+  id          String            @id @default(cuid())
+  userId      String            @unique
+  type        ServiceProviderType
+  status      String            @default("PENDING") // PENDING, ACTIVE, SUSPENDED
+  ratingAvg   Float             @default(5.0)
+  totalJobs   Int               @default(0)
+  currentLat  Float?
+  currentLng  Float?
+  createdAt   DateTime          @default(now())
+
+  @@index([type, status])
+}
+
+model ServicePricing {
+  id           String            @id @default(cuid())
+  providerType ServiceProviderType
+  cityId       String?
+  serviceCode  String            // TOW_PER_KM, TIRE_CHANGE, JUMP_START, FUEL_DELIVERY, LOCKOUT, MECHANIC_ON_SITE
+  baseFee      Decimal           @db.Decimal(12, 2) // DZD
+  perKmFee     Decimal?          @db.Decimal(12, 2)
+  isActive     Boolean           @default(true)
+
+  @@unique([providerType, cityId, serviceCode])
+}
+
+model ServiceJob {
+  id           String   @id @default(cuid())
+  serviceCode  String
+  providerId   String?
+  requesterId  String
+  locationLat  Float
+  locationLng  Float
+  locationAddress String
+  description  String?
+  status       String   @default("REQUESTED") // REQUESTED, ASSIGNED, EN_ROUTE, ON_SITE, COMPLETED, CANCELLED
+  fare         Decimal? @db.Decimal(12, 2)
+  paymentMethod PaymentMethod @default(CASH)
+  completedAt  DateTime?
+
+  createdAt    DateTime @default(now())
+
+  @@index([status, createdAt])
+  @@index([providerId, status])
+}
+
+// ─── Food Delivery (ADR-0019) ──────────────────────────────
+
+model Merchant {
+  id             String   @id @default(cuid())
+  userId         String   @unique
+  name           String
+  kind           String   @default("RESTAURANT") // RESTAURANT, GROCERY
+  status         String   @default("PENDING") // PENDING, ACTIVE, SUSPENDED
+  cityId         String?
+  commissionRate Float    @default(0.15)
+  ratingAvg      Float    @default(5.0)
+
+  items  MerchantItem[]
+  orders MerchantOrder[]
+  slots  MerchantSlot[]
+
+  createdAt      DateTime @default(now())
+
+  @@index([status, cityId])
+}
+
+model MerchantSlot {
+  id         String   @id @default(cuid())
+  merchantId String
+  merchant   Merchant @relation(fields: [merchantId], references: [id], onDelete: Cascade)
+  day        Int      // 0=Sun..6=Sat
+  startMin   Int      // minutes from midnight
+  endMin     Int
+  capacity   Int      @default(20) // orders per slot
+  isActive   Boolean  @default(true)
+
+  @@index([merchantId, day])
+}
+
+model MerchantItem {
+  id          String   @id @default(cuid())
+  merchantId  String
+  merchant    Merchant @relation(fields: [merchantId], references: [id], onDelete: Cascade)
+  name        String
+  price       Decimal  @db.Decimal(12, 2) // DZD
+  category    String?
+  isAvailable Boolean  @default(true)
+
+  @@index([merchantId, isAvailable])
+}
+
+model MerchantOrder {
+  id          String   @id @default(cuid())
+  merchantId  String
+  merchant    Merchant @relation(fields: [merchantId], references: [id])
+  userId      String
+  items       Json     // [{itemId, name, qty, price}]
+  subtotal    Decimal  @db.Decimal(12, 2)
+  deliveryFee Decimal  @db.Decimal(12, 2)
+  total       Decimal  @db.Decimal(12, 2)
+  status      String   @default("CREATED") // CREATED, CONFIRMED, DELIVERED, CANCELLED
+  deliveryId  String?
+  slotId      String?  // grocery pickup window slot
+  pickupWindow Json?   // {start, end} ISO strings
+
+  createdAt   DateTime @default(now())
+
+  @@index([merchantId, status])
+  @@index([userId, createdAt])
+}
+
+// ─── Fleet Scooters (ADR-0019) ─────────────────────────────
+
+model FleetVehicle {
+  id            String   @id @default(cuid())
+  type          String   // SCOOTER, BICYCLE
+  status        String   @default("AVAILABLE") // AVAILABLE, IN_USE, MAINTENANCE, OFFLINE
+  lat           Float?
+  lng           Float?
+  batteryLevel  Int      @default(100)
+  qrCode        String   @unique
+  cityId        String?
+  parkingZoneId String?
+
+  rides FleetRide[]
+
+  createdAt     DateTime @default(now())
+
+  @@index([status, cityId])
+}
+
+model FleetRide {
+  id        String      @id @default(cuid())
+  vehicleId String
+  vehicle   FleetVehicle @relation(fields: [vehicleId], references: [id])
+  userId    String
+  startedAt DateTime    @default(now())
+  endedAt   DateTime?
+  minutes   Int?
+  fare      Decimal?    @db.Decimal(12, 2) // DZD
+  paymentId String?
+  status    String      @default("ACTIVE") // ACTIVE, ENDED
+
+  @@index([userId, status])
+  @@index([vehicleId, status])
+}
+
+model ParkingZone {
+  id       String  @id @default(cuid())
+  cityId   String?
+  name     String
+  zoneGeo  String  @db.Text // GeoJSON polygon
+  capacity Int     @default(10)
+  isActive Boolean @default(true)
+}
+
+// ─── Communications: calls, voice recordings, SOS (P02) ─────
+
+model CallSession {
+  id            String   @id @default(cuid())
+  tripId        String?
+  callerId      String
+  calleeId      String
+  status        String   @default("RINGING") // RINGING, ACTIVE, ENDED, MISSED, REJECTED
+  startedAt     DateTime @default(now())
+  endedAt       DateTime?
+  durationSec   Int?
+  recordingPath String?  // dev: local file; V1: S3 key (MinIO)
+  createdAt     DateTime @default(now())
+
+  @@index([callerId, startedAt])
+  @@index([calleeId, startedAt])
+  @@index([tripId])
+}
+
+model SOSEvent {
+  id             String   @id @default(cuid())
+  userId         String
+  tripId         String?
+  type           String   @default("SOS") // SOS, MEDICAL, ACCIDENT, HARASSMENT
+  lat            Float
+  lng            Float
+  status         String   @default("OPEN") // OPEN, ACKNOWLEDGED, RESOLVED
+  note           String?
+  acknowledgedBy String?
+  createdAt      DateTime @default(now())
+
+  @@index([status, createdAt])
+}
+
+// ─── Loyalty tiers (P04: tiered privileges) ─────────────────
+
+model LoyaltyTier {
+  id                String  @id @default(cuid())
+  role              String  // RIDER, DRIVER
+  tier              String  // BRONZE, SILVER, GOLD, PLATINUM
+  minRating         Float   @default(0)
+  minTrips30d       Int     @default(0)
+  minSpend30d       Decimal @default(0) @db.Decimal(12, 2)
+  feeReductionPct   Float   @default(0) // rider: booking-fee discount; driver: payout bonus
+  maxTripDistanceKm Int     @default(200)
+  heatmapAccess     Boolean @default(false)
+  rewardPct         Float   @default(0) // wallet cashback % on fares
+  isActive          Boolean @default(true)
+
+  @@unique([role, tier])
 }
 
 // ─── Audit Log (Admin actions) ─────────────────────────────

@@ -1,0 +1,170 @@
+/**
+ * courier.tsx — Rider screen for ADR-0019 intra-city courier (COD)
+ *
+ * Send a parcel with optional cash-on-delivery; track its status while a
+ * courier takes, picks up, and delivers it (polling every 4 s).
+ */
+
+import { useQuery } from '@tanstack/react-query';
+import { useState } from 'react';
+import {
+  ActivityIndicator,
+  ScrollView,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
+} from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import { apiRequest } from '../../lib/api-client';
+
+const DEMO_PICKUP = { lat: 36.7538, lng: 3.0588, address: '1 Rue Didouche Mourad, Algiers' };
+const DEMO_DROPOFF = { lat: 36.7739, lng: 3.0886, address: 'Bastion 23, Algiers' };
+
+interface Delivery {
+  id: string;
+  status: string;
+  fare: number;
+  codAmount: number | null;
+  codCollected: boolean;
+  trackingToken: string;
+  pickupAddress: string;
+  dropoffAddress: string;
+  createdAt: string;
+}
+
+const STATUS_LABEL: Record<string, string> = {
+  REQUESTED: 'Waiting for a courier…',
+  ASSIGNED: 'Courier assigned — heading to pickup',
+  PICKED_UP: 'Parcel picked up — on the way',
+  DELIVERED: 'Delivered ✓',
+  CANCELLED: 'Cancelled',
+};
+
+export default function CourierScreen() {
+  const [weight, setWeight] = useState('2');
+  const [cod, setCod] = useState('');
+  const [pickupAddress, setPickupAddress] = useState(DEMO_PICKUP.address);
+  const [dropoffAddress, setDropoffAddress] = useState(DEMO_DROPOFF.address);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const deliveriesQuery = useQuery({
+    queryKey: ['my-deliveries'],
+    queryFn: async () => {
+      const res = await apiRequest<{ deliveries: Delivery[] }>('/deliveries');
+      return res.ok ? res.data.deliveries : [];
+    },
+    refetchInterval: 4000,
+  });
+
+  const send = async () => {
+    setBusy(true);
+    setError(null);
+    const res = await apiRequest<{ delivery: Delivery }>('/deliveries', {
+      method: 'POST',
+      body: {
+        parcelWeightKg: Number(weight) || 1,
+        ...(cod ? { codAmount: Number(cod) } : {}),
+        pickupLat: DEMO_PICKUP.lat,
+        pickupLng: DEMO_PICKUP.lng,
+        pickupAddress,
+        dropoffLat: DEMO_DROPOFF.lat,
+        dropoffLng: DEMO_DROPOFF.lng,
+        dropoffAddress,
+        paymentMethod: 'CASH',
+      },
+    });
+    setBusy(false);
+    if (!res.ok) {
+      setError(res.error ?? 'Failed to create delivery');
+      return;
+    }
+    await deliveriesQuery.refetch();
+  };
+
+  return (
+    <ScrollView className="flex-1 bg-brand-primary" contentContainerClassName="p-lg">
+      <Text className="text-heading1 text-text-inverse mb-sm">Send a Parcel</Text>
+      <Text className="text-body text-text-inverse/70 mb-lg">
+        Intra-city courier with cash-on-delivery. Fare in DA (base 200 + 40/km).
+      </Text>
+
+      {error ? (
+        <View className="bg-status-error/10 rounded-lg p-md mb-md">
+          <Text className="text-bodySmall text-status-error">{error}</Text>
+        </View>
+      ) : null}
+
+      <View className="bg-surface-card rounded-xl p-lg mb-lg border border-border">
+        <Text className="text-heading3 text-text-primary mb-md">Parcel details</Text>
+        <View className="flex-row gap-md mb-md">
+          <View className="flex-1">
+            <Text className="text-caption text-text-tertiary mb-xs">Weight (kg, max 20)</Text>
+            <TextInput
+              className="bg-surface-input rounded-lg px-md py-lg text-body text-text-primary"
+              keyboardType="decimal-pad"
+              value={weight}
+              onChangeText={setWeight}
+            />
+          </View>
+          <View className="flex-1">
+            <Text className="text-caption text-text-tertiary mb-xs">COD amount (DA)</Text>
+            <TextInput
+              className="bg-surface-input rounded-lg px-md py-lg text-body text-text-primary"
+              keyboardType="number-pad"
+              placeholder="Optional"
+              placeholderTextColor="#94A3B8"
+              value={cod}
+              onChangeText={setCod}
+            />
+          </View>
+        </View>
+        <Text className="text-caption text-text-tertiary mb-xs">Pickup address</Text>
+        <TextInput
+          className="bg-surface-input rounded-lg px-md py-lg mb-md text-body text-text-primary"
+          value={pickupAddress}
+          onChangeText={setPickupAddress}
+        />
+        <Text className="text-caption text-text-tertiary mb-xs">Drop-off address</Text>
+        <TextInput
+          className="bg-surface-input rounded-lg px-md py-lg mb-md text-body text-text-primary"
+          value={dropoffAddress}
+          onChangeText={setDropoffAddress}
+        />
+        <TouchableOpacity className="bg-brand-secondary rounded-lg py-lg items-center" onPress={send} disabled={busy}>
+          {busy ? <ActivityIndicator color="#FFFFFF" /> : <Text className="text-button text-text-inverse">Request courier</Text>}
+        </TouchableOpacity>
+      </View>
+
+      <Text className="text-heading3 text-text-inverse mb-md">My deliveries</Text>
+      {(deliveriesQuery.data ?? []).length === 0 ? (
+        <Text className="text-body text-text-inverse/70">No deliveries yet.</Text>
+      ) : (
+        (deliveriesQuery.data ?? []).map((d) => (
+          <View key={d.id} className="bg-surface-card rounded-xl p-lg mb-md border border-border">
+            <View className="flex-row justify-between mb-xs">
+              <Text className="text-body text-text-primary" numberOfLines={1}>
+                {d.pickupAddress} → {d.dropoffAddress}
+              </Text>
+            </View>
+            <View className="flex-row items-center mb-xs">
+              <Ionicons
+                name={d.status === 'DELIVERED' ? 'checkmark-circle' : 'cube-outline'}
+                size={16}
+                color={d.status === 'DELIVERED' ? '#10B981' : '#0EA5E9'}
+              />
+              <Text className="text-bodySmall text-text-secondary ml-sm">
+                {STATUS_LABEL[d.status] ?? d.status}
+              </Text>
+            </View>
+            <Text className="text-caption text-text-tertiary">
+              Fare {d.fare} DA
+              {d.codAmount != null ? ` · COD ${d.codAmount} DA${d.codCollected ? ' collected ✓' : ''}` : ''}
+            </Text>
+          </View>
+        ))
+      )}
+    </ScrollView>
+  );
+}

@@ -1,18 +1,28 @@
 /**
- * (tabs)/earnings.tsx — Driver earnings & wallet.
+ * (tabs)/earnings.tsx — Driver Earnings & Wallet (D3 Panel 1 + Panel 3)
  *
- * Shows the driver wallet balance (earnings accumulate here as 75% of each
- * confirmed cash fare), the ledger of transactions, and a withdrawal form.
+ * Green financial hub: period earnings breakdown (Fares & Earnings), available
+ * balance with payout/withdraw, and the wallet ledger.
  *
- * Endpoints (full paths — driver-mobile api client does not add a prefix):
- *   GET  /api/v1/wallet           — balance + recent transactions
- *   POST /api/v1/wallet/withdraw  — withdraw balance (driver-only)
+ * Endpoints:
+ *   GET  /api/v1/drivers/me/earnings?period=daily|weekly|monthly
+ *   GET  /api/v1/wallet            — balance + recent transactions
+ *   POST /api/v1/wallet/withdraw   — driver-only withdrawal
  */
 
 import { useCallback, useState } from 'react';
-import { View, Text, TextInput, TouchableOpacity, ScrollView, ActivityIndicator, StyleSheet, RefreshControl } from 'react-native';
+import { View, Text, TextInput, TouchableOpacity, ScrollView, ActivityIndicator, RefreshControl } from 'react-native';
 import { useFocusEffect } from 'expo-router';
+import { Ionicons } from '@expo/vector-icons';
 import { api } from '../../lib/api-client';
+
+interface Earnings {
+  period: string;
+  totalEarnings: number;
+  totalTrips: number;
+  totalDistanceMeters: number;
+  avgEarningPerTrip: number;
+}
 
 interface WalletTransaction {
   id: string;
@@ -24,17 +34,32 @@ interface WalletTransaction {
 }
 
 interface Wallet {
-  balance: number;
+  balance: number | string;
   currency: string;
   transactions: WalletTransaction[];
 }
 
+type Period = 'daily' | 'weekly' | 'monthly';
+
+const PERIODS: { id: Period; label: string }[] = [
+  { id: 'daily', label: 'Day' },
+  { id: 'weekly', label: 'Week' },
+  { id: 'monthly', label: 'Month' },
+];
+
+function isDebit(type: string): boolean {
+  return type === 'WITHDRAWAL';
+}
+
 export default function EarningsTab() {
+  const [period, setPeriod] = useState<Period>('daily');
+  const [earnings, setEarnings] = useState<Earnings | null>(null);
   const [wallet, setWallet] = useState<Wallet | null>(null);
   const [amount, setAmount] = useState('');
   const [destination, setDestination] = useState('');
   const [loading, setLoading] = useState(false);
   const [withdrawing, setWithdrawing] = useState(false);
+  const [showWithdraw, setShowWithdraw] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -42,14 +67,16 @@ export default function EarningsTab() {
     setLoading(true);
     setError(null);
     try {
-      const res = await api.get<{ wallet: Wallet }>('/api/v1/wallet');
-      setWallet(res.wallet);
-    } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : 'Failed to load earnings');
+      const [earnRes, walletRes] = await Promise.all([
+        api.get<Earnings>(`/api/v1/drivers/me/earnings?period=${period}`).catch(() => null),
+        api.get<{ wallet: Wallet }>('/api/v1/wallet').catch(() => null),
+      ]);
+      if (earnRes) setEarnings(earnRes);
+      if (walletRes) setWallet(walletRes.wallet);
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [period]);
 
   useFocusEffect(useCallback(() => { void load(); }, [load]));
 
@@ -67,14 +94,16 @@ export default function EarningsTab() {
     setError(null);
     setNotice(null);
     try {
+      const trimmed = destination.trim();
       const res = await api.post<{ wallet: Wallet }>('/api/v1/wallet/withdraw', {
         amount: value,
-        destination: destination.trim() || undefined,
+        ...(trimmed.length > 0 ? { destination: trimmed } : {}),
       });
       setWallet(res.wallet);
       setNotice(`Withdrew $${value.toFixed(2)} successfully`);
       setAmount('');
       setDestination('');
+      setShowWithdraw(false);
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : 'Withdrawal failed');
     } finally {
@@ -83,86 +112,119 @@ export default function EarningsTab() {
   }
 
   const balance = wallet !== null ? Number(wallet.balance) : 0;
-  const currency = wallet?.currency ?? 'USD';
-  // Earnings to date = sum of all TRIP_EARNING ledger rows.
-  const totalEarnings = (wallet?.transactions ?? [])
-    .filter((tx) => tx.type === 'TRIP_EARNING')
-    .reduce((sum, tx) => sum + Number(tx.amount), 0);
+  const transactions = wallet?.transactions ?? [];
 
   return (
     <ScrollView
-      style={styles.container}
-      contentContainerStyle={styles.content}
-      refreshControl={<RefreshControl refreshing={loading} onRefresh={() => void load()} tintColor="#94a3b8" />}
+      className="flex-1 bg-surface-background"
+      contentContainerStyle={{ padding: 16, paddingTop: 56, paddingBottom: 40 }}
+      refreshControl={<RefreshControl refreshing={loading} onRefresh={() => void load()} tintColor="#10B981" />}
     >
-      <Text style={styles.title}>Earnings</Text>
+      <Text className="text-heading1 text-text-primary mb-lg">Earnings</Text>
 
-      {/* Balance card */}
-      <View style={styles.balanceCard}>
-        <Text style={styles.balanceLabel}>Available balance</Text>
-        <Text style={styles.balanceAmount}>
-          ${balance.toFixed(2)} <Text style={styles.balanceCurrency}>{currency}</Text>
-        </Text>
-        <Text style={styles.earningsMeta}>Earned to date: ${totalEarnings.toFixed(2)}</Text>
+      {/* Period selector (Day / Week / Month) */}
+      <View className="flex-row bg-surface-input rounded-lg p-xs mb-lg">
+        {PERIODS.map((p) => (
+          <TouchableOpacity
+            key={p.id}
+            className={`flex-1 py-sm rounded-md items-center ${period === p.id ? 'bg-brand-secondary' : ''}`}
+            onPress={() => setPeriod(p.id)}
+          >
+            <Text className={`text-button ${period === p.id ? 'text-text-inverse' : 'text-text-secondary'}`}>{p.label}</Text>
+          </TouchableOpacity>
+        ))}
       </View>
 
-      {/* Withdrawal */}
-      <View style={styles.card}>
-        <Text style={styles.cardTitle}>Withdraw</Text>
-        <Text style={styles.label}>Amount</Text>
-        <TextInput style={styles.input} value={amount} onChangeText={setAmount} keyboardType="numeric" placeholder="0.00" placeholderTextColor="#64748b" />
-        <Text style={styles.label}>Destination (optional)</Text>
-        <TextInput style={styles.input} value={destination} onChangeText={setDestination} placeholder="e.g. bank / CCP account" placeholderTextColor="#64748b" />
-        <TouchableOpacity style={styles.button} onPress={withdraw} disabled={withdrawing}>
-          {withdrawing ? <ActivityIndicator color="#fff" /> : <Text style={styles.buttonText}>Withdraw</Text>}
+      {/* Available balance card */}
+      <View className="bg-brand-secondary rounded-xl p-xl mb-lg">
+        <Text className="text-caption text-text-inverse">Available balance</Text>
+        <Text className="text-display text-text-inverse mt-xs">${balance.toFixed(2)}</Text>
+        <TouchableOpacity
+          className="bg-text-inverse rounded-lg py-md items-center mt-lg"
+          onPress={() => setShowWithdraw((v) => !v)}
+        >
+          <Text className="text-button text-brand-secondary">{showWithdraw ? 'Cancel' : 'Request Payout'}</Text>
         </TouchableOpacity>
       </View>
 
-      {error !== null && <Text style={styles.error}>{error}</Text>}
-      {notice !== null && <Text style={styles.notice}>{notice}</Text>}
+      {/* Withdraw form */}
+      {showWithdraw && (
+        <View className="bg-surface-card rounded-xl p-lg mb-lg border border-border">
+          <Text className="text-heading3 text-text-primary mb-md">Withdraw to bank</Text>
+          <Text className="text-caption text-text-secondary mb-xs">Amount</Text>
+          <TextInput
+            className="bg-surface-input rounded-lg px-md py-md text-body text-text-primary mb-md"
+            value={amount}
+            onChangeText={setAmount}
+            keyboardType="numeric"
+            placeholder="0.00"
+            placeholderTextColor="#94A3B8"
+          />
+          <Text className="text-caption text-text-secondary mb-xs">Destination (optional)</Text>
+          <TextInput
+            className="bg-surface-input rounded-lg px-md py-md text-body text-text-primary mb-md"
+            value={destination}
+            onChangeText={setDestination}
+            placeholder="e.g. bank / CCP account"
+            placeholderTextColor="#94A3B8"
+          />
+          <TouchableOpacity className="bg-brand-secondary rounded-lg py-md items-center" onPress={withdraw} disabled={withdrawing}>
+            {withdrawing ? <ActivityIndicator color="#fff" /> : <Text className="text-button text-text-inverse">Withdraw</Text>}
+          </TouchableOpacity>
+        </View>
+      )}
+
+      {error !== null && <Text className="text-bodySmall text-status-error mb-md text-center">{error}</Text>}
+      {notice !== null && <Text className="text-bodySmall text-status-success mb-md text-center">{notice}</Text>}
+
+      {/* Fares & Earnings breakdown */}
+      <Text className="text-heading3 text-text-primary mb-md">Fares &amp; Earnings</Text>
+      <View className="bg-surface-card rounded-xl p-lg mb-lg border border-border">
+        {earnings === null ? (
+          <ActivityIndicator color="#10B981" />
+        ) : (
+          <>
+            <BreakdownRow label="Total earnings" value={`$${Number(earnings.totalEarnings).toFixed(2)}`} bold />
+            <BreakdownRow label="Completed trips" value={String(earnings.totalTrips)} />
+            <BreakdownRow label="Distance" value={`${(Number(earnings.totalDistanceMeters) / 1000).toFixed(1)} km`} />
+            <BreakdownRow label="Avg / trip" value={`$${Number(earnings.avgEarningPerTrip).toFixed(2)}`} last />
+          </>
+        )}
+      </View>
 
       {/* Ledger */}
-      <Text style={styles.sectionTitle}>Transaction history</Text>
-      {(wallet === null || wallet.transactions.length === 0) && <Text style={styles.empty}>No transactions yet.</Text>}
-      {wallet?.transactions.slice(0, 20).map((tx) => (
-        <View key={tx.id} style={styles.row}>
-          <View style={styles.rowLeft}>
-            <Text style={styles.rowType}>{tx.type.replace(/_/g, ' ')}</Text>
-            <Text style={styles.rowMeta}>{tx.description ?? new Date(tx.createdAt).toLocaleString()}</Text>
+      <Text className="text-heading3 text-text-primary mb-md">Payout history</Text>
+      {transactions.length === 0 ? (
+        <Text className="text-bodySmall text-text-tertiary">No transactions yet.</Text>
+      ) : (
+        transactions.slice(0, 20).map((tx) => (
+          <View key={tx.id} className="bg-surface-card rounded-lg p-md mb-sm border border-border flex-row items-center">
+            <View
+              className={`w-9 h-9 rounded-full items-center justify-center mr-md ${isDebit(tx.type) ? 'bg-status-warning/15' : 'bg-status-success/15'}`}
+            >
+              <Ionicons name={isDebit(tx.type) ? 'arrow-up' : 'arrow-down'} size={16} color={isDebit(tx.type) ? '#F59E0B' : '#10B981'} />
+            </View>
+            <View className="flex-1">
+              <Text className="text-bodySmall text-text-primary">{tx.type.replace(/_/g, ' ')}</Text>
+              <Text className="text-caption text-text-tertiary" numberOfLines={1}>
+                {tx.description ?? new Date(tx.createdAt).toLocaleDateString()}
+              </Text>
+            </View>
+            <Text className={`text-body ${isDebit(tx.type) ? 'text-status-warning' : 'text-status-success'}`}>
+              {isDebit(tx.type) ? '-' : '+'}${Number(tx.amount).toFixed(2)}
+            </Text>
           </View>
-          <Text style={[styles.rowAmount, tx.type === 'WITHDRAWAL' ? styles.rowDebit : styles.rowCredit]}>
-            {tx.type === 'WITHDRAWAL' ? '-' : '+'}${Number(tx.amount).toFixed(2)}
-          </Text>
-        </View>
-      ))}
+        ))
+      )}
     </ScrollView>
   );
 }
 
-const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#0f172a' },
-  content: { padding: 16 },
-  title: { fontSize: 24, fontWeight: 'bold', color: '#f1f5f9', marginBottom: 16 },
-  balanceCard: { backgroundColor: '#064e3b', borderRadius: 12, padding: 20, marginBottom: 16 },
-  balanceLabel: { color: '#34d399', fontSize: 13 },
-  balanceAmount: { color: '#10b981', fontSize: 36, fontWeight: 'bold', marginTop: 6 },
-  balanceCurrency: { color: '#6ee7b7', fontSize: 16 },
-  earningsMeta: { color: '#6ee7b7', fontSize: 13, marginTop: 8 },
-  card: { backgroundColor: '#1e293b', borderRadius: 12, padding: 16, marginBottom: 12 },
-  cardTitle: { color: '#f1f5f9', fontSize: 16, fontWeight: '700', marginBottom: 6 },
-  label: { fontSize: 12, color: '#94a3b8', marginBottom: 4, marginTop: 8 },
-  input: { backgroundColor: '#0f172a', color: '#f1f5f9', borderRadius: 8, padding: 12, fontSize: 14 },
-  button: { backgroundColor: '#10b981', borderRadius: 10, padding: 14, alignItems: 'center', marginTop: 14 },
-  buttonText: { color: '#fff', fontSize: 15, fontWeight: '600' },
-  error: { color: '#ef4444', fontSize: 14, marginTop: 8, textAlign: 'center' },
-  notice: { color: '#10b981', fontSize: 13, marginTop: 8, textAlign: 'center' },
-  sectionTitle: { color: '#cbd5e1', fontSize: 14, fontWeight: '600', marginTop: 20, marginBottom: 8 },
-  empty: { color: '#64748b', fontSize: 13 },
-  row: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', backgroundColor: '#1e293b', borderRadius: 10, padding: 12, marginBottom: 8 },
-  rowLeft: { flex: 1, paddingRight: 8 },
-  rowType: { color: '#e2e8f0', fontSize: 13, fontWeight: '600' },
-  rowMeta: { color: '#94a3b8', fontSize: 12, marginTop: 2 },
-  rowAmount: { fontSize: 14, fontWeight: '600' },
-  rowCredit: { color: '#10b981' },
-  rowDebit: { color: '#f59e0b' },
-});
+function BreakdownRow({ label, value, bold, last }: { label: string; value: string; bold?: boolean; last?: boolean }) {
+  return (
+    <View className={`flex-row justify-between py-sm ${last ? '' : 'border-b border-border'}`}>
+      <Text className={`${bold ? 'text-body text-text-primary' : 'text-bodySmall text-text-secondary'}`}>{label}</Text>
+      <Text className={`${bold ? 'text-heading3 text-brand-secondary' : 'text-bodySmall text-text-primary'}`}>{value}</Text>
+    </View>
+  );
+}

@@ -1,62 +1,241 @@
 'use client';
-/**
- * A-005 Driver Verification Queue
- * Pending documents table with approve/reject actions.
- */
-import { useEffect, useState } from 'react';
 
-interface Doc {
-  id: string; type: string; status: string; fileUrl: string;
-  driver: { user: { fullName: string; email: string } };
+import { useState } from 'react';
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { Search, FileCheck2, ZoomIn, ZoomOut } from 'lucide-react';
+import { api } from '@/lib/api-client';
+import { Table, THead, TBody, TR, TH, TD } from '@/components/ui/table';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Modal } from '@/components/ui/overlay';
+import { Pagination } from '@/components/ui/pagination';
+import { EmptyState, ErrorState, TableSkeleton } from '@/components/ui/state-views';
+import { useToast } from '@/components/ui/toast';
+
+/**
+ * A-005 Verification Queue — 1785335023.png
+ * Status-badged document table + Document Viewer modal (zoom, approve/reject w/ reason).
+ */
+
+interface QueueDoc {
+  id: string;
+  type: string;
+  status: string;
+  fileUrl: string;
   createdAt: string;
+  driver: { id: string; user: { fullName: string; email: string } };
+}
+
+interface QueueResponse {
+  documents: QueueDoc[];
+  total: number;
+  page: number;
+  limit: number;
+}
+
+const LIMIT = 10;
+
+function docStatusVariant(s: string): 'warning' | 'info' | 'success' | 'danger' | 'neutral' {
+  if (s === 'PENDING') return 'warning';
+  if (s === 'UNDER_REVIEW') return 'info';
+  if (s === 'APPROVED') return 'success';
+  if (s === 'REJECTED') return 'danger';
+  return 'neutral';
+}
+
+function docTypeLabel(t: string): string {
+  return t.replace(/_/g, ' ').toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
 export default function VerificationPage() {
-  const [docs, setDocs] = useState<Doc[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [rejectReason, setRejectReason] = useState<Record<string, string>>({});
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const [page, setPage] = useState(1);
+  const [status, setStatus] = useState('PENDING');
+  const [search, setSearch] = useState('');
+  const [viewing, setViewing] = useState<QueueDoc | null>(null);
+  const [zoom, setZoom] = useState(1);
+  const [rejecting, setRejecting] = useState(false);
+  const [rejectReason, setRejectReason] = useState('');
 
-  useEffect(() => {
-    fetch('/api/v1/verification/queue', { headers: { Authorization: `Bearer ${localStorage.getItem('accessToken')}` } })
-      .then(r => r.json()).then(d => { setDocs(d.documents || []); setLoading(false); })
-      .catch(() => setLoading(false));
-  }, []);
+  const { data, isLoading, error, refetch } = useQuery({
+    queryKey: ['verification-queue', page, status],
+    queryFn: () => api.get<QueueResponse>(`/api/v1/verification/queue?status=${status}&page=${page}&limit=${LIMIT}`),
+  });
 
-  const approve = async (id: string) => {
-    await fetch(`/api/v1/verification/${id}/approve`, { method: 'POST', headers: { Authorization: `Bearer ${localStorage.getItem('accessToken')}` } });
-    setDocs(prev => prev.filter(d => d.id !== id));
-  };
+  const invalidate = () => qc.invalidateQueries({ queryKey: ['verification-queue'] });
 
-  const reject = async (id: string) => {
-    const reason = rejectReason[id] || 'Document does not meet requirements';
-    await fetch(`/api/v1/verification/${id}/reject`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${localStorage.getItem('accessToken')}` }, body: JSON.stringify({ reason }) });
-    setDocs(prev => prev.filter(d => d.id !== id));
-  };
+  const approve = useMutation({
+    mutationFn: (id: string) => api.post(`/api/v1/verification/${id}/approve`),
+    onSuccess: () => { invalidate(); closeViewer(); toast('Document approved'); },
+    onError: () => toast('Approval failed', 'error'),
+  });
 
-  if (loading) return <div className="p-8 text-gray-500">Loading...</div>;
+  const reject = useMutation({
+    mutationFn: ({ id, reason }: { id: string; reason: string }) => api.post(`/api/v1/verification/${id}/reject`, { reason }),
+    onSuccess: () => { invalidate(); closeViewer(); toast('Document rejected'); },
+    onError: () => toast('Rejection failed', 'error'),
+  });
+
+  function openViewer(doc: QueueDoc) {
+    setViewing(doc);
+    setZoom(1);
+    setRejecting(false);
+    setRejectReason('');
+  }
+
+  function closeViewer() {
+    setViewing(null);
+    setRejecting(false);
+    setRejectReason('');
+  }
+
+  const docs = (data?.documents ?? []).filter((d) =>
+    !search || d.driver.user.fullName.toLowerCase().includes(search.toLowerCase())
+  );
+  const pages = data ? Math.max(1, Math.ceil(data.total / LIMIT)) : 1;
+  const pendingCount = data && status === 'PENDING' ? data.total : null;
 
   return (
-    <div className="p-8">
-      <h1 className="text-2xl font-bold mb-6">Driver Verification Queue</h1>
-      {docs.length === 0 ? (
-        <p className="text-gray-500">No pending documents. All caught up! ✓</p>
+    <div className="space-y-4 p-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold">Verification Queue</h1>
+          <p className="mt-1 text-sm text-slate-500">
+            {pendingCount !== null ? `${pendingCount} documents pending review` : 'Review driver documents'}
+          </p>
+        </div>
+        <div className="flex gap-2">
+          <div className="relative">
+            <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+            <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search driver…" className="w-56 pl-9" />
+          </div>
+          <select
+            className="h-10 rounded-md border border-slate-300 bg-white px-3 text-sm dark:border-slate-600 dark:bg-slate-800"
+            value={status}
+            onChange={(e) => { setStatus(e.target.value); setPage(1); }}
+          >
+            <option value="PENDING">Pending</option>
+            <option value="UNDER_REVIEW">Under Review</option>
+            <option value="APPROVED">Approved</option>
+            <option value="REJECTED">Rejected</option>
+          </select>
+        </div>
+      </div>
+
+      {error ? (
+        <ErrorState title="Failed to load queue" onRetry={() => refetch()} className="rounded-lg border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-800" />
       ) : (
-        <div className="space-y-4">
-          {docs.map(doc => (
-            <div key={doc.id} className="bg-white rounded-lg border p-4 flex items-center justify-between">
-              <div>
-                <p className="font-medium">{doc.driver?.user?.fullName || 'Unknown'}</p>
-                <p className="text-sm text-gray-500">{doc.type.replace(/_/g, ' ')} · {new Date(doc.createdAt).toLocaleDateString()}</p>
-                <a href={doc.fileUrl} target="_blank" className="text-sm text-blue-600 underline">View Document</a>
-              </div>
-              <div className="flex gap-2">
-                <button onClick={() => approve(doc.id)} className="px-4 py-2 bg-green-600 text-white rounded-md text-sm hover:bg-green-700">Approve</button>
-                <button onClick={() => reject(doc.id)} className="px-4 py-2 bg-red-600 text-white rounded-md text-sm hover:bg-red-700">Reject</button>
-              </div>
+        <div className="rounded-lg border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-800/40">
+          {isLoading ? (
+            <TableSkeleton rows={6} cols={4} />
+          ) : docs.length === 0 ? (
+            <EmptyState icon={<FileCheck2 size={26} />} title="All caught up" description={`No ${status.toLowerCase()} documents.`} />
+          ) : (
+            <div className="p-4">
+              <Table>
+                <THead>
+                  <TR><TH>Driver</TH><TH>Document</TH><TH>Submitted</TH><TH>Status</TH><TH /></TR>
+                </THead>
+                <TBody>
+                  {docs.map((doc) => (
+                    <TR key={doc.id} className="cursor-pointer" onClick={() => openViewer(doc)}>
+                      <TD>
+                        <p className="font-medium">{doc.driver.user.fullName}</p>
+                        <p className="text-xs text-slate-400">{doc.driver.user.email}</p>
+                      </TD>
+                      <TD>{docTypeLabel(doc.type)}</TD>
+                      <TD className="text-xs text-slate-500">{new Date(doc.createdAt).toLocaleString()}</TD>
+                      <TD><Badge variant={docStatusVariant(doc.status)}>{doc.status.replace(/_/g, ' ')}</Badge></TD>
+                      <TD>
+                        <Button size="sm" variant="outline" onClick={(e) => { e.stopPropagation(); openViewer(doc); }}>
+                          Review
+                        </Button>
+                      </TD>
+                    </TR>
+                  ))}
+                </TBody>
+              </Table>
+              <Pagination page={page} pages={pages} onPageChange={setPage} />
             </div>
-          ))}
+          )}
         </div>
       )}
+
+      {/* Document Viewer Modal */}
+      <Modal
+        open={!!viewing}
+        onClose={closeViewer}
+        title={viewing ? `${docTypeLabel(viewing.type)} — ${viewing.driver.user.fullName}` : ''}
+        className="max-w-2xl"
+      >
+        {viewing && (
+          <div className="space-y-4">
+            {/* Zoomable document preview */}
+            <div className="relative overflow-hidden rounded-lg border border-slate-200 bg-slate-100 dark:border-slate-700 dark:bg-slate-800" style={{ height: 320 }}>
+              <div className="absolute right-2 top-2 z-10 flex gap-1">
+                <button onClick={() => setZoom((z) => Math.max(0.5, z - 0.25))} className="rounded-md bg-white/90 p-1.5 shadow hover:bg-white dark:bg-slate-700/90" aria-label="Zoom out">
+                  <ZoomOut size={16} />
+                </button>
+                <button onClick={() => setZoom((z) => Math.min(3, z + 0.25))} className="rounded-md bg-white/90 p-1.5 shadow hover:bg-white dark:bg-slate-700/90" aria-label="Zoom in">
+                  <ZoomIn size={16} />
+                </button>
+              </div>
+              <div className="flex h-full items-center justify-center overflow-auto">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={viewing.fileUrl}
+                  alt={docTypeLabel(viewing.type)}
+                  style={{ transform: `scale(${zoom})`, transition: 'transform 150ms ease-out' }}
+                  className="max-h-full max-w-full object-contain"
+                  onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }}
+                />
+                <a href={viewing.fileUrl} target="_blank" rel="noreferrer" className="absolute bottom-2 left-2 text-xs text-sky-600 underline dark:text-sky-400">
+                  Open original ↗
+                </a>
+              </div>
+            </div>
+
+            {/* Reject reason */}
+            {rejecting && (
+              <div>
+                <label className="mb-1 block text-sm font-medium">Reject reason — please specify policy violation</label>
+                <Input
+                  value={rejectReason}
+                  onChange={(e) => setRejectReason(e.target.value)}
+                  placeholder="e.g. Document expired / photo unreadable…"
+                  autoFocus
+                />
+              </div>
+            )}
+
+            {/* Actions */}
+            <div className="flex justify-end gap-2">
+              {rejecting ? (
+                <>
+                  <Button variant="outline" size="sm" onClick={() => setRejecting(false)}>Cancel</Button>
+                  <Button
+                    variant="danger"
+                    size="sm"
+                    disabled={rejectReason.trim().length < 5 || reject.isPending}
+                    onClick={() => reject.mutate({ id: viewing.id, reason: rejectReason.trim() })}
+                  >
+                    Confirm rejection
+                  </Button>
+                </>
+              ) : (
+                <>
+                  <Button variant="outline" size="sm" onClick={() => setRejecting(true)}>Reject</Button>
+                  <Button size="sm" disabled={approve.isPending || viewing.status === 'APPROVED'} onClick={() => approve.mutate(viewing.id)}>
+                    Approve
+                  </Button>
+                </>
+              )}
+            </div>
+          </div>
+        )}
+      </Modal>
     </div>
   );
 }

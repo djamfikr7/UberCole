@@ -57,14 +57,21 @@ export function setupSocketHandlers(io: SocketIOServer, prisma: PrismaClient, re
 
     // --- Driver: location updates ---
     socket.on('driver:location', async (data: { lat: number; lng: number; heading?: number }) => {
-      // Validate
-      if (typeof data.lat !== 'number' || typeof data.lng !== 'number') return;
+      try {
+        // Validate
+        if (typeof data.lat !== 'number' || typeof data.lng !== 'number') return;
 
       // Cache in Redis for nearby queries
       await redis.geoadd('drivers:locations', data.lng, data.lat, userId);
       if (data.heading !== undefined) {
         await redis.hset(`driver:${userId}`, 'heading', String(data.heading));
       }
+      // Persist position so dispatcher/analytics have coordinates even when
+      // no live socket is streaming (the map and driver detail render from DB).
+      await prisma.driverProfile.updateMany({
+        where: { userId },
+        data: { currentLat: data.lat, currentLng: data.lng },
+      });
 
       // Broadcast to dispatchers and active trip riders
       socket.to('role:DISPATCHER').emit('driver:location', {
@@ -87,25 +94,42 @@ export function setupSocketHandlers(io: SocketIOServer, prisma: PrismaClient, re
           heading: data.heading,
         });
       }
+      } catch (err) {
+        logger.error({ userId, err: (err as Error).message }, 'driver:location failed');
+      }
     });
 
     // --- Driver: go online / offline ---
-    socket.on('driver:status', async (status: 'ONLINE' | 'OFFLINE') => {
-      await prisma.driverProfile.updateMany({
-        where: { userId },
-        data: { status },
-      });
+    // Accepts either the raw string ('ONLINE' | 'OFFLINE') or the app's
+    // object form ({ status }). Invalid payloads are ignored — a payload
+    // bug must never crash the process (unhandled rejection in a socket
+    // handler exits Node).
+    socket.on('driver:status', async (payload: unknown) => {
+      try {
+        const status =
+          typeof payload === 'string'
+            ? payload
+            : (payload as { status?: string } | null)?.status;
+        if (status !== 'ONLINE' && status !== 'OFFLINE') return;
 
-      if (status === 'OFFLINE') {
-        await redis.zrem('drivers:locations', userId);
+        await prisma.driverProfile.updateMany({
+          where: { userId },
+          data: { status },
+        });
+
+        if (status === 'OFFLINE') {
+          await redis.zrem('drivers:locations', userId);
+        }
+
+        socket.to('role:DISPATCHER').emit('driver:status', {
+          driverId: userId,
+          status,
+        });
+
+        logger.info({ userId, status }, 'Driver status changed');
+      } catch (err) {
+        logger.error({ userId, err: (err as Error).message }, 'driver:status failed');
       }
-
-      socket.to('role:DISPATCHER').emit('driver:status', {
-        driverId: userId,
-        status,
-      });
-
-      logger.info({ userId, status }, 'Driver status changed');
     });
 
     // --- Driver: accept a trip offer ---

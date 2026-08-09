@@ -204,5 +204,9 @@ sequenceDiagram
 - [[modules/Trips]] — Trip lifecycle
 - [[modules/Realtime]] — Realtime infrastructure deep dive
 - [[modules/Matching]] — Matching engine architecture
+- [[modules/Communications]] — In-trip chat, voice calls, AI assist, SOS (P02)
+- [[modules/LoyaltyTiers]] — Tiered privileges for riders & drivers (P04)
+- [[modules/ServiceVerticals]] — Courier/food/grocery/roadside/fleet verticals
+- [[MapsServiceProposal]] — Free maps replacement (ADR-0020)
 - [[Scalability]] — Scaling strategy
 - [[Deployment]] — Docker Compose and deployment

@@ -1,0 +1,12 @@
+-- Reconstructed from live database (parallel checkout migration record).
+--
+-- 2026-08-08 reconciliation: the parallel checkout's raw functional GIST
+-- index `DriverProfile_currentLocation_gist_idx`
+--   (st_setsrid(st_makepoint(currentLng, currentLat), 4326)::geography)
+-- cannot be expressed in the Prisma datamodel. It was dropped from the live
+-- database so `prisma migrate dev` sees zero drift; recreate via raw SQL
+-- when PostGIS-based geo queries are implemented (geo queries today use
+-- Redis GEO, not PostGIS).
+--
+-- This migration is intentionally a no-op.
+SELECT 1;

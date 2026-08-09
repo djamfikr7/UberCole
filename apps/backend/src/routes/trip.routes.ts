@@ -11,12 +11,13 @@
 
 import type { FastifyInstance, FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
-import { calculateFareEstimate } from '../services/pricing.service.js';
+import { calculateFareEstimate, haversineDistance } from '../services/pricing.service.js';
 import { validatePromo, lockPromoForUser } from '../services/promotions.service.js';
 import { chargeTrip } from '../services/payments.service.js';
 import { checkAndApplyAutoSuspension } from '../services/driver-suspension.service.js';
 import { notifyUser } from '../services/notification.service.js';
 import { registerDemand, removeDemand } from '../services/surge.service.js';
+import { computeUserTier } from './loyalty.routes.js';
 import type { VehicleType } from '@prisma/client';
 
 // ─── Zod Schemas ────────────────────────────────────────────
@@ -89,6 +90,28 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       where: { riderId, status: 'COMPLETED' },
     });
 
+    // Tier privileges (P04): max trip distance gate + booking-fee reduction
+    const tierInfo = await computeUserTier(prisma, riderId, 'RIDER');
+    const tierBenefits = tierInfo.benefits as {
+      feeReductionPct: number;
+      maxTripDistanceKm: number;
+      rewardPct: number;
+      heatmapAccess: boolean;
+    };
+    const distanceKm =
+      haversineDistance(data.pickupLat, data.pickupLng, data.destinationLat, data.destinationLng) / 1000;
+    if (distanceKm > Number(tierBenefits.maxTripDistanceKm)) {
+      return reply.status(403).send({
+        error: 'TRIP_DISTANCE_EXCEEDS_TIER',
+        message: `Trips longer than ${tierBenefits.maxTripDistanceKm} km require a higher tier`,
+        details: {
+          allowedKm: Number(tierBenefits.maxTripDistanceKm),
+          requestedKm: Math.round(distanceKm * 100) / 100,
+          currentTier: tierInfo.tier,
+        },
+      });
+    }
+
     // Compute fare using pricing service (includes surge, booking fee, night surcharge)
     const fareResult = await calculateFareEstimate(prisma, {
       pickupLat: data.pickupLat,
@@ -97,6 +120,7 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       destinationLng: data.destinationLng,
       vehicleType: data.vehicleType as VehicleType,
       riderTripCount,
+      bookingFeeDiscountPct: Number(tierBenefits.feeReductionPct),
       redis,
     });
 
@@ -176,6 +200,10 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
         breakdown: fareResult.breakdown,
         surge: fareResult.surgeMultiplier,
         promoDiscount,
+      },
+      tier: {
+        name: tierInfo.tier,
+        benefits: tierBenefits,
       },
       message: 'Searching for available drivers...',
     });

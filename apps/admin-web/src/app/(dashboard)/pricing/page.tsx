@@ -1,98 +1,257 @@
 'use client';
-/**
- * A-006 Pricing Configuration
- * Manage base fare, per-km, per-min rates by vehicle type + city.
- */
-import { useEffect, useState } from 'react';
 
-interface PricingConfig {
+import { useState } from 'react';
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { Loader2, Pencil, Plus } from 'lucide-react';
+import { api } from '@/lib/api-client';
+import { Table, THead, TBody, TR, TH, TD } from '@/components/ui/table';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Modal } from '@/components/ui/overlay';
+import { EmptyState, ErrorState, TableSkeleton } from '@/components/ui/state-views';
+import { useToast } from '@/components/ui/toast';
+
+/**
+ * A-006 Pricing & Surge Editor — 1785335023.png
+ * Per-vehicle-type fare rules; sliders update the surge cap in real time.
+ */
+
+interface PricingRule {
   id: string;
   vehicleType: string;
-  city: string;
-  baseFare: number;
-  perKm: number;
-  perMinute: number;
-  minimumFare: number;
-  cancellationFee: number;
+  baseFare: string; // Decimal → string
+  perKmRate: string;
+  perMinRate: string;
+  minFare: string;
+  bookingFee: string;
+  cancellationFee: string;
+  surgeEnabled: boolean;
+  maxSurgeMultiplier: number;
   isActive: boolean;
 }
 
+interface RuleForm {
+  vehicleType: string;
+  baseFare: string;
+  perKmRate: string;
+  perMinRate: string;
+  minFare: string;
+  bookingFee: string;
+  cancellationFee: string;
+  surgeEnabled: boolean;
+  maxSurgeMultiplier: number;
+}
+
+const VEHICLE_TYPES = ['ECONOMY', 'COMFORT', 'PREMIUM', 'XL', 'LUX', 'BIKE'];
+
+const EMPTY_FORM: RuleForm = {
+  vehicleType: 'ECONOMY', baseFare: '100', perKmRate: '30', perMinRate: '5',
+  minFare: '150', bookingFee: '0', cancellationFee: '50', surgeEnabled: true, maxSurgeMultiplier: 3,
+};
+
+function toForm(r: PricingRule): RuleForm {
+  return {
+    vehicleType: r.vehicleType,
+    baseFare: Number(r.baseFare).toString(),
+    perKmRate: Number(r.perKmRate).toString(),
+    perMinRate: Number(r.perMinRate).toString(),
+    minFare: Number(r.minFare).toString(),
+    bookingFee: Number(r.bookingFee).toString(),
+    cancellationFee: Number(r.cancellationFee).toString(),
+    surgeEnabled: r.surgeEnabled,
+    maxSurgeMultiplier: r.maxSurgeMultiplier,
+  };
+}
+
+function money(v: string | number): string {
+  return `${Number(v).toFixed(2)} DZD`;
+}
+
 export default function PricingPage() {
-  const [configs, setConfigs] = useState<PricingConfig[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [editing, setEditing] = useState<PricingConfig | null>(null);
-  const [form, setForm] = useState({ vehicleType: 'STANDARD', city: 'Algiers', baseFare: 100, perKm: 30, perMinute: 5, minimumFare: 150, cancellationFee: 50 });
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const [editing, setEditing] = useState<{ id: string | null; form: RuleForm } | null>(null);
 
-  useEffect(() => {
-    fetch('/api/v1/admin/pricing', { headers: { Authorization: `Bearer ${localStorage.getItem('accessToken')}` } })
-      .then(r => r.json()).then(d => { setConfigs(d.configs || []); setLoading(false); })
-      .catch(() => setLoading(false));
-  }, []);
+  const { data, isLoading, error, refetch } = useQuery({
+    queryKey: ['pricing-rules'],
+    queryFn: () => api.get<{ rules: PricingRule[] }>('/api/v1/pricing/rules'),
+  });
 
-  const save = async () => {
-    const method = editing ? 'PUT' : 'POST';
-    const url = editing ? `/api/v1/admin/pricing/${editing.id}` : '/api/v1/admin/pricing';
-    await fetch(url, {
-      method,
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${localStorage.getItem('accessToken')}` },
-      body: JSON.stringify(form),
-    });
-    setEditing(null);
-    window.location.reload();
-  };
+  const save = useMutation({
+    mutationFn: ({ id, form }: { id: string | null; form: RuleForm }) => {
+      const body = {
+        vehicleType: form.vehicleType,
+        baseFare: parseFloat(form.baseFare),
+        perKmRate: parseFloat(form.perKmRate),
+        perMinRate: parseFloat(form.perMinRate),
+        minFare: parseFloat(form.minFare),
+        bookingFee: parseFloat(form.bookingFee),
+        cancellationFee: parseFloat(form.cancellationFee),
+        surgeEnabled: form.surgeEnabled,
+        maxSurgeMultiplier: form.maxSurgeMultiplier,
+      };
+      return id ? api.put(`/api/v1/pricing/rules/${id}`, body) : api.post('/api/v1/pricing/rules', body);
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['pricing-rules'] });
+      setEditing(null);
+      toast('Pricing rule saved');
+    },
+    onError: () => toast('Save failed', 'error'),
+  });
 
-  const startEdit = (c: PricingConfig) => {
-    setEditing(c);
-    setForm({ vehicleType: c.vehicleType, city: c.city, baseFare: c.baseFare, perKm: c.perKm, perMinute: c.perMinute, minimumFare: c.minimumFare, cancellationFee: c.cancellationFee });
-  };
+  const rules = data?.rules ?? [];
+  const f = editing?.form;
 
-  if (loading) return <div className="p-8 text-gray-500">Loading...</div>;
+  function setField<K extends keyof RuleForm>(key: K, value: RuleForm[K]) {
+    setEditing((prev) => (prev ? { ...prev, form: { ...prev.form, [key]: value } } : prev));
+  }
 
   return (
-    <div className="p-8">
-      <h1 className="text-2xl font-bold mb-6">Pricing Configuration</h1>
-
-      {/* Edit/Create form */}
-      <div className="bg-white rounded-lg border p-4 mb-6 grid grid-cols-4 gap-4">
-        <select className="border rounded px-3 py-2" value={form.vehicleType} onChange={e => setForm({ ...form, vehicleType: e.target.value })}>
-          <option value="STANDARD">Standard</option>
-          <option value="COMFORT">Comfort</option>
-          <option value="PREMIUM">Premium</option>
-          <option value="XL">XL</option>
-        </select>
-        <input className="border rounded px-3 py-2" placeholder="City" value={form.city} onChange={e => setForm({ ...form, city: e.target.value })} />
-        <input className="border rounded px-3 py-2" type="number" placeholder="Base Fare" value={form.baseFare} onChange={e => setForm({ ...form, baseFare: +e.target.value })} />
-        <input className="border rounded px-3 py-2" type="number" placeholder="Per KM" value={form.perKm} onChange={e => setForm({ ...form, perKm: +e.target.value })} />
-        <input className="border rounded px-3 py-2" type="number" placeholder="Per Minute" value={form.perMinute} onChange={e => setForm({ ...form, perMinute: +e.target.value })} />
-        <input className="border rounded px-3 py-2" type="number" placeholder="Min Fare" value={form.minimumFare} onChange={e => setForm({ ...form, minimumFare: +e.target.value })} />
-        <input className="border rounded px-3 py-2" type="number" placeholder="Cancel Fee" value={form.cancellationFee} onChange={e => setForm({ ...form, cancellationFee: +e.target.value })} />
-        <button onClick={save} className="px-4 py-2 bg-blue-600 text-white rounded-md text-sm">{editing ? 'Update' : 'Create'}</button>
+    <div className="space-y-4 p-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold">Pricing & Surge</h1>
+          <p className="mt-1 text-sm text-slate-500">Fare structure per vehicle type</p>
+        </div>
+        <Button size="sm" onClick={() => setEditing({ id: null, form: EMPTY_FORM })}>
+          <Plus size={14} /> New Rule
+        </Button>
       </div>
 
-      <table className="w-full bg-white rounded-lg border">
-        <thead className="bg-gray-50 text-left text-sm text-gray-600">
-          <tr>
-            <th className="p-3">Vehicle</th><th className="p-3">City</th><th className="p-3">Base</th>
-            <th className="p-3">/km</th><th className="p-3">/min</th><th className="p-3">Min Fare</th>
-            <th className="p-3">Cancel Fee</th><th className="p-3">Status</th><th className="p-3">Actions</th>
-          </tr>
-        </thead>
-        <tbody>
-          {configs.map(c => (
-            <tr key={c.id} className="border-t">
-              <td className="p-3 font-medium">{c.vehicleType}</td>
-              <td className="p-3">{c.city}</td>
-              <td className="p-3">{c.baseFare} DZD</td>
-              <td className="p-3">{c.perKm} DZD</td>
-              <td className="p-3">{c.perMinute} DZD</td>
-              <td className="p-3">{c.minimumFare} DZD</td>
-              <td className="p-3">{c.cancellationFee} DZD</td>
-              <td className="p-3"><span className={`px-2 py-1 rounded-full text-xs ${c.isActive ? 'bg-green-100 text-green-700' : 'bg-gray-100 text-gray-500'}`}>{c.isActive ? 'Active' : 'Inactive'}</span></td>
-              <td className="p-3"><button onClick={() => startEdit(c)} className="text-blue-600 text-sm underline">Edit</button></td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+      {error ? (
+        <ErrorState title="Failed to load pricing rules" onRetry={() => refetch()} className="rounded-lg border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-800" />
+      ) : (
+        <div className="rounded-lg border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-800/40">
+          {isLoading ? (
+            <TableSkeleton rows={5} cols={7} />
+          ) : rules.length === 0 ? (
+            <EmptyState title="No pricing rules" description="Create a rule to define fares." />
+          ) : (
+            <div className="p-4">
+              <Table>
+                <THead>
+                  <TR>
+                    <TH>Vehicle</TH><TH>Base Fare</TH><TH>Per KM</TH><TH>Per Min</TH>
+                    <TH>Min Fare</TH><TH>Cancel Fee</TH><TH>Surge Cap</TH><TH>Status</TH><TH />
+                  </TR>
+                </THead>
+                <TBody>
+                  {rules.map((r) => (
+                    <TR key={r.id}>
+                      <TD><Badge variant="info">{r.vehicleType}</Badge></TD>
+                      <TD className="font-medium">{money(r.baseFare)}</TD>
+                      <TD>{money(r.perKmRate)}</TD>
+                      <TD>{money(r.perMinRate)}</TD>
+                      <TD>{money(r.minFare)}</TD>
+                      <TD>{money(r.cancellationFee)}</TD>
+                      <TD>
+                        {r.surgeEnabled ? (
+                          <Badge variant="warning">up to {r.maxSurgeMultiplier.toFixed(1)}×</Badge>
+                        ) : (
+                          <Badge variant="neutral">off</Badge>
+                        )}
+                      </TD>
+                      <TD><Badge variant={r.isActive ? 'success' : 'neutral'}>{r.isActive ? 'Active' : 'Inactive'}</Badge></TD>
+                      <TD>
+                        <Button size="sm" variant="ghost" onClick={() => setEditing({ id: r.id, form: toForm(r) })} aria-label={`Edit ${r.vehicleType}`}>
+                          <Pencil size={14} />
+                        </Button>
+                      </TD>
+                    </TR>
+                  ))}
+                </TBody>
+              </Table>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Editor modal */}
+      <Modal
+        open={!!editing}
+        onClose={() => setEditing(null)}
+        title={editing?.id ? `Edit Rule — ${f?.vehicleType}` : 'New Pricing Rule'}
+        footer={
+          <>
+            <Button variant="outline" size="sm" onClick={() => setEditing(null)}>Cancel</Button>
+            <Button size="sm" onClick={() => editing && save.mutate({ id: editing.id, form: editing.form })} disabled={save.isPending}>
+              {save.isPending && <Loader2 size={14} className="animate-spin" />} Apply
+            </Button>
+          </>
+        }
+      >
+        {f && (
+          <div className="space-y-4">
+            <div>
+              <label className="mb-1 block text-sm font-medium">Vehicle type</label>
+              <select
+                className="h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm dark:border-slate-600 dark:bg-slate-800"
+                value={f.vehicleType}
+                onChange={(e) => setField('vehicleType', e.target.value)}
+                disabled={!!editing?.id}
+              >
+                {VEHICLE_TYPES.map((v) => <option key={v} value={v}>{v}</option>)}
+              </select>
+            </div>
+
+            <div className="grid grid-cols-3 gap-3">
+              {([
+                ['baseFare', 'Base Fare'],
+                ['perKmRate', 'Per-Kilometre'],
+                ['perMinRate', 'Per-Minute'],
+                ['minFare', 'Minimum Fare'],
+                ['bookingFee', 'Booking Fee'],
+                ['cancellationFee', 'Cancellation Fee'],
+              ] as [keyof RuleForm, string][]).map(([key, label]) => (
+                <div key={key}>
+                  <label className="mb-1 block text-xs font-medium text-slate-500">{label} (DZD)</label>
+                  <Input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={f[key] as string}
+                    onChange={(e) => setField(key, e.target.value)}
+                  />
+                </div>
+              ))}
+            </div>
+
+            {/* Surge cap slider — updates in real time */}
+            <div className="rounded-lg border border-slate-200 p-4 dark:border-slate-700">
+              <div className="mb-2 flex items-center justify-between">
+                <label className="flex items-center gap-2 text-sm font-medium">
+                  <input
+                    type="checkbox"
+                    checked={f.surgeEnabled}
+                    onChange={(e) => setField('surgeEnabled', e.target.checked)}
+                    className="h-4 w-4 accent-sky-500"
+                  />
+                  Surge enabled
+                </label>
+                <span className="rounded-md bg-amber-100 px-2 py-0.5 text-sm font-bold text-amber-700 dark:bg-amber-900/40 dark:text-amber-300">
+                  {f.maxSurgeMultiplier.toFixed(1)}×
+                </span>
+              </div>
+              <input
+                type="range"
+                min="1"
+                max="5"
+                step="0.1"
+                value={f.maxSurgeMultiplier}
+                onChange={(e) => setField('maxSurgeMultiplier', parseFloat(e.target.value))}
+                disabled={!f.surgeEnabled}
+                className="w-full accent-sky-500 disabled:opacity-40"
+                aria-label="Maximum surge multiplier"
+              />
+              <div className="flex justify-between text-xs text-slate-400">
+                <span>1.0×</span><span>Max cap</span><span>5.0×</span>
+              </div>
+            </div>
+          </div>
+        )}
+      </Modal>
     </div>
   );
 }

@@ -1,116 +1,204 @@
 /**
- * (tabs)/trip-history.tsx — R-016 Trip History
- * 
- * Filter chips, trip rows (date, route, fare, status).
- * States: empty, loading, error, end-of-list.
+ * (tabs)/trip-history.tsx — R-014 Trip History (list).
+ *
+ * The rider's past trips, newest first. Filter chips (All / Completed /
+ * Cancelled), pull-to-refresh, and tappable rows that open Trip Detail (R-014).
+ *
+ * Data: GET /trips returns `{ trips, pagination }` (rider sees their own).
+ * Decimal fare fields serialize as strings, so we parse them for display.
  */
 
 import { useEffect, useState, useCallback } from 'react';
-import { View, Text, TouchableOpacity, FlatList, ActivityIndicator, RefreshControl } from 'react-native';
+import {
+  View,
+  Text,
+  TouchableOpacity,
+  FlatList,
+  ActivityIndicator,
+  RefreshControl,
+} from 'react-native';
 import { useRouter } from 'expo-router';
+import { Ionicons } from '@expo/vector-icons';
 import { apiRequest } from '../../lib/api-client';
+
+// ---------------------------------------------------------------------------
+// Backend shape (GET /trips)
+// ---------------------------------------------------------------------------
 
 interface TripRow {
   id: string;
   pickupAddress: string;
   destinationAddress: string;
-  fareFinal: number | null;
-  fareEstimate: number;
+  fareFinal: string | null;
+  fareEstimate: string;
   status: string;
-  createdAt: string;
+  requestedAt: string;
+}
+
+interface TripsResponse {
+  trips: TripRow[];
+  pagination: { page: number; limit: number; total: number; pages: number };
 }
 
 const FILTERS = ['All', 'Completed', 'Cancelled'] as const;
+type Filter = (typeof FILTERS)[number];
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+function fmtMoney(v: string | null | undefined): string {
+  const n = Number(v ?? 0);
+  return `$${(Number.isFinite(n) ? n : 0).toFixed(2)}`;
+}
+
+function fmtDate(iso: string): string {
+  return new Date(iso).toLocaleDateString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  });
+}
+
+function statusLabel(status: string): string {
+  switch (status) {
+    case 'COMPLETED':
+      return 'Completed';
+    case 'CANCELLED_BY_RIDER':
+    case 'CANCELLED_BY_DRIVER':
+      return 'Cancelled';
+    case 'NO_DRIVER_FOUND':
+      return 'No driver';
+    default:
+      return status.replace(/_/g, ' ');
+  }
+}
+
+/** Badge color per status (brand tokens — there are no `status.*` colors). */
+function statusColor(status: string): string {
+  if (status === 'COMPLETED') return '#10B981';
+  if (status.startsWith('CANCELLED') || status === 'NO_DRIVER_FOUND') return '#EF4444';
+  return '#F59E0B';
+}
+
+function matchesFilter(status: string, filter: Filter): boolean {
+  if (filter === 'All') return true;
+  if (filter === 'Completed') return status === 'COMPLETED';
+  return status.startsWith('CANCELLED') || status === 'NO_DRIVER_FOUND';
+}
+
+// ---------------------------------------------------------------------------
+// Screen
+// ---------------------------------------------------------------------------
 
 export default function TripHistoryScreen() {
   const router = useRouter();
   const [trips, setTrips] = useState<TripRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [filter, setFilter] = useState<string>('All');
+  const [filter, setFilter] = useState<Filter>('All');
 
   const fetchTrips = useCallback(async () => {
-    try {
-      const res = await apiRequest('/trips/history');
-      setTrips(res.trips || []);
-    } catch {
-      // silently fail — show empty state
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
+    const res = await apiRequest<TripsResponse>('/trips?limit=50');
+    if (res.ok && res.data.trips) setTrips(res.data.trips);
+    setLoading(false);
+    setRefreshing(false);
   }, []);
 
-  useEffect(() => { fetchTrips(); }, [fetchTrips]);
+  useEffect(() => {
+    void fetchTrips();
+  }, [fetchTrips]);
 
-  const filtered = filter === 'All' ? trips : trips.filter(t =>
-    filter === 'Completed' ? t.status === 'COMPLETED' : t.status.startsWith('CANCELLED')
-  );
+  const filtered = trips.filter((t) => matchesFilter(t.status, filter));
 
-  const statusColor: Record<string, string> = {
-    COMPLETED: 'text-status-success',
-    CANCELLED_BY_RIDER: 'text-status-error',
-    CANCELLED_BY_DRIVER: 'text-status-error',
-    CANCELLED_BY_SYSTEM: 'text-status-warning',
-  };
-
-  const renderTrip = ({ item }: { item: TripRow }) => (
-    <TouchableOpacity
-      className="bg-surface-card rounded-lg p-md mb-sm border border-border"
-      onPress={() => router.push({ pathname: '/trip-detail', params: { id: item.id } } as any)}
-    >
-      <View className="flex-row justify-between items-center mb-xs">
-        <Text className="text-bodySmall text-text-tertiary">
-          {new Date(item.createdAt).toLocaleDateString()}
-        </Text>
-        <Text className={`text-bodySmall font-semibold ${statusColor[item.status] || 'text-text-secondary'}`}>
-          {item.status.replace(/_/g, ' ')}
-        </Text>
-      </View>
-      <Text className="text-body text-text-primary" numberOfLines={1}>
-        {item.pickupAddress} → {item.destinationAddress}
-      </Text>
-      <Text className="text-heading3 text-text-primary mt-xs">
-        {(item.fareFinal ?? item.fareEstimate).toFixed(0)} DZD
-      </Text>
-    </TouchableOpacity>
-  );
-
-  if (loading) {
+  const renderTrip = ({ item }: { item: TripRow }) => {
+    const color = statusColor(item.status);
     return (
-      <View className="flex-1 items-center justify-center bg-surface-background">
-        <ActivityIndicator size="large" color="#0EA5E9" />
-      </View>
+      <TouchableOpacity
+        className="bg-surface-card rounded-lg p-md mb-sm border border-border"
+        activeOpacity={0.8}
+        onPress={() => router.push({ pathname: '/(tabs)/trip-detail', params: { id: item.id } })}
+      >
+        <View className="flex-row justify-between items-center mb-xs">
+          <Text className="text-caption text-text-tertiary">{fmtDate(item.requestedAt)}</Text>
+          <View className="rounded-full px-sm py-xs" style={{ backgroundColor: `${color}1A` }}>
+            <Text className="text-caption" style={{ color }}>
+              {statusLabel(item.status)}
+            </Text>
+          </View>
+        </View>
+
+        {/* Route */}
+        <View className="flex-row items-center mb-xs">
+          <View className="w-2 h-2 rounded-full bg-brand-primary mr-sm" />
+          <Text className="text-bodySmall text-text-secondary flex-1" numberOfLines={1}>
+            {item.pickupAddress}
+          </Text>
+        </View>
+        <View className="flex-row items-center mb-sm">
+          <View className="w-2 h-2 rounded-full bg-brand-danger mr-sm" />
+          <Text className="text-bodySmall text-text-secondary flex-1" numberOfLines={1}>
+            {item.destinationAddress}
+          </Text>
+        </View>
+
+        <View className="flex-row justify-between items-center">
+          <Text className="text-heading3 text-text-primary">
+            {fmtMoney(item.fareFinal ?? item.fareEstimate)}
+          </Text>
+          <Ionicons name="chevron-forward" size={18} color="#94A3B8" />
+        </View>
+      </TouchableOpacity>
     );
-  }
+  };
 
   return (
     <View className="flex-1 bg-surface-background px-lg pt-14">
       <Text className="text-heading2 text-text-primary mb-md">Trip History</Text>
 
       {/* Filter chips */}
-      <View className="flex-row mb-md gap-sm">
-        {FILTERS.map(f => (
+      <View className="flex-row mb-md">
+        {FILTERS.map((f) => (
           <TouchableOpacity
             key={f}
-            className={`px-md py-sm rounded-full ${filter === f ? 'bg-brand-primary' : 'bg-surface-elevated border border-border'}`}
+            className={`px-md py-sm rounded-full mr-sm ${
+              filter === f ? 'bg-brand-primary' : 'bg-surface-elevated border border-border'
+            }`}
             onPress={() => setFilter(f)}
           >
-            <Text className={`text-bodySmall ${filter === f ? 'text-text-inverse' : 'text-text-secondary'}`}>{f}</Text>
+            <Text className={`text-bodySmall ${filter === f ? 'text-text-inverse' : 'text-text-secondary'}`}>
+              {f}
+            </Text>
           </TouchableOpacity>
         ))}
       </View>
 
-      {filtered.length === 0 ? (
+      {loading ? (
         <View className="flex-1 items-center justify-center">
-          <Text className="text-body text-text-tertiary">No trips found</Text>
+          <ActivityIndicator size="large" color="#0EA5E9" />
+        </View>
+      ) : filtered.length === 0 ? (
+        <View className="flex-1 items-center justify-center px-lg">
+          <Ionicons name="car-outline" size={48} color="#94A3B8" />
+          <Text className="text-body text-text-tertiary mt-md text-center">
+            {filter === 'All' ? 'No trips yet' : `No ${filter.toLowerCase()} trips`}
+          </Text>
         </View>
       ) : (
         <FlatList
           data={filtered}
-          keyExtractor={item => item.id}
+          keyExtractor={(item) => item.id}
           renderItem={renderTrip}
-          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); fetchTrips(); }} />}
+          refreshControl={
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={() => {
+                setRefreshing(true);
+                void fetchTrips();
+              }}
+              tintColor="#0EA5E9"
+            />
+          }
           contentContainerStyle={{ paddingBottom: 100 }}
         />
       )}

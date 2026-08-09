@@ -29,6 +29,11 @@ const DEFAULT_FLAGS: Record<string, boolean> = {
   'scheduled_rides': false,     // V2
   'shared_rides': false,        // V2
   'driver_schedule': false,     // V2
+  'negotiable_pricing': false,  // V2 — inDrive-style fare negotiation (CompetitiveFeatures §3)
+  'courier_delivery': false,    // V2-c — ADR-0019 intra-city courier with COD
+  'food_delivery': false,       // V3-a — ADR-0019 merchant marketplace + COD
+  'vehicle_services': false,    // V3-a — ADR-0019 roadside/towing providers
+  'fleet_sharing': false,       // V3-a — ADR-0019 dockless scooters (wallet-only)
 };
 
 export class FeatureFlagService {

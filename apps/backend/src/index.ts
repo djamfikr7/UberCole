@@ -15,6 +15,7 @@ import cors from '@fastify/cors';
 import helmet from '@fastify/helmet';
 import jwt from '@fastify/jwt';
 import rateLimit from '@fastify/rate-limit';
+import multipart from '@fastify/multipart';
 import swagger from '@fastify/swagger';
 import swaggerUi from '@fastify/swagger-ui';
 import { createServer } from 'http';
@@ -35,6 +36,7 @@ import { ratingRoutes } from './routes/rating.routes.js';
 import { adminRoutes } from './routes/admin.routes.js';
 import { notificationRoutes } from './routes/notification.routes.js';
 import { dispatcherRoutes } from './routes/dispatcher.routes.js';
+import { dispatchRoutes } from './routes/dispatch.routes.js';
 import { healthRoutes } from './routes/health.routes.js';
 import { verificationRoutes } from './routes/verification.routes.js';
 import { messagingRoutes } from './routes/messaging.routes.js';
@@ -42,10 +44,21 @@ import { supportRoutes } from './routes/support.routes.js';
 import { savedPlacesRoutes } from './routes/saved-places.routes.js';
 import { adminExtendedRoutes } from './routes/admin-extended.routes.js';
 import { driverExtendedRoutes } from './routes/driver-extended.routes.js';
+import { cityRoutes, adminCityRoutes } from './routes/city.routes.js';
+import { negotiationRoutes } from './routes/negotiation.routes.js';
+import { sharedRidesRoutes } from './routes/shared-rides.routes.js';
+import { deliveryRoutes } from './routes/delivery.routes.js';
+import { carServicesRoutes } from './routes/car-services.routes.js';
+import { foodRoutes } from './routes/food.routes.js';
+import { fleetRoutes } from './routes/fleet.routes.js';
+import { communicationsRoutes } from './routes/communications.routes.js';
+import { loyaltyRoutes } from './routes/loyalty.routes.js';
 import { registerIdempotencyHook } from './utils/idempotency.js';
 import { AppError } from './utils/app-error.js';
 import { setupSocketHandlers } from './realtime/socket.handlers.js';
 import { startMatchingWorker } from './workers/matching.worker.js';
+import { startNegotiationWorkers } from './workers/negotiation.worker.js';
+import { startSharedRidesWorker } from './workers/shared-rides.worker.js';
 import { processExpiredSuspensions } from './services/driver-suspension.service.js';
 import { initNotificationService } from './services/notification.service.js';
 
@@ -80,6 +93,7 @@ export const queues = {
   matching: new Queue('matching', { connection: BULLMQ_CONNECTION }),
   notifications: new Queue('notifications', { connection: BULLMQ_CONNECTION }),
   billing: new Queue('billing', { connection: BULLMQ_CONNECTION }),
+  negotiation: new Queue('negotiation', { connection: BULLMQ_CONNECTION }),
 };
 
 // ─── Fastify App ──────────────────────────────────────────
@@ -94,8 +108,10 @@ async function startServer() {
   await fastify.register(helmet);
   await fastify.register(cors, {
     origin: process.env.CORS_ORIGIN?.split(',') || [
-      'http://localhost:3000',  // admin-web
-      'http://localhost:3010',  // dispatcher-web
+      'http://localhost:3000',  // admin-web (default dev port)
+      'http://localhost:3010',  // dispatcher-web (default dev port)
+      'http://localhost:4000',  // admin-web (current session port)
+      'http://localhost:4001',  // dispatcher-web (current session port)
       'http://localhost:3030',  // rider-mobile (expo web)
       'http://localhost:3031',  // driver-mobile (expo web)
       'http://localhost:8081',  // rider-mobile (expo go)
@@ -114,6 +130,8 @@ async function startServer() {
     max: process.env.NODE_ENV === 'production' ? 100 : 1000,
     timeWindow: '1 minute',
   });
+  // Multipart uploads (voice recordings, documents) — 25MB cap
+  await fastify.register(multipart, { limits: { fileSize: 25 * 1024 * 1024 } });
   await fastify.register(swagger, {
     openapi: {
       info: {
@@ -172,12 +190,23 @@ async function startServer() {
   await fastify.register(adminRoutes, { prefix: '/api/v1/admin' });
   await fastify.register(notificationRoutes, { prefix: '/api/v1/notifications' });
   await fastify.register(dispatcherRoutes, { prefix: '/api/v1/dispatcher' });
+  await fastify.register(dispatchRoutes, { prefix: '/api/v1/dispatch' });
   await fastify.register(verificationRoutes, { prefix: '/api/v1/verification' });
   await fastify.register(messagingRoutes, { prefix: '/api/v1/messages' });
   await fastify.register(supportRoutes, { prefix: '/api/v1/support' });
   await fastify.register(savedPlacesRoutes, { prefix: '/api/v1/places' });
   await fastify.register(adminExtendedRoutes, { prefix: '/api/v1/admin-ext' });
   await fastify.register(driverExtendedRoutes, { prefix: '/api/v1/drivers-ext' });
+  await fastify.register(cityRoutes, { prefix: '/api/v1/cities' });
+  await fastify.register(adminCityRoutes, { prefix: '/api/v1/admin/cities' });
+  await fastify.register(negotiationRoutes, { prefix: '/api/v1/negotiation' });
+  await fastify.register(sharedRidesRoutes, { prefix: '/api/v1' });
+  await fastify.register(deliveryRoutes, { prefix: '/api/v1/deliveries' });
+  await fastify.register(carServicesRoutes, { prefix: '/api/v1/services' });
+  await fastify.register(foodRoutes, { prefix: '/api/v1' });
+  await fastify.register(fleetRoutes, { prefix: '/api/v1' });
+  await fastify.register(communicationsRoutes, { prefix: '/api/v1' });
+  await fastify.register(loyaltyRoutes, { prefix: '/api/v1' });
 
   // --- Idempotency hook (Redis-backed, spec §26.3) ---
   registerIdempotencyHook(fastify, redis);
@@ -224,6 +253,12 @@ async function startServer() {
   // --- BullMQ Matching Worker ---
   startMatchingWorker(io, prisma, redis);
   fastify.log.info('🧠 Matching worker started');
+
+  // --- BullMQ Negotiation Workers (fan-out + expiry) + realtime bridge ---
+  startNegotiationWorkers(io, prisma, redis);
+
+  // --- SharedRides materialization worker (5-min tick) ---
+  startSharedRidesWorker(prisma);
 
   // --- Scheduled maintenance: auto-lift expired temporary suspensions ---
   // BusinessRules: "expired temporary suspensions are lifted automatically (cron)".

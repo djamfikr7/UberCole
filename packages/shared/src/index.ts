@@ -13,5 +13,8 @@ export const SHARED_VERSION = '0.0.1';
 // i18n
 export * from './i18n';
 
+// i18n React bindings (provider + hook)
+export * from './i18n-react';
+
 // Analytics
 export * from './analytics';

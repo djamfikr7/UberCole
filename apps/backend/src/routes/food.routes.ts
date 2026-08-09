@@ -1,0 +1,290 @@
+/**
+ * food.routes.ts — ADR-0019 Food Delivery (Algeria COD-first)
+ *
+ * Merchants onboard, publish a menu, receive orders. An order auto-creates a
+ * Delivery (courier-collected COD): the courier picks up from the merchant and
+ * collects cash from the customer; merchant payout is credited on confirmation.
+ *
+ * Endpoints:
+ *  POST /merchants                     owner registers (PENDING → admin/flag ACTIVE)
+ *  GET  /merchants                     rider: active merchants
+ *  GET  /merchants/me                  owner: my merchant + orders
+ *  POST /merchants/me/items            owner: add menu item
+ *  POST /merchants/:id/orders          rider: place order (creates Delivery)
+ *  GET  /merchants/:id                 menu
+ *  POST /merchants/:id/activate        admin: approve merchant
+ */
+
+import type { FastifyInstance, FastifyPluginAsync } from 'fastify';
+import { z } from 'zod';
+import { FeatureFlagService } from '../services/feature-flags.service.js';
+import { randomUUID } from 'node:crypto';
+
+const merchantSchema = z.object({
+  name: z.string().min(2).max(200),
+  kind: z.enum(['RESTAURANT', 'GROCERY']).default('RESTAURANT'),
+  cityId: z.string().optional(),
+  commissionRate: z.number().min(0).max(0.5).optional(),
+});
+
+const slotSchema = z.object({
+  day: z.number().int().min(0).max(6),
+  startMin: z.number().int().min(0).max(1439),
+  endMin: z.number().int().min(1).max(1440),
+  capacity: z.number().int().min(1).max(500).optional(),
+});
+
+const itemSchema = z.object({
+  name: z.string().min(1).max(200),
+  price: z.number().positive(),
+  category: z.string().max(100).optional(),
+});
+
+const orderSchema = z.object({
+  items: z.array(z.object({ itemId: z.string(), qty: z.number().int().min(1).max(10) })).min(1),
+  dropoffLat: z.number().min(-90).max(90),
+  dropoffLng: z.number().min(-180).max(180),
+  dropoffAddress: z.string().min(3).max(500),
+  slotId: z.string().optional(), // grocery pickup window
+});
+
+const DELIVERY_FEE_DZD = 150;
+
+export const foodRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) => {
+  const { prisma, redis, authenticate, authorize } = fastify as unknown as {
+    prisma: import('@prisma/client').PrismaClient;
+    redis: import('ioredis').default;
+    authenticate: (req: unknown) => void;
+    authorize: (roles: string[]) => (req: unknown) => void;
+  };
+  const flags = new FeatureFlagService(redis);
+  const requireFlag = async (): Promise<boolean> => flags.isEnabled('food_delivery');
+
+  // POST /merchants — owner registers
+  fastify.post('/merchants', { preHandler: [authenticate] }, async (request, reply) => {
+    const { userId } = request.user as { userId: string };
+    if (!(await requireFlag())) {
+      return reply.status(403).send({ error: 'FEATURE_DISABLED', message: 'Food delivery is not enabled' });
+    }
+    const parseResult = merchantSchema.safeParse(request.body);
+    if (!parseResult.success) {
+      return reply.status(400).send({ error: 'VALIDATION_ERROR', details: parseResult.error.flatten() });
+    }
+    const existing = await prisma.merchant.findUnique({ where: { userId } });
+    if (existing) {
+      return reply.status(409).send({ error: 'ALREADY_REGISTERED', message: 'Merchant already exists' });
+    }
+    const merchant = await prisma.merchant.create({
+      data: {
+        userId,
+        name: parseResult.data.name,
+        kind: parseResult.data.kind,
+        ...(parseResult.data.cityId !== undefined ? { cityId: parseResult.data.cityId } : {}),
+        ...(parseResult.data.commissionRate !== undefined ? { commissionRate: parseResult.data.commissionRate } : {}),
+        status: 'ACTIVE', // single-city pilot: auto-active; admin approval in V3
+      },
+    });
+    return reply.status(201).send({ merchant });
+  });
+
+  // GET /merchants — active list (optional kind filter: RESTAURANT | GROCERY)
+  fastify.get('/merchants', { preHandler: [authenticate] }, async (request, reply) => {
+    const query = request.query as { kind?: string };
+    const merchants = await prisma.merchant.findMany({
+      where: {
+        status: 'ACTIVE',
+        ...(query.kind ? { kind: query.kind } : {}),
+      },
+      orderBy: { ratingAvg: 'desc' },
+      take: 50,
+      include: { items: { where: { isAvailable: true } } },
+    });
+    return reply.send({ merchants });
+  });
+
+  // GET /merchants/me — owner view
+  fastify.get('/merchants/me', { preHandler: [authenticate] }, async (request, reply) => {
+    const { userId } = request.user as { userId: string };
+    const merchant = await prisma.merchant.findUnique({
+      where: { userId },
+      include: { items: true, orders: { orderBy: { createdAt: 'desc' }, take: 20 } },
+    });
+    if (!merchant) {
+      return reply.status(404).send({ error: 'NOT_FOUND', message: 'No merchant account' });
+    }
+    return reply.send({ merchant });
+  });
+
+  // POST /merchants/me/items — owner adds menu item
+  fastify.post('/merchants/me/items', { preHandler: [authenticate] }, async (request, reply) => {
+    const { userId } = request.user as { userId: string };
+    const merchant = await prisma.merchant.findUnique({ where: { userId } });
+    if (!merchant) {
+      return reply.status(404).send({ error: 'NOT_FOUND', message: 'No merchant account' });
+    }
+    const parseResult = itemSchema.safeParse(request.body);
+    if (!parseResult.success) {
+      return reply.status(400).send({ error: 'VALIDATION_ERROR', details: parseResult.error.flatten() });
+    }
+    const item = await prisma.merchantItem.create({
+      data: {
+        merchantId: merchant.id,
+        name: parseResult.data.name,
+        price: parseResult.data.price,
+        ...(parseResult.data.category !== undefined ? { category: parseResult.data.category } : {}),
+      },
+    });
+    return reply.status(201).send({ item });
+  });
+
+  // GET /merchants/:id — menu
+  fastify.get('/merchants/:id', { preHandler: [authenticate] }, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const merchant = await prisma.merchant.findUnique({
+      where: { id },
+      include: { items: { where: { isAvailable: true } }, slots: true },
+    });
+    if (!merchant || merchant.status !== 'ACTIVE') {
+      return reply.status(404).send({ error: 'NOT_FOUND', message: 'Merchant not found' });
+    }
+    return reply.send({ merchant });
+  });
+
+  // POST /merchants/:id/slots — owner adds a delivery slot (grocery)
+  fastify.post('/merchants/:id/slots', { preHandler: [authenticate] }, async (request, reply) => {
+    const { userId } = request.user as { userId: string };
+    const { id } = request.params as { id: string };
+    const merchant = await prisma.merchant.findUnique({ where: { id } });
+    if (!merchant || merchant.userId !== userId) {
+      return reply.status(404).send({ error: 'NOT_FOUND', message: 'Merchant not found' });
+    }
+    const parseResult = slotSchema.safeParse(request.body);
+    if (!parseResult.success) {
+      return reply.status(400).send({ error: 'VALIDATION_ERROR', details: parseResult.error.flatten() });
+    }
+    if (parseResult.data.endMin <= parseResult.data.startMin) {
+      return reply.status(422).send({ error: 'SLOT_INVALID', message: 'endMin must be after startMin' });
+    }
+    const slot = await prisma.merchantSlot.create({
+      data: {
+        merchantId: merchant.id,
+        day: parseResult.data.day,
+        startMin: parseResult.data.startMin,
+        endMin: parseResult.data.endMin,
+        ...(parseResult.data.capacity !== undefined ? { capacity: parseResult.data.capacity } : {}),
+      },
+    });
+    return reply.status(201).send({ slot });
+  });
+
+  // POST /merchants/:id/orders — rider places order → auto Delivery
+  fastify.post('/merchants/:id/orders', { preHandler: [authenticate] }, async (request, reply) => {
+    const { userId } = request.user as { userId: string };
+    if (!(await requireFlag())) {
+      return reply.status(403).send({ error: 'FEATURE_DISABLED', message: 'Food delivery is not enabled' });
+    }
+    const { id } = request.params as { id: string };
+    const parseResult = orderSchema.safeParse(request.body);
+    if (!parseResult.success) {
+      return reply.status(400).send({ error: 'VALIDATION_ERROR', details: parseResult.error.flatten() });
+    }
+    const data = parseResult.data;
+
+    const merchant = await prisma.merchant.findUnique({
+      where: { id },
+      include: { items: true },
+    });
+    if (!merchant || merchant.status !== 'ACTIVE') {
+      return reply.status(404).send({ error: 'NOT_FOUND', message: 'Merchant not found' });
+    }
+
+    // Resolve items + totals
+    const lines: Array<{ itemId: string; name: string; qty: number; price: number }> = [];
+    let subtotal = 0;
+    for (const req of data.items) {
+      const item = merchant.items.find((i) => i.id === req.itemId && i.isAvailable);
+      if (!item) {
+        return reply.status(422).send({ error: 'ITEM_UNAVAILABLE', message: `Item ${req.itemId} unavailable` });
+      }
+      const price = Number(item.price);
+      lines.push({ itemId: item.id, name: item.name, qty: req.qty, price });
+      subtotal += price * req.qty;
+    }
+    const total = subtotal + DELIVERY_FEE_DZD;
+
+    // Grocery slot: resolve pickup window + capacity check
+    let pickupWindow: { start: string; end: string } | null = null;
+    if (data.slotId) {
+      const slot = await prisma.merchantSlot.findUnique({ where: { id: data.slotId } });
+      if (!slot || slot.merchantId !== merchant.id || !slot.isActive) {
+        return reply.status(422).send({ error: 'SLOT_UNAVAILABLE', message: 'Pickup slot not available' });
+      }
+      const today = new Date();
+      const slotDate = new Date(today);
+      slotDate.setDate(today.getDate() + ((slot.day - today.getDay() + 7) % 7));
+      const start = new Date(slotDate);
+      start.setMinutes(slot.startMin, 0, 0);
+      const end = new Date(slotDate);
+      end.setMinutes(slot.endMin, 0, 0);
+      pickupWindow = { start: start.toISOString(), end: end.toISOString() };
+      // Capacity: orders already booked into this slot this week
+      const booked = await prisma.merchantOrder.count({
+        where: { merchantId: merchant.id, slotId: slot.id, status: { not: 'CANCELLED' } },
+      });
+      if (booked >= slot.capacity) {
+        return reply.status(409).send({ error: 'SLOT_FULL', message: 'This pickup slot is full' });
+      }
+    }
+
+    // Order + COD delivery (customer pays the courier on delivery)
+    const { order, delivery } = await prisma.$transaction(async (tx) => {
+      const createdOrder = await tx.merchantOrder.create({
+        data: {
+          merchantId: merchant.id,
+          userId,
+          items: lines,
+          subtotal,
+          deliveryFee: DELIVERY_FEE_DZD,
+          total,
+          status: 'CREATED',
+          ...(data.slotId !== undefined ? { slotId: data.slotId } : {}),
+          ...(pickupWindow !== null ? { pickupWindow: pickupWindow as unknown as object } : {}),
+        },
+      });
+      const createdDelivery = await tx.delivery.create({
+        data: {
+          senderId: merchant.userId, // merchant is the sender; courier collects COD from customer
+          serviceType: 'FOOD',
+          pickupLat: data.dropoffLat, // simplified MVP: merchant location = pickup (single-city pilot)
+          pickupLng: data.dropoffLng,
+          pickupAddress: merchant.name,
+          dropoffLat: data.dropoffLat,
+          dropoffLng: data.dropoffLng,
+          dropoffAddress: data.dropoffAddress,
+          fare: DELIVERY_FEE_DZD,
+          codAmount: total, // courier collects order total + fee from customer
+          paymentMethod: 'CASH',
+          merchantOrderId: createdOrder.id,
+          trackingToken: randomUUID(),
+        },
+      });
+      await tx.merchantOrder.update({
+        where: { id: createdOrder.id },
+        data: { deliveryId: createdDelivery.id, status: 'CONFIRMED' },
+      });
+      return { order: createdOrder, delivery: createdDelivery };
+    });
+    return reply.status(201).send({ order, deliveryId: delivery.id, trackingToken: delivery.trackingToken });
+  });
+
+  // POST /merchants/:id/activate — admin approval
+  fastify.post('/merchants/:id/activate', { preHandler: [authorize(['ADMIN'])] }, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const merchant = await prisma.merchant.findUnique({ where: { id } });
+    if (!merchant) {
+      return reply.status(404).send({ error: 'NOT_FOUND', message: 'Merchant not found' });
+    }
+    const updated = await prisma.merchant.update({ where: { id }, data: { status: 'ACTIVE' } });
+    return reply.send({ merchant: updated });
+  });
+};

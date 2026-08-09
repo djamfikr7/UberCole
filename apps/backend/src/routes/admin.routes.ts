@@ -79,6 +79,7 @@ export const adminRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
         orderBy: { requestedAt: 'desc' },
         include: {
           rider: { select: { fullName: true, phone: true } },
+          driver: { select: { user: { select: { fullName: true } } } },
           payment: { select: { amount: true, status: true, method: true } },
         },
       }),
@@ -259,6 +260,78 @@ export const adminRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
     if (!metrics) return reply.status(404).send({ error: 'DRIVER_NOT_FOUND' });
 
     return reply.send({ performance: metrics });
+  });
+
+  // GET /admin/drivers — full driver directory (paginated, searchable)
+  fastify.get('/drivers', { preHandler: [(fastify as any).authorize(['ADMIN'])] }, async (request, reply) => {
+    const { page = '1', limit = '20', status, q } = request.query as any;
+    const skip = (parseInt(page) - 1) * parseInt(limit);
+    const where: any = {};
+    if (status) where.status = status;
+    if (q) where.user = { fullName: { contains: q, mode: 'insensitive' } };
+
+    const [drivers, total] = await Promise.all([
+      prisma.driverProfile.findMany({
+        where,
+        skip,
+        take: parseInt(limit),
+        include: {
+          user: { select: { fullName: true, phone: true, email: true, avatarUrl: true } },
+          activeVehicle: { select: { make: true, model: true, year: true, plateNumber: true, type: true } },
+          documents: { select: { id: true, type: true, status: true } },
+        },
+        orderBy: { createdAt: 'desc' },
+      }),
+      prisma.driverProfile.count({ where }),
+    ]);
+
+    return reply.send({ drivers, pagination: { page: parseInt(page), limit: parseInt(limit), total, pages: Math.ceil(total / parseInt(limit)) } });
+  });
+
+  // GET /admin/drivers/:id — driver detail (profile, documents, vehicles, suspension)
+  fastify.get('/drivers/:id', { preHandler: [(fastify as any).authorize(['ADMIN'])] }, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const driver = await prisma.driverProfile.findUnique({
+      where: { id },
+      include: {
+        user: { select: { fullName: true, phone: true, email: true, avatarUrl: true, createdAt: true } },
+        vehicles: true,
+        activeVehicle: true,
+        documents: { orderBy: { createdAt: 'desc' } },
+        suspensions: { orderBy: { startedAt: 'desc' }, take: 5 },
+      },
+    });
+    if (!driver) return reply.status(404).send({ error: 'DRIVER_NOT_FOUND' });
+    return reply.send({ driver });
+  });
+
+  // PATCH /admin/users/:id — edit user profile fields (admin)
+  fastify.patch('/users/:id', { preHandler: [(fastify as any).authorize(['ADMIN'])] }, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const schema = z.object({
+      fullName: z.string().min(2).max(120).optional(),
+      phone: z.string().max(20).optional(),
+    });
+    const parseResult = schema.safeParse(request.body);
+    if (!parseResult.success) return reply.status(400).send({ error: 'VALIDATION_ERROR', details: parseResult.error.flatten() });
+    if (Object.keys(parseResult.data).length === 0) return reply.status(400).send({ error: 'VALIDATION_ERROR', message: 'Nothing to update' });
+
+    const existing = await prisma.user.findUnique({ where: { id } });
+    if (!existing) return reply.status(404).send({ error: 'NOT_FOUND' });
+
+    const user = await prisma.user.update({ where: { id }, data: parseResult.data });
+
+    await prisma.auditLog.create({
+      data: {
+        adminId: (request.user as any).userId,
+        action: 'UPDATE_USER',
+        resource: 'User',
+        resourceId: id,
+        changes: parseResult.data,
+      },
+    });
+
+    return reply.send({ user: { id: user.id, fullName: user.fullName, phone: user.phone, email: user.email, role: user.role, status: user.status } });
   });
 
   // ─── Wallet Top-Up Reconciliation (cash economy) ────────────
@@ -507,6 +580,8 @@ export const adminRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
       vehicleBreakdown,
       dailyTrips,
       walletBalance,
+      dailyTripsRaw,
+      dailyRevenueRaw,
     ] = await Promise.all([
       // User counts
       prisma.user.count({ where: { role: 'RIDER', status: 'ACTIVE' } }),
@@ -530,7 +605,33 @@ export const adminRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
       }),
       // Total wallet balance
       prisma.wallet.aggregate({ _sum: { balance: true } }),
+      // Daily series for the dashboard trend chart (always last 7 days)
+      prisma.trip.findMany({
+        where: { requestedAt: { gte: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000) } },
+        select: { requestedAt: true },
+      }),
+      prisma.payment.findMany({
+        where: { status: 'SUCCESS', createdAt: { gte: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000) } },
+        select: { amount: true, createdAt: true },
+      }),
     ]);
+
+    // Bucket the last 7 days into { date, label, trips, revenue } for the trend chart.
+    const dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+    const dailySeries: { date: string; label: string; trips: number; revenue: number }[] = [];
+    for (let i = 6; i >= 0; i--) {
+      const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
+      dailySeries.push({ date: d.toISOString().slice(0, 10), label: dayNames[d.getDay()], trips: 0, revenue: 0 });
+    }
+    const dayIndex = (iso: string) => dailySeries.findIndex((s) => s.date === iso);
+    for (const t of dailyTripsRaw as { requestedAt: Date }[]) {
+      const idx = dayIndex(t.requestedAt.toISOString().slice(0, 10));
+      if (idx >= 0) dailySeries[idx].trips += 1;
+    }
+    for (const p of dailyRevenueRaw as { amount: unknown; createdAt: Date }[]) {
+      const idx = dayIndex(p.createdAt.toISOString().slice(0, 10));
+      if (idx >= 0) dailySeries[idx].revenue += Number(p.amount ?? 0);
+    }
 
     return reply.send({
       kpi: {
@@ -560,7 +661,59 @@ export const adminRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
           count: t._count.id,
         })),
       },
+      dailySeries,
       range: `${days}d`,
+    });
+  });
+
+  // POST /admin/notifications/broadcast — send a push/in-app broadcast to riders and/or drivers
+  fastify.post('/notifications/broadcast', { preHandler: [authorize(['ADMIN'])] }, async (request, reply) => {
+    const broadcastSchema = z.object({
+      title: z.string().min(1).max(200),
+      body: z.string().min(1).max(1000),
+      targetRole: z.enum(['RIDER', 'DRIVER', 'ALL']).default('ALL'),
+      audience: z.enum(['ALL', 'ACTIVE']).default('ACTIVE'),
+    });
+    const parseResult = broadcastSchema.safeParse(request.body);
+    if (!parseResult.success) {
+      return reply.status(400).send({ error: 'VALIDATION_ERROR', details: parseResult.error.flatten() });
+    }
+    const { title, body, targetRole, audience } = parseResult.data;
+
+    const where: Record<string, unknown> = {};
+    if (targetRole === 'RIDER') where.role = 'RIDER';
+    else if (targetRole === 'DRIVER') where.role = 'DRIVER';
+    else where.role = { in: ['RIDER', 'DRIVER'] };
+    if (audience === 'ACTIVE') where.status = 'ACTIVE';
+    else where.status = { not: 'DELETED' };
+
+    const recipients = await prisma.user.findMany({ where, select: { id: true } });
+
+    // Fan-out via the central dispatcher (persists in-app row + realtime push + external channels).
+    await Promise.all(
+      recipients.map((u) => notifyUser(prisma, u.id, { type: 'SYSTEM', title, body }))
+    );
+
+    await prisma.auditLog.create({
+      data: {
+        adminId: (request as unknown as { user: { userId: string } }).user.userId,
+        action: 'SEND_BROADCAST',
+        resource: 'Notification',
+        resourceId: targetRole,
+        changes: { title, targetRole, audience, recipientCount: recipients.length },
+      },
+    });
+
+    return reply.send({
+      recipientCount: recipients.length,
+      notification: {
+        title,
+        body,
+        targetRole,
+        audience,
+        recipientCount: recipients.length,
+        sentAt: new Date().toISOString(),
+      },
     });
   });
 };

@@ -59,20 +59,27 @@ export const mapsRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
 
       const isReverse = reverse === '1' || reverse === 'true';
 
-      if (isReverse) {
-        if (lat === undefined || lon === undefined) {
-          return reply.status(400).send({ error: 'lat and lon required for reverse geocoding' });
+      try {
+        if (isReverse) {
+          if (lat === undefined || lon === undefined) {
+            return reply.status(400).send({ error: 'lat and lon required for reverse geocoding' });
+          }
+          const result = await reverseGeocode(lat, lon);
+          return reply.send({ reverse: result });
         }
-        const result = await reverseGeocode(lat, lon);
-        return reply.send({ reverse: result });
-      }
 
-      if (!q || q.trim().length < 2) {
-        return reply.status(400).send({ error: 'q (search query) is required for forward geocoding' });
-      }
+        if (!q || q.trim().length < 2) {
+          return reply.status(400).send({ error: 'q (search query) is required for forward geocoding' });
+        }
 
-      const result = await forwardGeocode(q, { limit, lang });
-      return reply.send({ query: result.query, hits: result.hits });
+        const result = await forwardGeocode(q, { limit, lang });
+        return reply.send({ query: result.query, hits: result.hits });
+      } catch (err) {
+        if (err instanceof MapsServiceError) {
+          return reply.status(502).send({ error: err.message });
+        }
+        throw err;
+      }
     },
   );
 

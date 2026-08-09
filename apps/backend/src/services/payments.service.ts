@@ -107,7 +107,24 @@ export async function chargeTrip(
     return { error: 'PAYMENT_ALREADY_PROCESSED', message: 'Payment already processed' };
   }
 
-  const { driverEarning, platformFee } = calculateSettlement(input.amount);
+  // Settlement: 75/25 base split, plus driver tier reward bonus (P04) funded
+  // from the platform fee — e.g. rewardPct 2% → driver 77%, platform 23%.
+  const base = calculateSettlement(input.amount);
+  let driverBonusPct = 0;
+  if (trip.driverId) {
+    const driverProfile = await prisma.driverProfile.findUnique({
+      where: { id: trip.driverId },
+      select: { userId: true },
+    });
+    if (driverProfile) {
+      const { computeUserTier } = await import('../routes/loyalty.routes.js');
+      const tierInfo = await computeUserTier(prisma, driverProfile.userId, 'DRIVER');
+      driverBonusPct = Number((tierInfo.benefits as { rewardPct: number }).rewardPct ?? 0);
+    }
+  }
+  const bonusAmount = driverBonusPct > 0 ? Math.round(input.amount * driverBonusPct * 100) / 100 : 0;
+  const driverEarning = Math.round((base.driverEarning + bonusAmount) * 100) / 100;
+  const platformFee = Math.round((base.platformFee - bonusAmount) * 100) / 100;
   const currency = input.currency ?? 'USD';
 
   let status: PaymentStatus = 'PENDING';

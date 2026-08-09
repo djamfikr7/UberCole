@@ -23,13 +23,20 @@ export const messagingRoutes: FastifyPluginAsync = async (fastify: FastifyInstan
 
     const trip = await prisma.trip.findUnique({
       where: { id: tripId },
-      select: { id: true, riderId: true, driverId: true, rider: { select: { userId: true } }, driver: { select: { userId: true } } },
+      select: {
+        id: true,
+        riderId: true,
+        driverId: true,
+        // Trip.riderId IS the rider's User.id; the driver links via profile → user.
+        rider: { select: { id: true } },
+        driver: { select: { user: { select: { id: true } } } },
+      },
     });
     if (!trip) return reply.status(404).send({ error: 'TRIP_NOT_FOUND', message: 'Trip not found' });
 
     // Verify user is participant
-    const riderUserId = trip.rider?.userId;
-    const driverUserId = trip.driver?.userId;
+    const riderUserId = trip.rider?.id;
+    const driverUserId = trip.driver?.user?.id;
     if (userId !== riderUserId && userId !== driverUserId) {
       return reply.status(403).send({ error: 'FORBIDDEN', message: 'Not a participant in this trip' });
     }
@@ -73,12 +80,15 @@ export const messagingRoutes: FastifyPluginAsync = async (fastify: FastifyInstan
 
     const trip = await prisma.trip.findUnique({
       where: { id: tripId },
-      select: { rider: { select: { userId: true } }, driver: { select: { userId: true } } },
+      select: {
+        rider: { select: { id: true } },
+        driver: { select: { user: { select: { id: true } } } },
+      },
     });
     if (!trip) return reply.status(404).send({ error: 'TRIP_NOT_FOUND', message: 'Trip not found' });
 
-    const riderUserId = trip.rider?.userId;
-    const driverUserId = trip.driver?.userId;
+    const riderUserId = trip.rider?.id;
+    const driverUserId = trip.driver?.user?.id;
     if (userId !== riderUserId && userId !== driverUserId) {
       return reply.status(403).send({ error: 'FORBIDDEN', message: 'Not a participant' });
     }

@@ -15,6 +15,7 @@ Welcome to the UberCole living engineering wiki. This is the canonical reference
 - [[Overview]] — what UberCole is
 - [[Vision]] — product vision and competitive positioning
 - [[Roadmap]] — phased milestones
+- [[CompetitiveFeatures]] — competitor-driven expansion blueprint (inDrive, Grab, Uber, BlaBlaCar)
 - [[BusinessRules]] — pricing, matching, cancellation rules
 
 ## Architecture & Standards
@@ -83,6 +84,10 @@ Each module is a self-contained subsystem.
 | 20 | [[Analytics]] | KPIs + BI |
 | 21 | [[Maps]] | Map tiles + geocoding + routing |
 | 22 | [[OfflineSync]] | Offline behavior |
+| 23 | [[Negotiation]] | inDrive-style fare bargaining (offer → counter → pick → trip) |
+| 24 | Cities | First-class City entity (ADR-0016): pricing/promotion/zone FKs + admin CRUD |
+| 25 | [[SharedRides]] | Algeria: collectif lines, inter-wilaya shared rides, scheduled/gathering rides (ADR-0018) |
+| 26 | [[ServiceVerticals]] | Scooter, food, car services, courier — cash-first DZD designs (ADR-0019) |
 
 ## Recent Updates
 

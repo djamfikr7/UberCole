@@ -19,6 +19,7 @@ import {
   Platform,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { useI18n } from '@ubercole/shared';
 import { apiRequest } from '../../lib/api-client';
 
 export interface LocationSelection {
@@ -72,6 +73,7 @@ export default function LocationSearchSheet({
   onPick,
   onClose,
 }: LocationSearchSheetProps) {
+  const { t } = useI18n();
   const [pickupText, setPickupText] = useState(initialPickup?.address ?? '');
   const [destText, setDestText] = useState(initialDestination?.address ?? '');
   const [active, setActive] = useState<LocationField>(target);
@@ -156,7 +158,7 @@ export default function LocationSearchSheet({
             >
               <Ionicons name="arrow-back" size={20} color="#0F172A" />
             </TouchableOpacity>
-            <Text className="flex-1 ml-md text-heading3 text-text-primary">Set locations</Text>
+            <Text className="flex-1 ml-md text-heading3 text-text-primary">{t('loc.setLocations')}</Text>
           </View>
 
           {/* Inputs */}
@@ -168,7 +170,7 @@ export default function LocationSearchSheet({
                 </View>
                 <TextInput
                   className="flex-1 text-body text-text-primary"
-                  placeholder="Pickup location"
+                  placeholder={t('loc.pickupLocation')}
                   placeholderTextColor="#94A3B8"
                   value={pickupText}
                   onChangeText={setPickupText}
@@ -184,7 +186,7 @@ export default function LocationSearchSheet({
                 </View>
                 <TextInput
                   className="flex-1 text-body text-text-primary"
-                  placeholder="Where to?"
+                  placeholder={t('home.whereTo')}
                   placeholderTextColor="#94A3B8"
                   value={destText}
                   onChangeText={setDestText}
@@ -199,11 +201,11 @@ export default function LocationSearchSheet({
             {searching ? (
               <View className="items-center py-2xl">
                 <ActivityIndicator color="#0EA5E9" />
-                <Text className="text-caption text-text-tertiary mt-md">Searching places…</Text>
+                <Text className="text-caption text-text-tertiary mt-md">{t('loc.searching')}</Text>
               </View>
             ) : showRecents ? (
               <View>
-                <Text className="text-overline text-text-tertiary mb-sm">RECENT</Text>
+                <Text className="text-overline text-text-tertiary mb-sm">{t('loc.recent')}</Text>
                 {RECENT_DESTINATIONS.map((loc) => (
                   <TouchableOpacity
                     key={loc.address}
@@ -242,14 +244,14 @@ export default function LocationSearchSheet({
               <View className="items-center py-2xl">
                 <Ionicons name="search-outline" size={32} color="#CBD5E1" />
                 <Text className="text-bodySmall text-text-tertiary mt-md">
-                  No places found for “{query.trim()}”
+                  {t('loc.noPlaces')} “{query.trim()}”
                 </Text>
               </View>
             ) : (
               <View className="items-center py-2xl">
                 <Ionicons name="search-outline" size={32} color="#CBD5E1" />
                 <Text className="text-bodySmall text-text-tertiary mt-md">
-                  Search for an address or place
+                  {t('loc.searchHint')}
                 </Text>
               </View>
             )}

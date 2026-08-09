@@ -11,6 +11,7 @@ import { useCallback, useMemo, useState } from 'react';
 import { View, Text, FlatList, TouchableOpacity, ActivityIndicator, RefreshControl } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
+import { useI18n } from '@ubercole/shared';
 import { api } from '../../lib/api-client';
 
 interface Trip {
@@ -46,6 +47,7 @@ function timeLabel(iso: string): string {
 }
 
 export default function TripsScreen() {
+  const { t } = useI18n();
   const [range, setRange] = useState<Range>('Week');
   const [trips, setTrips] = useState<Trip[]>([]);
   const [loading, setLoading] = useState(true);
@@ -124,11 +126,11 @@ export default function TripsScreen() {
         <View className="flex-row gap-md">
           <View className="flex-1 bg-surface-card rounded-lg p-md border border-border">
             <Text className="text-heading3 text-text-primary">{completedCount}</Text>
-            <Text className="text-caption text-text-tertiary">Completed</Text>
+            <Text className="text-caption text-text-tertiary">{t('driver.completed')}</Text>
           </View>
           <View className="flex-1 bg-surface-card rounded-lg p-md border border-border">
             <Text className="text-heading3 text-brand-secondary">${earned.toFixed(2)}</Text>
-            <Text className="text-caption text-text-tertiary">Earned</Text>
+            <Text className="text-caption text-text-tertiary">{t('driver.earned')}</Text>
           </View>
         </View>
       </View>
@@ -151,7 +153,7 @@ export default function TripsScreen() {
           ListEmptyComponent={
             <View className="items-center py-3xl">
               <Ionicons name="receipt-outline" size={40} color="#CBD5E1" />
-              <Text className="text-body text-text-tertiary mt-md">No trips in this period</Text>
+              <Text className="text-body text-text-tertiary mt-md">{t('driver.noTrips')}</Text>
             </View>
           }
         />

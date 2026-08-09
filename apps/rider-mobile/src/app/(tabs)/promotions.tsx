@@ -20,6 +20,7 @@ import {
   ActivityIndicator,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { useI18n } from '@ubercole/shared';
 import { apiRequest } from '../../lib/api-client';
 
 // ---------------------------------------------------------------------------
@@ -77,6 +78,7 @@ function fmtExpiry(iso: string): string {
 // ---------------------------------------------------------------------------
 
 export default function PromotionsScreen() {
+  const { t } = useI18n();
   const [code, setCode] = useState('');
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -165,7 +167,7 @@ export default function PromotionsScreen() {
       className="flex-1 bg-surface-background"
       contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 56, paddingBottom: 120 }}
     >
-      <Text className="text-heading2 text-text-primary mb-md">Promotions</Text>
+      <Text className="text-heading2 text-text-primary mb-md">{t('nav.promotions')}</Text>
 
       {/* Code entry */}
       <View className="flex-row mb-sm">
@@ -188,7 +190,7 @@ export default function PromotionsScreen() {
           {checking ? (
             <ActivityIndicator color="#FFFFFF" />
           ) : (
-            <Text className="text-button text-text-inverse">Apply</Text>
+            <Text className="text-button text-text-inverse">{t('promo.apply')}</Text>
           )}
         </TouchableOpacity>
       </View>
@@ -207,7 +209,7 @@ export default function PromotionsScreen() {
       {/* Active */}
       {active.length > 0 && (
         <View className="mb-md">
-          <Text className="text-heading3 text-text-primary mb-sm">Active</Text>
+          <Text className="text-heading3 text-text-primary mb-sm">{t('promo.active')}</Text>
           {active.map(renderCard)}
         </View>
       )}
@@ -215,7 +217,7 @@ export default function PromotionsScreen() {
       {/* Expired */}
       {expired.length > 0 && (
         <View className="mb-md">
-          <Text className="text-heading3 text-text-primary mb-sm">Expired</Text>
+          <Text className="text-heading3 text-text-primary mb-sm">{t('promo.expired')}</Text>
           {expired.map(renderCard)}
         </View>
       )}

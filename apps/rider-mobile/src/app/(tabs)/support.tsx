@@ -10,6 +10,7 @@ import { useMemo, useState } from 'react';
 import { View, Text, TouchableOpacity, ScrollView, TextInput } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
+import { useI18n } from '@ubercole/shared';
 
 interface Faq {
   q: string;
@@ -77,6 +78,7 @@ const CATEGORIES: Category[] = [
 ];
 
 export default function SupportScreen() {
+  const { t } = useI18n();
   const router = useRouter();
   const [query, setQuery] = useState('');
   const [expanded, setExpanded] = useState<string | null>(null);
@@ -97,7 +99,7 @@ export default function SupportScreen() {
       className="flex-1 bg-surface-background"
       contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 56, paddingBottom: 120 }}
     >
-      <Text className="text-heading2 text-text-primary mb-md">Help Center</Text>
+      <Text className="text-heading2 text-text-primary mb-md">{t('support.title')}</Text>
 
       {/* Search */}
       <View className="flex-row items-center bg-surface-input rounded-md px-md py-sm mb-lg">
@@ -158,7 +160,7 @@ export default function SupportScreen() {
         activeOpacity={0.85}
         onPress={() => router.push('/(tabs)/chat-support')}
       >
-        <Text className="text-button text-text-inverse">Contact support</Text>
+        <Text className="text-button text-text-inverse">{t('support.contact')}</Text>
       </TouchableOpacity>
     </ScrollView>
   );

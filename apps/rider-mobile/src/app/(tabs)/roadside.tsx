@@ -16,6 +16,7 @@ import {
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { useI18n } from '@ubercole/shared';
 import { apiRequest } from '../../lib/api-client';
 
 const SERVICE_LABEL: Record<string, { label: string; icon: keyof typeof Ionicons.glyphMap }> = {
@@ -46,6 +47,7 @@ interface ServiceJob {
 }
 
 export default function RoadsideScreen() {
+  const { t } = useI18n();
   const [selected, setSelected] = useState<string | null>(null);
   const [address, setAddress] = useState('1 Rue Didouche Mourad, Algiers');
   const [description, setDescription] = useState('');
@@ -88,7 +90,7 @@ export default function RoadsideScreen() {
 
   return (
     <ScrollView className="flex-1 bg-brand-primary" contentContainerClassName="p-lg">
-      <Text className="text-heading1 text-text-inverse mb-sm">Roadside Help</Text>
+      <Text className="text-heading1 text-text-inverse mb-sm">{t('roadside.title')}</Text>
       <Text className="text-body text-text-inverse/70 mb-lg">
         Towing, tire change, fuel, lockout — providers arrive to you (cash payment).
       </Text>
@@ -100,7 +102,7 @@ export default function RoadsideScreen() {
       ) : null}
 
       <View className="bg-surface-card rounded-xl p-lg mb-lg border border-border">
-        <Text className="text-heading3 text-text-primary mb-md">What do you need?</Text>
+        <Text className="text-heading3 text-text-primary mb-md">{t('roadside.whatNeed')}</Text>
         <View className="flex-row flex-wrap gap-sm mb-md">
           {Object.entries(SERVICE_LABEL).map(([code, meta]) => (
             <TouchableOpacity
@@ -115,13 +117,13 @@ export default function RoadsideScreen() {
             </TouchableOpacity>
           ))}
         </View>
-        <Text className="text-caption text-text-tertiary mb-xs">Your location</Text>
+        <Text className="text-caption text-text-tertiary mb-xs">{t('roadside.yourLocation')}</Text>
         <TextInput
           className="bg-surface-input rounded-lg px-md py-lg mb-md text-body text-text-primary"
           value={address}
           onChangeText={setAddress}
         />
-        <Text className="text-caption text-text-tertiary mb-xs">Description (optional)</Text>
+        <Text className="text-caption text-text-tertiary mb-xs">{t('roadside.description')}</Text>
         <TextInput
           className="bg-surface-input rounded-lg px-md py-lg mb-md text-body text-text-primary"
           placeholder="e.g. flat rear tire, Toyota Corolla"
@@ -134,13 +136,13 @@ export default function RoadsideScreen() {
           disabled={!selected || busy}
           onPress={request}
         >
-          {busy ? <ActivityIndicator color="#FFFFFF" /> : <Text className="text-button text-text-inverse">Request help</Text>}
+          {busy ? <ActivityIndicator color="#FFFFFF" /> : <Text className="text-button text-text-inverse">{t('roadside.requestHelp')}</Text>}
         </TouchableOpacity>
       </View>
 
-      <Text className="text-heading3 text-text-inverse mb-md">My requests</Text>
+      <Text className="text-heading3 text-text-inverse mb-md">{t('roadside.myRequests')}</Text>
       {(jobsQuery.data ?? []).length === 0 ? (
-        <Text className="text-body text-text-inverse/70">No requests yet.</Text>
+        <Text className="text-body text-text-inverse/70">{t('roadside.noRequests')}</Text>
       ) : (
         (jobsQuery.data ?? []).map((j) => (
           <View key={j.id} className="bg-surface-card rounded-xl p-lg mb-md border border-border">

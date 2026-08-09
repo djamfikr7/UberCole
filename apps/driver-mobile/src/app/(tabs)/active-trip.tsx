@@ -22,6 +22,7 @@ import MapView, { PROVIDER_DEFAULT, Marker, Polyline } from 'react-native-maps';
 import type { LatLng, Region } from 'react-native-maps';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
+import { useI18n } from '@ubercole/shared';
 import { api } from '../../lib/api-client';
 import { decodePolylineToLatLngs } from '../../lib/polyline';
 
@@ -96,6 +97,7 @@ function regionForTrip(trip: Trip): Region {
 }
 
 export default function ActiveTripScreen() {
+  const { t } = useI18n();
   const router = useRouter();
   const [trip, setTrip] = useState<Trip | null>(null);
   const [phase, setPhase] = useState<TripPhase>('TO_PICKUP');
@@ -253,7 +255,7 @@ export default function ActiveTripScreen() {
         <View className="w-20 h-20 rounded-full bg-status-success/15 items-center justify-center mb-lg">
           <Ionicons name="checkmark-circle" size={40} color={GREEN} />
         </View>
-        <Text className="text-heading3 text-text-primary mb-sm">No active trip</Text>
+        <Text className="text-heading3 text-text-primary mb-sm">{t('driver.noActiveTrip')}</Text>
         <Text className="text-bodySmall text-text-tertiary text-center mb-xl">
           Go online from the dashboard to start receiving ride requests.
         </Text>
@@ -261,7 +263,7 @@ export default function ActiveTripScreen() {
           className="bg-brand-secondary rounded-lg px-xl py-md"
           onPress={() => router.replace('/(tabs)/dashboard')}
         >
-          <Text className="text-button text-text-inverse">Back to Dashboard</Text>
+          <Text className="text-button text-text-inverse">{t('driver.backToDashboard')}</Text>
         </TouchableOpacity>
       </View>
     );
@@ -312,7 +314,7 @@ export default function ActiveTripScreen() {
             <Text className="text-heading3 text-text-primary">Fare {money(trip.fareEstimate)}</Text>
             <View className="flex-row items-center bg-status-success/15 rounded-full px-md py-xs">
               <Ionicons name="checkmark-circle" size={14} color={GREEN} />
-              <Text className="text-caption text-status-success ml-xs">Rider seated</Text>
+              <Text className="text-caption text-status-success ml-xs">{t('driver.riderSeated')}</Text>
             </View>
           </View>
         )}
@@ -325,7 +327,7 @@ export default function ActiveTripScreen() {
         {phase === 'COMPLETED' ? (
           // Frame 4 — fare summary
           <View>
-            <Text className="text-heading3 text-text-primary mb-md">Trip completed</Text>
+            <Text className="text-heading3 text-text-primary mb-md">{t('trip.completed')}</Text>
             <View className="bg-surface-input rounded-lg p-md mb-md">
               <FareRow label="Base fare" value={money(trip.baseFare)} />
               <FareRow label="Distance" value={money(trip.distanceFare)} />
@@ -336,7 +338,7 @@ export default function ActiveTripScreen() {
               </View>
             </View>
             <View className="bg-status-success/15 rounded-lg px-md py-sm mb-md flex-row items-center justify-between">
-              <Text className="text-bodySmall text-status-success">Cash Wallet</Text>
+              <Text className="text-bodySmall text-status-success">{t('driver.cashWallet')}</Text>
               <Text className="text-body text-status-success">
                 {earning !== null ? `+${money(earning)}` : money(trip.fareEstimate)}
               </Text>
@@ -345,7 +347,7 @@ export default function ActiveTripScreen() {
               className="bg-brand-secondary rounded-lg py-lg items-center"
               onPress={() => router.replace('/(tabs)/dashboard')}
             >
-              <Text className="text-button text-text-inverse">Continue</Text>
+              <Text className="text-button text-text-inverse">{t('driver.continue')}</Text>
             </TouchableOpacity>
           </View>
         ) : (

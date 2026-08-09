@@ -48,6 +48,16 @@ interface WalletInfo {
   balance: number | string;
 }
 
+const tripStatusLabel = (t: (k: string) => string, status: string): string => {
+  const map: Record<string, string> = {
+    MATCHED: t('driver.headToPickup'),
+    DRIVER_ARRIVING: t('driver.headToPickup'),
+    ARRIVED: t('driver.arrivedShort'),
+    IN_PROGRESS: t('driver.tripInProgress'),
+  };
+  return map[status] ?? status;
+};
+
 const STATUS_LABEL: Record<string, string> = {
   MATCHED: 'Head to pickup',
   DRIVER_ARRIVING: 'Head to pickup',
@@ -148,7 +158,7 @@ export default function DashboardScreen() {
   const rating = profile?.ratingAvg != null ? Number(profile.ratingAvg).toFixed(1) : '—';
 
   // Loyalty tier card (P04) — driver privileges: payout bonus %, heatmap access.
-  const { t } = useI18n();
+  const { t, formatCurrency } = useI18n();
   const loyaltyQuery = useQuery({
     queryKey: ['loyalty', 'me'],
     queryFn: async () => {
@@ -168,7 +178,7 @@ export default function DashboardScreen() {
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); void loadStats(); }} tintColor="#10B981" />}
     >
       {/* Greeting */}
-      <Text className="text-caption text-text-tertiary">Welcome back</Text>
+      <Text className="text-caption text-text-tertiary">{t('driver.welcomeBack')}</Text>
       <Text className="text-heading1 text-text-primary mb-lg">{firstName}</Text>
 
       {/* Online toggle card */}
@@ -177,9 +187,9 @@ export default function DashboardScreen() {
           <View className="flex-row items-center flex-1">
             <View className={`w-3 h-3 rounded-full mr-md ${isOnline ? 'bg-status-success' : 'bg-text-disabled'}`} />
             <View>
-              <Text className="text-heading3 text-text-primary">{isOnline ? 'Online' : 'Offline'}</Text>
+              <Text className="text-heading3 text-text-primary">{isOnline ? t('driver.online') : t('driver.offline')}</Text>
               <Text className="text-caption text-text-secondary">
-                {isOnline ? 'Receiving ride requests' : 'Go online to receive requests'}
+                {isOnline ? t('driver.receiving') : t('driver.goOnline')}
               </Text>
             </View>
           </View>
@@ -189,9 +199,9 @@ export default function DashboardScreen() {
 
       {/* Stats */}
       <View className="flex-row gap-md mb-lg">
-        <StatCard label="Today" value={earnings ? `$${Number(earnings.totalEarnings).toFixed(2)}` : '—'} icon="cash-outline" />
-        <StatCard label="Trips" value={earnings ? String(earnings.totalTrips) : '—'} icon="car-outline" />
-        <StatCard label="Rating" value={rating} icon="star-outline" />
+        <StatCard label={t('common.today')} value={earnings ? formatCurrency(Number(earnings.totalEarnings)) : '—'} icon="cash-outline" />
+        <StatCard label={t('nav.trips')} value={earnings ? String(earnings.totalTrips) : '—'} icon="car-outline" />
+        <StatCard label={t('loyalty.stats.rating')} value={rating} icon="star-outline" />
       </View>
 
       {/* Wallet balance */}
@@ -200,8 +210,8 @@ export default function DashboardScreen() {
         onPress={() => router.push('/(tabs)/earnings')}
       >
         <View>
-          <Text className="text-caption text-text-inverse">Available balance</Text>
-          <Text className="text-heading1 text-text-inverse">{balance !== null ? `$${balance.toFixed(2)}` : '—'}</Text>
+          <Text className="text-caption text-text-inverse">{t('payment.balance')}</Text>
+          <Text className="text-heading1 text-text-inverse">{balance !== null ? formatCurrency(balance) : '—'}</Text>
         </View>
         <View className="bg-text-inverse/20 rounded-full w-10 h-10 items-center justify-center">
           <Ionicons name="chevron-forward" size={20} color="#fff" />
@@ -233,9 +243,9 @@ export default function DashboardScreen() {
       {activeTrip !== null && (
         <View className="bg-surface-card rounded-xl p-lg mb-lg border border-border shadow-sm">
           <View className="flex-row items-center justify-between mb-md">
-            <Text className="text-heading3 text-text-primary">Current trip</Text>
+            <Text className="text-heading3 text-text-primary">{t('driver.currentTrip')}</Text>
             <View className="bg-status-info/15 rounded-full px-md py-xs">
-              <Text className="text-caption text-status-info">{STATUS_LABEL[activeTrip.status] ?? activeTrip.status}</Text>
+              <Text className="text-caption text-status-info">{tripStatusLabel(t, activeTrip.status)}</Text>
             </View>
           </View>
           <AddressRow dot="bg-map-riderPin" text={activeTrip.pickupAddress} />
@@ -257,7 +267,7 @@ export default function DashboardScreen() {
         <View className="bg-surface-card rounded-xl p-lg mb-lg border-2 border-status-success">
           <View className="flex-row items-center mb-md">
             <Ionicons name="notifications" size={18} color="#10B981" />
-            <Text className="text-heading3 text-text-primary ml-sm">New ride offer</Text>
+            <Text className="text-heading3 text-text-primary ml-sm">{t('driver.newOffer')}</Text>
           </View>
           <Text className="text-bodySmall text-text-secondary mb-xs">
             Fare ${Number(currentOffer.fare ?? 0).toFixed(2)} · {(Number(currentOffer.distanceMeters ?? 0) / 1000).toFixed(1)} km
@@ -287,7 +297,7 @@ export default function DashboardScreen() {
         <View className="bg-surface-card rounded-xl p-lg mb-lg border-2 border-brand-secondary">
           <View className="flex-row items-center mb-md">
             <Ionicons name="pricetag" size={18} color="#0EA5E9" />
-            <Text className="text-heading3 text-text-primary ml-sm">Fare offer received</Text>
+            <Text className="text-heading3 text-text-primary ml-sm">{t('driver.fareOffer')}</Text>
           </View>
           <Text className="text-bodySmall text-text-secondary mb-xs">
             Rider offered ${Number(negotiationOffer.offeredAmount ?? 0).toFixed(2)} ·{' '}
@@ -312,14 +322,14 @@ export default function DashboardScreen() {
           onPress={() => router.push('/(tabs)/shared-rides')}
         >
           <Ionicons name="people" size={20} color="#0EA5E9" />
-          <Text className="text-caption text-text-secondary mt-xs">Shared Rides</Text>
+          <Text className="text-caption text-text-secondary mt-xs">{t('shared.title')}</Text>
         </TouchableOpacity>
         <TouchableOpacity
           className="flex-1 bg-surface-card rounded-xl p-md items-center border border-border"
           onPress={() => router.push('/(tabs)/jobs')}
         >
           <Ionicons name="briefcase" size={20} color="#0EA5E9" />
-          <Text className="text-caption text-text-secondary mt-xs">Jobs</Text>
+          <Text className="text-caption text-text-secondary mt-xs">{t('driver.jobs')}</Text>
         </TouchableOpacity>
       </View>
 
@@ -334,7 +344,7 @@ export default function DashboardScreen() {
                 <Ionicons name={isOnline ? 'search-outline' : 'moon-outline'} size={28} color="#94A3B8" />
               </View>
               <Text className="text-body text-text-secondary text-center">
-                {isOnline ? 'Looking for rides nearby…' : 'Go online to start receiving ride offers'}
+                {isOnline ? t('driver.waiting') : t('driver.goOnline')}
               </Text>
             </>
           )}

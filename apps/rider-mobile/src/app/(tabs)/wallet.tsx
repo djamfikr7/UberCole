@@ -25,6 +25,7 @@ import {
 } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
+import { useI18n, formatCurrency, getLocale } from '@ubercole/shared';
 import { apiRequest } from '../../lib/api-client';
 
 // ---------------------------------------------------------------------------
@@ -131,6 +132,7 @@ const STATUS_COLOR: Record<TopUp['status'], string> = {
 // ---------------------------------------------------------------------------
 
 export default function WalletScreen() {
+  const { t } = useI18n();
   const [wallet, setWallet] = useState<Wallet | null>(null);
   const [topUps, setTopUps] = useState<TopUp[]>([]);
   const [loading, setLoading] = useState(true);
@@ -173,7 +175,7 @@ export default function WalletScreen() {
       return;
     }
     if (value > 500) {
-      setError('Maximum top-up is $500 per request');
+      setError('Maximum top-up is 50,000 DA per request');
       return;
     }
     setSubmitting(true);
@@ -216,11 +218,11 @@ export default function WalletScreen() {
       contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 56, paddingBottom: 120 }}
       refreshControl={<RefreshControl refreshing={loading} onRefresh={() => void load()} tintColor="#0EA5E9" />}
     >
-      <Text className="text-heading2 text-text-primary mb-md">Wallet</Text>
+      <Text className="text-heading2 text-text-primary mb-md">{t('nav.wallet')}</Text>
 
       {/* Balance card */}
       <View className="bg-surface-card rounded-xl p-xl border border-border shadow-sm mb-md">
-        <Text className="text-bodySmall text-text-tertiary mb-xs">Available balance</Text>
+        <Text className="text-bodySmall text-text-tertiary mb-xs">{t('payment.balance')}</Text>
         <Text className="text-display text-brand-primary font-bold">{fmtMoney(balance)}</Text>
 
         <TouchableOpacity
@@ -233,7 +235,7 @@ export default function WalletScreen() {
           }}
         >
           <Text className="text-button text-text-inverse">
-            {showForm ? 'Hide' : 'Add money'}
+            {showForm ? t('common.close') : t('wallet.addMoney')}
           </Text>
         </TouchableOpacity>
       </View>
@@ -242,11 +244,11 @@ export default function WalletScreen() {
       <View ref={formRef}>
         {showForm && (
           <View className="bg-surface-card rounded-xl p-lg border border-border mb-md">
-            <Text className="text-heading3 text-text-primary mb-xs">Top up with cash</Text>
+            <Text className="text-heading3 text-text-primary mb-xs">{t('wallet.topupCash')}</Text>
             <Text className="text-caption text-text-tertiary mb-md">
               Request an amount, then pay it in cash to an agent. Your balance is credited once the payment is confirmed.
             </Text>
-            <Text className="text-caption text-text-secondary mb-xs">Amount</Text>
+            <Text className="text-caption text-text-secondary mb-xs">{t('wallet.amount')}</Text>
             <TextInput
               className="bg-surface-input rounded-md px-md py-sm text-body text-text-primary mb-md"
               value={amount}
@@ -255,7 +257,7 @@ export default function WalletScreen() {
               placeholder="0.00"
               placeholderTextColor="#94A3B8"
             />
-            <Text className="text-caption text-text-secondary mb-xs">Reference (optional)</Text>
+            <Text className="text-caption text-text-secondary mb-xs">{t('wallet.ref')}</Text>
             <TextInput
               className="bg-surface-input rounded-md px-md py-sm text-body text-text-primary mb-md"
               value={reference}
@@ -271,7 +273,7 @@ export default function WalletScreen() {
               {submitting ? (
                 <ActivityIndicator color="#FFFFFF" />
               ) : (
-                <Text className="text-button text-text-inverse">Request top-up</Text>
+                <Text className="text-button text-text-inverse">{t('wallet.requestTopup')}</Text>
               )}
             </TouchableOpacity>
           </View>
@@ -287,21 +289,21 @@ export default function WalletScreen() {
 
       {/* Transactions */}
       <View className="flex-row items-center justify-between mb-sm">
-        <Text className="text-heading3 text-text-primary">Transactions</Text>
+        <Text className="text-heading3 text-text-primary">{t('wallet.transactions')}</Text>
       </View>
 
       {/* Tabs: All / Charges / Refunds */}
       <View className="flex-row mb-md">
-        {TABS.map((t) => (
+        {TABS.map((tabItem) => (
           <TouchableOpacity
-            key={t}
+            key={tabItem}
             className={`px-md py-sm rounded-full mr-sm ${
-              tab === t ? 'bg-brand-primary' : 'bg-surface-elevated border border-border'
+              tab === tabItem ? 'bg-brand-primary' : 'bg-surface-elevated border border-border'
             }`}
-            onPress={() => setTab(t)}
+            onPress={() => setTab(tabItem)}
           >
-            <Text className={`text-bodySmall ${tab === t ? 'text-text-inverse' : 'text-text-secondary'}`}>
-              {t}
+            <Text className={`text-bodySmall ${tab === tabItem ? 'text-text-inverse' : 'text-text-secondary'}`}>
+              {tabItem === 'All' ? t('wallet.filterAll') : tabItem === 'Charges' ? t('wallet.filterCharges') : t('wallet.filterRefunds')}
             </Text>
           </TouchableOpacity>
         ))}
@@ -310,7 +312,7 @@ export default function WalletScreen() {
       {filtered.length === 0 ? (
         <View className="items-center py-xl">
           <Ionicons name="receipt-outline" size={40} color="#94A3B8" />
-          <Text className="text-body text-text-tertiary mt-md">No transactions yet</Text>
+          <Text className="text-body text-text-tertiary mt-md">{t('wallet.noTx')}</Text>
         </View>
       ) : (
         filtered.slice(0, 20).map((tx) => {
@@ -344,25 +346,25 @@ export default function WalletScreen() {
       {/* Top-up requests */}
       {topUps.length > 0 && (
         <View className="mt-lg">
-          <Text className="text-heading3 text-text-primary mb-sm">Top-up requests</Text>
-          {topUps.map((t) => (
+          <Text className="text-heading3 text-text-primary mb-sm">{t('wallet.topupRequests')}</Text>
+          {topUps.map((topUp) => (
             <View
-              key={t.id}
+              key={topUp.id}
               className="flex-row items-center bg-surface-card rounded-lg p-md mb-sm border border-border"
             >
               <View className="flex-1 pr-sm">
-                <Text className="text-body text-text-primary">{fmtMoney(t.amount)}</Text>
+                <Text className="text-body text-text-primary">{fmtMoney(topUp.amount)}</Text>
                 <Text className="text-caption text-text-tertiary mt-xs">
-                  {t.reference ? `${t.reference} · ` : ''}
-                  {fmtRel(t.createdAt)}
+                  {topUp.reference ? `${topUp.reference} · ` : ''}
+                  {fmtRel(topUp.createdAt)}
                 </Text>
-                {t.status === 'REJECTED' && t.rejectionReason !== null && (
-                  <Text className="text-caption text-brand-danger mt-xs">{t.rejectionReason}</Text>
+                {topUp.status === 'REJECTED' && topUp.rejectionReason !== null && (
+                  <Text className="text-caption text-brand-danger mt-xs">{topUp.rejectionReason}</Text>
                 )}
               </View>
-              <View className="rounded-full px-sm py-xs" style={{ backgroundColor: `${STATUS_COLOR[t.status]}1A` }}>
-                <Text className="text-caption" style={{ color: STATUS_COLOR[t.status] }}>
-                  {t.status}
+              <View className="rounded-full px-sm py-xs" style={{ backgroundColor: `${STATUS_COLOR[topUp.status]}1A` }}>
+                <Text className="text-caption" style={{ color: STATUS_COLOR[topUp.status] }}>
+                  {t(`wallet.status.${topUp.status}`)}
                 </Text>
               </View>
             </View>

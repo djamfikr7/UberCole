@@ -16,6 +16,7 @@ import {
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { useI18n } from '@ubercole/shared';
 import { apiRequest } from '../../lib/api-client';
 
 const DEMO_PICKUP = { lat: 36.7538, lng: 3.0588, address: '1 Rue Didouche Mourad, Algiers' };
@@ -42,6 +43,7 @@ const STATUS_LABEL: Record<string, string> = {
 };
 
 export default function CourierScreen() {
+  const { t } = useI18n();
   const [weight, setWeight] = useState('2');
   const [cod, setCod] = useState('');
   const [pickupAddress, setPickupAddress] = useState(DEMO_PICKUP.address);
@@ -85,7 +87,7 @@ export default function CourierScreen() {
 
   return (
     <ScrollView className="flex-1 bg-brand-primary" contentContainerClassName="p-lg">
-      <Text className="text-heading1 text-text-inverse mb-sm">Send a Parcel</Text>
+      <Text className="text-heading1 text-text-inverse mb-sm">{t('courier.sendParcel')}</Text>
       <Text className="text-body text-text-inverse/70 mb-lg">
         Intra-city courier with cash-on-delivery. Fare in DA (base 200 + 40/km).
       </Text>
@@ -97,10 +99,10 @@ export default function CourierScreen() {
       ) : null}
 
       <View className="bg-surface-card rounded-xl p-lg mb-lg border border-border">
-        <Text className="text-heading3 text-text-primary mb-md">Parcel details</Text>
+        <Text className="text-heading3 text-text-primary mb-md">{t('courier.parcelDetails')}</Text>
         <View className="flex-row gap-md mb-md">
           <View className="flex-1">
-            <Text className="text-caption text-text-tertiary mb-xs">Weight (kg, max 20)</Text>
+            <Text className="text-caption text-text-tertiary mb-xs">{t('courier.weight')}</Text>
             <TextInput
               className="bg-surface-input rounded-lg px-md py-lg text-body text-text-primary"
               keyboardType="decimal-pad"
@@ -109,7 +111,7 @@ export default function CourierScreen() {
             />
           </View>
           <View className="flex-1">
-            <Text className="text-caption text-text-tertiary mb-xs">COD amount (DA)</Text>
+            <Text className="text-caption text-text-tertiary mb-xs">{t('courier.codAmount')}</Text>
             <TextInput
               className="bg-surface-input rounded-lg px-md py-lg text-body text-text-primary"
               keyboardType="number-pad"
@@ -120,26 +122,26 @@ export default function CourierScreen() {
             />
           </View>
         </View>
-        <Text className="text-caption text-text-tertiary mb-xs">Pickup address</Text>
+        <Text className="text-caption text-text-tertiary mb-xs">{t('courier.pickupAddress')}</Text>
         <TextInput
           className="bg-surface-input rounded-lg px-md py-lg mb-md text-body text-text-primary"
           value={pickupAddress}
           onChangeText={setPickupAddress}
         />
-        <Text className="text-caption text-text-tertiary mb-xs">Drop-off address</Text>
+        <Text className="text-caption text-text-tertiary mb-xs">{t('courier.dropoffAddress')}</Text>
         <TextInput
           className="bg-surface-input rounded-lg px-md py-lg mb-md text-body text-text-primary"
           value={dropoffAddress}
           onChangeText={setDropoffAddress}
         />
         <TouchableOpacity className="bg-brand-secondary rounded-lg py-lg items-center" onPress={send} disabled={busy}>
-          {busy ? <ActivityIndicator color="#FFFFFF" /> : <Text className="text-button text-text-inverse">Request courier</Text>}
+          {busy ? <ActivityIndicator color="#FFFFFF" /> : <Text className="text-button text-text-inverse">{t('courier.request')}</Text>}
         </TouchableOpacity>
       </View>
 
-      <Text className="text-heading3 text-text-inverse mb-md">My deliveries</Text>
+      <Text className="text-heading3 text-text-inverse mb-md">{t('courier.myDeliveries')}</Text>
       {(deliveriesQuery.data ?? []).length === 0 ? (
-        <Text className="text-body text-text-inverse/70">No deliveries yet.</Text>
+        <Text className="text-body text-text-inverse/70">{t('courier.noDeliveries')}</Text>
       ) : (
         (deliveriesQuery.data ?? []).map((d) => (
           <View key={d.id} className="bg-surface-card rounded-xl p-lg mb-md border border-border">

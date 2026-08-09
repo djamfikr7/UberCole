@@ -10,11 +10,13 @@ import { useEffect, useState, useRef } from 'react';
 import { View, Text, TouchableOpacity, Animated } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
+import { useI18n } from '@ubercole/shared';
 import { useDriverStore } from '../../store/driver-store';
 
 const OFFER_SECONDS = 30;
 
 export default function IncomingRequestScreen() {
+  const { t } = useI18n();
   const router = useRouter();
   const offer = useDriverStore((s) => s.currentOffer);
   const acceptOffer = useDriverStore((s) => s.acceptOffer);
@@ -57,7 +59,7 @@ export default function IncomingRequestScreen() {
         <View className="w-20 h-20 rounded-full bg-surface-input items-center justify-center mb-lg">
           <Ionicons name="radio-outline" size={38} color="#94A3B8" />
         </View>
-        <Text className="text-body text-text-tertiary text-center">Waiting for ride requests…</Text>
+        <Text className="text-body text-text-tertiary text-center">{t('driver.waiting')}</Text>
       </View>
     );
   }
@@ -109,17 +111,17 @@ export default function IncomingRequestScreen() {
             <Text className="text-heading3 text-text-primary">
               {offer.fare !== undefined ? `$${Number(offer.fare).toFixed(0)}` : '—'}
             </Text>
-            <Text className="text-caption text-text-tertiary">Est. Fare</Text>
+            <Text className="text-caption text-text-tertiary">{t('driver.estFare')}</Text>
           </View>
           <View className="items-center">
             <Text className="text-heading3 text-text-primary">
               {distanceMeters > 0 ? `${(distanceMeters / 1000).toFixed(1)} km` : '—'}
             </Text>
-            <Text className="text-caption text-text-tertiary">Distance</Text>
+            <Text className="text-caption text-text-tertiary">{t('trip.distance')}</Text>
           </View>
           <View className="items-center">
             <Text className="text-heading3 text-text-primary">{vehicleType}</Text>
-            <Text className="text-caption text-text-tertiary">Type</Text>
+            <Text className="text-caption text-text-tertiary">{t('ride.vehicleType')}</Text>
           </View>
         </View>
       </View>
@@ -133,7 +135,7 @@ export default function IncomingRequestScreen() {
           <Text className="text-button text-status-error">Decline</Text>
         </TouchableOpacity>
         <TouchableOpacity className="flex-[2] bg-brand-secondary rounded-lg py-lg items-center" onPress={handleAccept}>
-          <Text className="text-button text-text-inverse">Accept Ride</Text>
+          <Text className="text-button text-text-inverse">{t('driver.acceptRide')}</Text>
         </TouchableOpacity>
       </View>
     </View>

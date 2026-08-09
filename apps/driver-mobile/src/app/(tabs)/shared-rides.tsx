@@ -1,7 +1,7 @@
 /**
  * shared-rides.tsx — Driver screen for ADR-0018 Shared Rides (Algeria)
  *
- * Publish a collectif route + recurring template, manage departures
+ * {t('driver.publish')} a collectif route + recurring template, manage departures
  * (bookings, per-rider cash confirmation, start/complete).
  */
 
@@ -16,6 +16,7 @@ import {
   View,
 } from 'react-native';
 import { api } from '../../lib/api-client';
+import { useI18n } from '@ubercole/shared';
 
 interface Route { id: string; name: string; mode: string }
 interface RideStop { id: string; sequence: number; type: string; address: string }
@@ -45,6 +46,7 @@ const DEMO_STOPS = [
 ];
 
 export default function DriverSharedRidesScreen() {
+  const { t } = useI18n();
   const [formVisible, setFormVisible] = useState(false);
   const [routeName, setRouteName] = useState('');
   const [seats, setSeats] = useState('4');
@@ -165,7 +167,7 @@ export default function DriverSharedRidesScreen() {
     <ScrollView className="flex-1 bg-brand-primary" contentContainerClassName="p-lg">
       <Text className="text-heading1 text-text-inverse mb-sm">Shared Rides</Text>
       <Text className="text-body text-text-inverse/70 mb-lg">
-        Publish collectif routes, manage seat bookings and cash collection.
+        {t('driver.publish')} collectif routes, manage seat bookings and cash collection.
       </Text>
 
       {error ? (
@@ -179,10 +181,10 @@ export default function DriverSharedRidesScreen() {
         </View>
       ) : null}
 
-      {/* Publish form */}
+      {/* {t('driver.publish')} form */}
       {formVisible ? (
         <View className="bg-surface-card rounded-xl p-lg mb-lg border border-border">
-          <Text className="text-heading3 text-text-primary mb-md">New collectif route</Text>
+          <Text className="text-heading3 text-text-primary mb-md">{t('driver.newCollectif')}</Text>
           <TextInput
             className="bg-surface-input rounded-lg px-md py-lg mb-md text-body text-text-primary"
             placeholder="Route name (e.g. Collectif 12: Centre → Bab Ezzouar)"
@@ -212,7 +214,7 @@ export default function DriverSharedRidesScreen() {
               />
             </View>
             <View className="flex-1">
-              <Text className="text-caption text-text-tertiary mb-xs">DA / seat</Text>
+              <Text className="text-caption text-text-tertiary mb-xs">{t('driver.perSeat')}</Text>
               <TextInput
                 className="bg-surface-input rounded-lg px-md py-lg text-body text-text-primary"
                 keyboardType="number-pad"
@@ -233,25 +235,25 @@ export default function DriverSharedRidesScreen() {
           </View>
           <View className="flex-row gap-md">
             <TouchableOpacity className="flex-1 bg-surface-input rounded-lg py-md items-center" onPress={() => setFormVisible(false)}>
-              <Text className="text-button text-text-secondary">Cancel</Text>
+              <Text className="text-button text-text-secondary">{t('common.cancel')}</Text>
             </TouchableOpacity>
             <TouchableOpacity className="flex-1 bg-brand-secondary rounded-lg py-md items-center" onPress={publish} disabled={busy}>
-              {busy ? <ActivityIndicator size="small" color="#FFFFFF" /> : <Text className="text-button text-text-inverse">Publish</Text>}
+              {busy ? <ActivityIndicator size="small" color="#FFFFFF" /> : <Text className="text-button text-text-inverse">{t('driver.publish')}</Text>}
             </TouchableOpacity>
           </View>
         </View>
       ) : (
         <TouchableOpacity className="bg-brand-secondary rounded-lg py-lg items-center mb-lg" onPress={() => setFormVisible(true)}>
-          <Text className="text-button text-text-inverse">Publish new route</Text>
+          <Text className="text-button text-text-inverse">{t('driver.publishRoute')}</Text>
         </TouchableOpacity>
       )}
 
-      {/* My departures */}
-      <Text className="text-heading3 text-text-inverse mb-md">My departures</Text>
+      {/* My departures section */}
+      <Text className="text-heading3 text-text-inverse mb-md">{t('driver.myDepartures')}</Text>
       {ridesQuery.isLoading ? (
         <ActivityIndicator size="small" color="#0EA5E9" />
       ) : (ridesQuery.data ?? []).length === 0 ? (
-        <Text className="text-body text-text-inverse/70">No departures yet — publish a route.</Text>
+        <Text className="text-body text-text-inverse/70">{t('driver.noDepartures')}</Text>
       ) : (
         (ridesQuery.data ?? []).map((ride) => {
           const isSelected = selectedRide === ride.id;
@@ -270,7 +272,7 @@ export default function DriverSharedRidesScreen() {
               {isSelected && (
                 <View>
                   {(bookingsQuery.data ?? []).length === 0 ? (
-                    <Text className="text-bodySmall text-text-secondary mb-md">No bookings yet.</Text>
+                    <Text className="text-bodySmall text-text-secondary mb-md">{t('driver.noBookings')}</Text>
                   ) : (
                     (bookingsQuery.data ?? []).map((b) => (
                       <View key={b.id} className="bg-surface-input rounded-lg p-md mb-sm">
@@ -284,10 +286,10 @@ export default function DriverSharedRidesScreen() {
                               onPress={() => confirmCash(ride.id, b.id)}
                               disabled={busy}
                             >
-                              <Text className="text-caption text-text-inverse">Confirm cash</Text>
+                              <Text className="text-caption text-text-inverse">{t('driver.confirmCash')}</Text>
                             </TouchableOpacity>
                           ) : (
-                            <Text className="text-caption text-status-success">Cash ✓</Text>
+                            <Text className="text-caption text-status-success">{t('driver.cashOK')}</Text>
                           )}
                         </View>
                       </View>
@@ -296,12 +298,12 @@ export default function DriverSharedRidesScreen() {
                   <View className="flex-row gap-md mt-sm">
                     {['PUBLISHED', 'FULL'].includes(ride.status) && (
                       <TouchableOpacity className="flex-1 bg-brand-secondary rounded-lg py-md items-center" onPress={() => act(ride.id, 'start')} disabled={busy}>
-                        <Text className="text-button text-text-inverse">Depart</Text>
+                        <Text className="text-button text-text-inverse">{t('driver.depart')}</Text>
                       </TouchableOpacity>
                     )}
                     {ride.status === 'DEPARTED' && (
                       <TouchableOpacity className="flex-1 bg-status-success rounded-lg py-md items-center" onPress={() => act(ride.id, 'complete')} disabled={busy}>
-                        <Text className="text-button text-text-inverse">Complete</Text>
+                        <Text className="text-button text-text-inverse">{t('driver.complete')}</Text>
                       </TouchableOpacity>
                     )}
                   </View>

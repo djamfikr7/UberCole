@@ -23,6 +23,7 @@ import {
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { useI18n } from '@ubercole/shared';
 import { apiRequest } from '../../lib/api-client';
 
 const VEHICLE_TYPES = ['ECONOMY', 'COMFORT', 'PREMIUM', 'XL', 'LUX', 'BIKE'] as const;
@@ -63,6 +64,7 @@ interface NegotiationResponse {
 }
 
 export default function NegotiateScreen() {
+  const { t } = useI18n();
   const router = useRouter();
   const queryClient = useQueryClient();
 
@@ -183,7 +185,7 @@ export default function NegotiateScreen() {
         <View className="w-20 h-20 rounded-full bg-brand-secondary/20 items-center justify-center mb-lg">
           <Ionicons name="checkmark-circle" size={48} color="#10B981" />
         </View>
-        <Text className="text-heading1 text-text-inverse mb-sm">Driver booked!</Text>
+        <Text className="text-heading1 text-text-inverse mb-sm">{t('neg.driverBooked')}</Text>
         <Text className="text-body text-text-inverse/80 mb-xl text-center">
           Your fare was accepted. Track your driver on the trip screen.
         </Text>
@@ -191,7 +193,7 @@ export default function NegotiateScreen() {
           className="bg-brand-secondary rounded-xl px-xl py-lg"
           onPress={() => router.push('/(tabs)/trip-tracking')}
         >
-          <Text className="text-button text-text-inverse">Track trip</Text>
+          <Text className="text-button text-text-inverse">{t('neg.trackTrip')}</Text>
         </TouchableOpacity>
       </View>
     );
@@ -207,7 +209,7 @@ export default function NegotiateScreen() {
           <View className="flex-row items-center justify-between mb-sm">
             <View className="flex-row items-center">
               <Ionicons name="pricetag" size={18} color="#0EA5E9" />
-              <Text className="text-heading3 text-text-primary ml-sm">Your offer is live</Text>
+              <Text className="text-heading3 text-text-primary ml-sm">{t('neg.offerLive')}</Text>
             </View>
             {isFetching ? <ActivityIndicator size="small" color="#0EA5E9" /> : null}
           </View>
@@ -219,7 +221,7 @@ export default function NegotiateScreen() {
           </Text>
           {open ? (
             <TouchableOpacity onPress={withdraw} className="self-start">
-              <Text className="text-bodySmall text-status-error">Withdraw offer</Text>
+              <Text className="text-bodySmall text-status-error">{t('neg.withdraw')}</Text>
             </TouchableOpacity>
           ) : null}
         </View>
@@ -269,7 +271,7 @@ export default function NegotiateScreen() {
   // ─── Offer form ────────────────────────────────────────────
   return (
     <ScrollView className="flex-1 bg-brand-primary" contentContainerClassName="p-lg">
-      <Text className="text-heading1 text-text-inverse mb-sm">Negotiate your fare</Text>
+      <Text className="text-heading1 text-text-inverse mb-sm">{t('neg.title')}</Text>
       <Text className="text-body text-text-inverse/70 mb-lg">
         Set your own price — nearby drivers accept or counter within 60 seconds.
       </Text>
@@ -281,7 +283,7 @@ export default function NegotiateScreen() {
       ) : null}
 
       <View className="bg-surface-card rounded-xl p-lg mb-md border border-border">
-        <Text className="text-heading3 text-text-primary mb-md">Route</Text>
+        <Text className="text-heading3 text-text-primary mb-md">{t('neg.route')}</Text>
         <TextInput
           className="bg-surface-input rounded-lg px-md py-lg mb-md text-body text-text-primary"
           placeholder="Pickup address"
@@ -299,7 +301,7 @@ export default function NegotiateScreen() {
       </View>
 
       <View className="bg-surface-card rounded-xl p-lg mb-md border border-border">
-        <Text className="text-heading3 text-text-primary mb-md">Vehicle</Text>
+        <Text className="text-heading3 text-text-primary mb-md">{t('neg.vehicle')}</Text>
         <View className="flex-row flex-wrap gap-sm">
           {VEHICLE_TYPES.map((vt) => (
             <TouchableOpacity
@@ -341,7 +343,7 @@ export default function NegotiateScreen() {
       </View>
 
       <View className="bg-surface-card rounded-xl p-lg mb-lg border border-border">
-        <Text className="text-heading3 text-text-primary mb-md">Your offer</Text>
+        <Text className="text-heading3 text-text-primary mb-md">{t('neg.yourOffer')}</Text>
         <TextInput
           className="bg-surface-input rounded-lg px-md py-lg mb-md text-body text-text-primary"
           placeholder="Amount in USD"
@@ -353,11 +355,11 @@ export default function NegotiateScreen() {
         {floor ? (
           <View className="mb-md">
             <View className="flex-row justify-between mb-xs">
-              <Text className="text-bodySmall text-text-secondary">Algorithmic fare</Text>
+              <Text className="text-bodySmall text-text-secondary">{t('neg.algorithmic')}</Text>
               <Text className="text-bodySmall text-text-primary">${floor.algorithmicFare.toFixed(2)}</Text>
             </View>
             <View className="flex-row justify-between">
-              <Text className="text-bodySmall text-text-secondary">Minimum allowed</Text>
+              <Text className="text-bodySmall text-text-secondary">{t('neg.minAllowed')}</Text>
               <Text className="text-bodySmall text-text-primary">${floor.floorAmount.toFixed(2)}</Text>
             </View>
           </View>
@@ -370,7 +372,7 @@ export default function NegotiateScreen() {
             {checkingFloor ? (
               <ActivityIndicator size="small" color="#0EA5E9" />
             ) : (
-              <Text className="text-button text-brand-secondary">Check minimum fare</Text>
+              <Text className="text-button text-brand-secondary">{t('neg.checkMin')}</Text>
             )}
           </TouchableOpacity>
         )}
@@ -382,7 +384,7 @@ export default function NegotiateScreen() {
           {busy ? (
             <ActivityIndicator color="#FFFFFF" />
           ) : (
-            <Text className="text-button text-text-inverse">Post offer</Text>
+            <Text className="text-button text-text-inverse">{t('neg.postOffer')}</Text>
           )}
         </TouchableOpacity>
       </View>

@@ -46,19 +46,19 @@ export default function DriverSettings() {
   const name = user?.fullName || user?.email || 'Driver';
 
   const account: Item[] = [
-    { label: 'Earnings & wallet', icon: 'cash-outline', onPress: () => router.push('/(tabs)/earnings') },
-    { label: 'Vehicle', icon: 'car-outline', onPress: () => router.push('/(tabs)/vehicle') },
-    { label: 'Schedule', icon: 'calendar-outline', onPress: () => router.push('/(tabs)/schedule') },
+    { label: t('driver.earningWallet'), icon: 'cash-outline', onPress: () => router.push('/(tabs)/earnings') },
+    { label: t('nav.vehicle'), icon: 'car-outline', onPress: () => router.push('/(tabs)/vehicle') },
+    { label: t('nav.schedule'), icon: 'calendar-outline', onPress: () => router.push('/(tabs)/schedule') },
   ];
 
   const insights: Item[] = [
-    { label: 'Ratings & feedback', icon: 'star-outline', onPress: () => router.push('/(tabs)/ratings') },
-    { label: 'Notifications', icon: 'notifications-outline', onPress: () => router.push('/(tabs)/notifications') },
+    { label: t('driver.ratingsFeedback'), icon: 'star-outline', onPress: () => router.push('/(tabs)/ratings') },
+    { label: t('notif.title'), icon: 'notifications-outline', onPress: () => router.push('/(tabs)/notifications') },
   ];
 
   const support: Item[] = [
-    { label: 'Help & support', icon: 'chatbubbles-outline', onPress: () => router.push('/(tabs)/support') },
-    { label: 'Emergency call', icon: 'warning-outline', onPress: () => void Linking.openURL('tel:911'), danger: true },
+    { label: t('support.title'), icon: 'chatbubbles-outline', onPress: () => router.push('/(tabs)/support') },
+    { label: t('driver.emergencyCall'), icon: 'warning-outline', onPress: () => void Linking.openURL('tel:911'), danger: true },
   ];
 
   return (
@@ -73,7 +73,7 @@ export default function DriverSettings() {
         <View className="flex-1">
           <Text className="text-heading3 text-text-primary">{name}</Text>
           {user?.email != null && <Text className="text-caption text-text-tertiary">{user.email}</Text>}
-          <Text className="text-caption text-status-success mt-xs">Driver account</Text>
+          <Text className="text-caption text-status-success mt-xs">{t('merchant.my')}</Text>
         </View>
       </View>
 
@@ -101,9 +101,9 @@ export default function DriverSettings() {
         </View>
       </View>
 
-      <Section title="Account" items={account} />
-      <Section title="Insights" items={insights} />
-      <Section title="Support & safety" items={support} />
+      <Section title={t('settings.account')} items={account} />
+      <Section title={t('settings.preferences')} items={insights} />
+      <Section title={t('settings.supportSafety')} items={support} />
 
       {/* Logout */}
       <TouchableOpacity
@@ -111,7 +111,7 @@ export default function DriverSettings() {
         onPress={handleLogout}
       >
         <Text className={`text-button ${confirming ? 'text-text-inverse' : 'text-brand-danger'}`}>
-          {confirming ? 'Tap again to confirm' : 'Sign out'}
+          {confirming ? t('settings.confirmTap') : t('driver.signOut')}
         </Text>
       </TouchableOpacity>
     </ScrollView>

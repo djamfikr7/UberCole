@@ -19,6 +19,7 @@ import {
   RefreshControl,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { useI18n } from '@ubercole/shared';
 import { apiRequest } from '../../lib/api-client';
 
 interface NotificationItem {
@@ -65,6 +66,7 @@ function fmtTime(iso: string): string {
 }
 
 export default function NotificationsScreen() {
+  const { t } = useI18n();
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -146,16 +148,16 @@ export default function NotificationsScreen() {
   return (
     <View className="flex-1 bg-surface-background px-lg pt-14">
       <View className="flex-row justify-between items-center mb-md">
-        <Text className="text-heading2 text-text-primary">Notifications</Text>
+        <Text className="text-heading2 text-text-primary">{t('notif.title')}</Text>
         <TouchableOpacity onPress={() => void markAllRead()}>
-          <Text className="text-bodySmall text-brand-primary">Mark all read</Text>
+          <Text className="text-bodySmall text-brand-primary">{t('notif.markAll')}</Text>
         </TouchableOpacity>
       </View>
 
       {notifications.length === 0 ? (
         <View className="flex-1 items-center justify-center">
           <Ionicons name="notifications-off-outline" size={48} color="#94A3B8" />
-          <Text className="text-body text-text-tertiary mt-md">No notifications yet</Text>
+          <Text className="text-body text-text-tertiary mt-md">{t('notif.empty')}</Text>
         </View>
       ) : (
         <FlatList

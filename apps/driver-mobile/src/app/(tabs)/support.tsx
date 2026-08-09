@@ -13,11 +13,12 @@ import { useCallback, useState } from 'react';
 import { View, Text, TextInput, TouchableOpacity, ScrollView, ActivityIndicator } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
+import { useI18n } from '@ubercole/shared';
 import { api } from '../../lib/api-client';
 
-type Category = 'TRIP_ISSUE' | 'PAYMENT' | 'ACCOUNT' | 'VEHICLE' | 'OTHER';
+type TicketCategory = 'TRIP_ISSUE' | 'PAYMENT' | 'ACCOUNT' | 'VEHICLE' | 'OTHER';
 
-const CATEGORIES: { id: Category; label: string }[] = [
+const CATEGORIES: { id: TicketCategory; label: string }[] = [
   { id: 'TRIP_ISSUE', label: 'Trip' },
   { id: 'PAYMENT', label: 'Payment' },
   { id: 'ACCOUNT', label: 'Account' },
@@ -41,7 +42,8 @@ function statusTone(status: string): string {
 }
 
 export default function SupportScreen() {
-  const [category, setCategory] = useState<Category>('TRIP_ISSUE');
+  const { t } = useI18n();
+  const [category, setCategory] = useState<TicketCategory>('TRIP_ISSUE');
   const [subject, setSubject] = useState('');
   const [description, setDescription] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -90,9 +92,9 @@ export default function SupportScreen() {
     <ScrollView className="flex-1 bg-surface-background" contentContainerStyle={{ padding: 16, paddingTop: 56, paddingBottom: 40 }}>
       <Text className="text-heading1 text-text-primary mb-lg">Help &amp; Support</Text>
 
-      {/* Quick help */}
+      {/* {t('driver.quickHelp')} */}
       <View className="bg-surface-card rounded-xl p-lg mb-lg border border-border">
-        <Text className="text-heading3 text-text-primary mb-md">Quick help</Text>
+        <Text className="text-heading3 text-text-primary mb-md">{t('driver.quickHelp')}</Text>
         {FAQS.map((faq, i) => (
           <View key={faq} className={`flex-row items-center py-sm ${i < FAQS.length - 1 ? 'border-b border-border' : ''}`}>
             <Ionicons name="help-circle-outline" size={16} color="#10B981" />
@@ -103,9 +105,9 @@ export default function SupportScreen() {
 
       {/* Ticket form */}
       <View className="bg-surface-card rounded-xl p-lg mb-lg border border-border">
-        <Text className="text-heading3 text-text-primary mb-md">Create support ticket</Text>
+        <Text className="text-heading3 text-text-primary mb-md">{t('driver.createTicket')}</Text>
 
-        <Text className="text-caption text-text-secondary mb-xs">Category</Text>
+        <Text className="text-caption text-text-secondary mb-xs">{t('driver.ticketCategory')}</Text>
         <View className="flex-row flex-wrap mb-md">
           {CATEGORIES.map((c) => (
             <TouchableOpacity
@@ -118,7 +120,7 @@ export default function SupportScreen() {
           ))}
         </View>
 
-        <Text className="text-caption text-text-secondary mb-xs">Subject</Text>
+        <Text className="text-caption text-text-secondary mb-xs">{t('driver.subject')}</Text>
         <TextInput
           className="bg-surface-input rounded-lg px-md py-md text-body text-text-primary mb-md"
           placeholder="Brief description"
@@ -144,14 +146,14 @@ export default function SupportScreen() {
         {notice !== null && <Text className="text-bodySmall text-status-success mb-md">{notice}</Text>}
 
         <TouchableOpacity className="bg-brand-secondary rounded-lg py-md items-center" onPress={submit} disabled={submitting}>
-          {submitting ? <ActivityIndicator color="#fff" /> : <Text className="text-button text-text-inverse">Submit Ticket</Text>}
+          {submitting ? <ActivityIndicator color="#fff" /> : <Text className="text-button text-text-inverse">{t('driver.submitTicket')}</Text>}
         </TouchableOpacity>
       </View>
 
       {/* Existing tickets */}
       {tickets.length > 0 && (
         <View>
-          <Text className="text-heading3 text-text-primary mb-md">Your tickets</Text>
+          <Text className="text-heading3 text-text-primary mb-md">{t('driver.yourTickets')}</Text>
           {tickets.map((t) => (
             <View key={t.id} className="bg-surface-card rounded-lg p-md mb-sm border border-border flex-row items-center justify-between">
               <View className="flex-1">

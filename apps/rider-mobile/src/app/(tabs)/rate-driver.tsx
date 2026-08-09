@@ -18,6 +18,7 @@ import {
 } from 'react-native';
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
+import { useI18n } from '@ubercole/shared';
 import { apiRequest } from '../../lib/api-client';
 
 // ---------------------------------------------------------------------------
@@ -49,6 +50,7 @@ const COMPLIMENTS = [
 // ---------------------------------------------------------------------------
 
 export default function RateDriverScreen() {
+  const { t } = useI18n();
   const router = useRouter();
   const { id } = useLocalSearchParams<{ id: string }>();
 
@@ -138,7 +140,7 @@ export default function RateDriverScreen() {
         <TouchableOpacity onPress={() => router.back()} className="mr-md">
           <Ionicons name="arrow-back" size={24} color="#0F172A" />
         </TouchableOpacity>
-        <Text className="text-heading2 text-text-primary">Rate your driver</Text>
+        <Text className="text-heading2 text-text-primary">{t('rate.title')}</Text>
       </View>
 
       <ScrollView contentContainerStyle={{ paddingBottom: 48 }} className="px-lg pt-lg">
@@ -158,7 +160,7 @@ export default function RateDriverScreen() {
         {done ? (
           <View className="items-center py-2xl">
             <Ionicons name="checkmark-circle" size={64} color="#10B981" />
-            <Text className="text-heading3 text-text-primary mt-md">Thanks for your feedback!</Text>
+            <Text className="text-heading3 text-text-primary mt-md">{t('rate.thanks')}</Text>
             <Text className="text-bodySmall text-text-secondary text-center mt-sm mb-lg">
               Your rating helps keep UberCole great for everyone.
             </Text>
@@ -172,7 +174,7 @@ export default function RateDriverScreen() {
         ) : (
           <>
             {/* Stars */}
-            <Text className="text-button text-text-primary text-center mb-md">How was your trip?</Text>
+            <Text className="text-button text-text-primary text-center mb-md">{t('rate.howWas')}</Text>
             <View className="flex-row justify-center mb-lg">
               {[1, 2, 3, 4, 5].map((s) => (
                 <TouchableOpacity key={s} onPress={() => setScore(s)} className="px-xs">
@@ -182,7 +184,7 @@ export default function RateDriverScreen() {
             </View>
 
             {/* Compliment chips */}
-            <Text className="text-overline text-text-tertiary mb-sm">COMPLIMENTS</Text>
+            <Text className="text-overline text-text-tertiary mb-sm">{t('rate.compliments')}</Text>
             <View className="flex-row flex-wrap mb-lg">
               {COMPLIMENTS.map((c) => {
                 const active = selected.includes(c);
@@ -205,7 +207,7 @@ export default function RateDriverScreen() {
             </View>
 
             {/* Comment */}
-            <Text className="text-overline text-text-tertiary mb-sm">COMMENT (OPTIONAL)</Text>
+            <Text className="text-overline text-text-tertiary mb-sm">{t('rate.comment')}</Text>
             <View className="bg-surface-input rounded-lg p-md mb-md">
               <TextInput
                 className="text-body text-text-primary"

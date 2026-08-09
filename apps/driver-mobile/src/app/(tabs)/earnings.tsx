@@ -1,7 +1,7 @@
 /**
  * (tabs)/earnings.tsx — Driver Earnings & Wallet (D3 Panel 1 + Panel 3)
  *
- * Green financial hub: period earnings breakdown (Fares & Earnings), available
+ * Green financial hub: period earnings breakdown ({t('driver.faresEarnings')}), available
  * balance with payout/withdraw, and the wallet ledger.
  *
  * Endpoints:
@@ -14,6 +14,7 @@ import { useCallback, useState } from 'react';
 import { View, Text, TextInput, TouchableOpacity, ScrollView, ActivityIndicator, RefreshControl } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
+import { useI18n, formatCurrency, getLocale } from '@ubercole/shared';
 import { api } from '../../lib/api-client';
 
 interface Earnings {
@@ -41,17 +42,22 @@ interface Wallet {
 
 type Period = 'daily' | 'weekly' | 'monthly';
 
-const PERIODS: { id: Period; label: string }[] = [
-  { id: 'daily', label: 'Day' },
-  { id: 'weekly', label: 'Week' },
-  { id: 'monthly', label: 'Month' },
-];
+const PERIODS: Period[] = ['daily', 'weekly', 'monthly'];
+
+const PERIOD_LABEL: Record<Period, string> = { daily: 'common.today', weekly: 'driver.week', monthly: 'driver.month' };
+
+const walletTxLabel = (t: (k: string) => string, type: string): string => {
+  const key = `wallet.tx.${type}`;
+  const mapped = t(key);
+  return mapped === key ? type.replace(/_/g, ' ') : mapped;
+};
 
 function isDebit(type: string): boolean {
   return type === 'WITHDRAWAL';
 }
 
 export default function EarningsTab() {
+  const { t, formatCurrency } = useI18n();
   const [period, setPeriod] = useState<Period>('daily');
   const [earnings, setEarnings] = useState<Earnings | null>(null);
   const [wallet, setWallet] = useState<Wallet | null>(null);
@@ -120,37 +126,37 @@ export default function EarningsTab() {
       contentContainerStyle={{ padding: 16, paddingTop: 56, paddingBottom: 40 }}
       refreshControl={<RefreshControl refreshing={loading} onRefresh={() => void load()} tintColor="#10B981" />}
     >
-      <Text className="text-heading1 text-text-primary mb-lg">Earnings</Text>
+      <Text className="text-heading1 text-text-primary mb-lg">{t('nav.earnings')}</Text>
 
       {/* Period selector (Day / Week / Month) */}
       <View className="flex-row bg-surface-input rounded-lg p-xs mb-lg">
         {PERIODS.map((p) => (
           <TouchableOpacity
-            key={p.id}
-            className={`flex-1 py-sm rounded-md items-center ${period === p.id ? 'bg-brand-secondary' : ''}`}
-            onPress={() => setPeriod(p.id)}
+            key={p}
+            className={`flex-1 py-sm rounded-md items-center ${period === p ? 'bg-brand-secondary' : ''}`}
+            onPress={() => setPeriod(p)}
           >
-            <Text className={`text-button ${period === p.id ? 'text-text-inverse' : 'text-text-secondary'}`}>{p.label}</Text>
+            <Text className={`text-button ${period === p ? 'text-text-inverse' : 'text-text-secondary'}`}>{t(PERIOD_LABEL[p])}</Text>
           </TouchableOpacity>
         ))}
       </View>
 
       {/* Available balance card */}
       <View className="bg-brand-secondary rounded-xl p-xl mb-lg">
-        <Text className="text-caption text-text-inverse">Available balance</Text>
-        <Text className="text-display text-text-inverse mt-xs">${balance.toFixed(2)}</Text>
+        <Text className="text-caption text-text-inverse">{t('payment.balance')}</Text>
+        <Text className="text-display text-text-inverse mt-xs">{formatCurrency(balance)}</Text>
         <TouchableOpacity
           className="bg-text-inverse rounded-lg py-md items-center mt-lg"
           onPress={() => setShowWithdraw((v) => !v)}
         >
-          <Text className="text-button text-brand-secondary">{showWithdraw ? 'Cancel' : 'Request Payout'}</Text>
+          <Text className="text-button text-brand-secondary">{showWithdraw ? t('common.cancel') : t('driver.withdraw')}</Text>
         </TouchableOpacity>
       </View>
 
       {/* Withdraw form */}
       {showWithdraw && (
         <View className="bg-surface-card rounded-xl p-lg mb-lg border border-border">
-          <Text className="text-heading3 text-text-primary mb-md">Withdraw to bank</Text>
+          <Text className="text-heading3 text-text-primary mb-md">{t('driver.withdrawBank')}</Text>
           <Text className="text-caption text-text-secondary mb-xs">Amount</Text>
           <TextInput
             className="bg-surface-input rounded-lg px-md py-md text-body text-text-primary mb-md"
@@ -160,7 +166,7 @@ export default function EarningsTab() {
             placeholder="0.00"
             placeholderTextColor="#94A3B8"
           />
-          <Text className="text-caption text-text-secondary mb-xs">Destination (optional)</Text>
+          <Text className="text-caption text-text-secondary mb-xs">{t('driver.destination')}</Text>
           <TextInput
             className="bg-surface-input rounded-lg px-md py-md text-body text-text-primary mb-md"
             value={destination}
@@ -177,25 +183,24 @@ export default function EarningsTab() {
       {error !== null && <Text className="text-bodySmall text-status-error mb-md text-center">{error}</Text>}
       {notice !== null && <Text className="text-bodySmall text-status-success mb-md text-center">{notice}</Text>}
 
-      {/* Fares & Earnings breakdown */}
-      <Text className="text-heading3 text-text-primary mb-md">Fares &amp; Earnings</Text>
+      <Text className="text-heading3 text-text-primary mb-md">{t('driver.faresEarnings')}</Text>
       <View className="bg-surface-card rounded-xl p-lg mb-lg border border-border">
         {earnings === null ? (
           <ActivityIndicator color="#10B981" />
         ) : (
           <>
-            <BreakdownRow label="Total earnings" value={`$${Number(earnings.totalEarnings).toFixed(2)}`} bold />
-            <BreakdownRow label="Completed trips" value={String(earnings.totalTrips)} />
-            <BreakdownRow label="Distance" value={`${(Number(earnings.totalDistanceMeters) / 1000).toFixed(1)} km`} />
-            <BreakdownRow label="Avg / trip" value={`$${Number(earnings.avgEarningPerTrip).toFixed(2)}`} last />
+            <BreakdownRow label={t('driver.totalEarnings')} value={formatCurrency(Number(earnings.totalEarnings))} bold />
+            <BreakdownRow label={t('driver.completedTrips')} value={String(earnings.totalTrips)} />
+            <BreakdownRow label={t('trip.distance')} value={`${(Number(earnings.totalDistanceMeters) / 1000).toFixed(1)} km`} />
+            <BreakdownRow label={t('driver.avgPerTrip')} value={formatCurrency(Number(earnings.avgEarningPerTrip))} last />
           </>
         )}
       </View>
 
       {/* Ledger */}
-      <Text className="text-heading3 text-text-primary mb-md">Payout history</Text>
+      <Text className="text-heading3 text-text-primary mb-md">{t('driver.payoutHistory')}</Text>
       {transactions.length === 0 ? (
-        <Text className="text-bodySmall text-text-tertiary">No transactions yet.</Text>
+        <Text className="text-bodySmall text-text-tertiary">{t('driver.noTx')}</Text>
       ) : (
         transactions.slice(0, 20).map((tx) => (
           <View key={tx.id} className="bg-surface-card rounded-lg p-md mb-sm border border-border flex-row items-center">
@@ -205,13 +210,13 @@ export default function EarningsTab() {
               <Ionicons name={isDebit(tx.type) ? 'arrow-up' : 'arrow-down'} size={16} color={isDebit(tx.type) ? '#F59E0B' : '#10B981'} />
             </View>
             <View className="flex-1">
-              <Text className="text-bodySmall text-text-primary">{tx.type.replace(/_/g, ' ')}</Text>
+              <Text className="text-bodySmall text-text-primary">{walletTxLabel(t, tx.type)}</Text>
               <Text className="text-caption text-text-tertiary" numberOfLines={1}>
                 {tx.description ?? new Date(tx.createdAt).toLocaleDateString()}
               </Text>
             </View>
             <Text className={`text-body ${isDebit(tx.type) ? 'text-status-warning' : 'text-status-success'}`}>
-              {isDebit(tx.type) ? '-' : '+'}${Number(tx.amount).toFixed(2)}
+              {isDebit(tx.type) ? '-' : '+'}{formatCurrency(Number(tx.amount))}
             </Text>
           </View>
         ))

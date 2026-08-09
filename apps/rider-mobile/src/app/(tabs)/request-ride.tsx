@@ -28,6 +28,7 @@ import { router } from 'expo-router';
 import MapView, { PROVIDER_DEFAULT, Marker, Polyline } from 'react-native-maps';
 import type { Region, LatLng } from 'react-native-maps';
 import { Ionicons } from '@expo/vector-icons';
+import { useI18n, formatCurrency, getLocale } from '@ubercole/shared';
 import { apiRequest } from '../../lib/api-client';
 import { decodePolylineToLatLngs } from '../../lib/polyline';
 import { useTripStore } from '../../store/trip-store';
@@ -50,16 +51,16 @@ interface VehicleMeta {
   label: string;
   icon: keyof typeof Ionicons.glyphMap;
   seats: number;
-  blurb: string;
+  blurbKey: string;
 }
 
 const VEHICLE_META: VehicleMeta[] = [
-  { type: 'ECONOMY', label: 'Economy', icon: 'car-outline', seats: 4, blurb: 'Affordable everyday rides' },
-  { type: 'COMFORT', label: 'Comfort', icon: 'car-sport-outline', seats: 4, blurb: 'Newer cars, extra legroom' },
-  { type: 'PREMIUM', label: 'Premium', icon: 'car', seats: 4, blurb: 'Top-rated drivers, luxury' },
-  { type: 'XL', label: 'XL', icon: 'bus-outline', seats: 6, blurb: 'Room for groups & luggage' },
-  { type: 'LUX', label: 'Lux', icon: 'diamond-outline', seats: 4, blurb: 'High-end luxury vehicles' },
-  { type: 'BIKE', label: 'Bike', icon: 'bicycle-outline', seats: 1, blurb: 'Fastest in traffic' },
+  { type: 'ECONOMY', label: 'Economy', icon: 'car-outline', seats: 4, blurbKey: 'vehicle.blurb.ECONOMY' },
+  { type: 'COMFORT', label: 'Comfort', icon: 'car-sport-outline', seats: 4, blurbKey: 'vehicle.blurb.COMFORT' },
+  { type: 'PREMIUM', label: 'Premium', icon: 'car', seats: 4, blurbKey: 'vehicle.blurb.PREMIUM' },
+  { type: 'XL', label: 'XL', icon: 'bus-outline', seats: 6, blurbKey: 'vehicle.blurb.XL' },
+  { type: 'LUX', label: 'Lux', icon: 'diamond-outline', seats: 4, blurbKey: 'vehicle.blurb.LUX' },
+  { type: 'BIKE', label: 'Bike', icon: 'bicycle-outline', seats: 1, blurbKey: 'vehicle.blurb.BIKE' },
 ];
 
 interface FareLineItem {
@@ -118,7 +119,7 @@ const DEFAULT_REGION: Region = {
 };
 
 function fmtMoney(n: number): string {
-  return `$${n.toFixed(2)}`;
+  return formatCurrency(n, getLocale());
 }
 
 function regionFor(pickup: Location, dropoff: Location | null): Region {
@@ -535,10 +536,11 @@ export default function RequestRideScreen() {
 // ---------------------------------------------------------------------------
 
 function StepIndicator({ step }: { step: Step }) {
+  const { t } = useI18n();
   const labels: Record<Step, string> = {
-    locations: 'Route',
-    ride: 'Choose ride',
-    confirm: 'Confirm',
+    locations: t('neg.route'),
+    ride: t('ride.choose'),
+    confirm: t('common.confirm'),
   };
   const activeIdx = STEP_ORDER.indexOf(step);
   return (
@@ -595,9 +597,10 @@ function LocationsStep({
   onNext,
   canContinue,
 }: LocationsStepProps) {
+  const { t } = useI18n();
   return (
     <View>
-      <Text className="text-heading3 text-text-primary mb-md">Confirm your trip</Text>
+      <Text className="text-heading3 text-text-primary mb-md">{t('ride.confirmTrip')}</Text>
 
       <View className="bg-surface-background rounded-lg border border-border p-md mb-lg">
         <TouchableOpacity className="flex-row items-center py-sm" onPress={onEditPickup} activeOpacity={0.7}>
@@ -605,9 +608,9 @@ function LocationsStep({
             <View className="w-2.5 h-2.5 rounded-full bg-brand-primary" />
           </View>
           <View className="flex-1">
-            <Text className="text-caption text-text-tertiary">PICKUP</Text>
+            <Text className="text-caption text-text-tertiary">{t('ride.pickup').toUpperCase()}</Text>
             <Text className="text-body text-text-primary" numberOfLines={1}>
-              {pickup?.address ?? 'Set pickup location'}
+              {pickup?.address ?? t('ride.pickup')}
             </Text>
           </View>
           <Ionicons name="pencil-outline" size={16} color="#94A3B8" />
@@ -620,9 +623,9 @@ function LocationsStep({
             <View className="w-2.5 h-2.5 rounded-sm bg-brand-danger" />
           </View>
           <View className="flex-1">
-            <Text className="text-caption text-text-tertiary">DESTINATION</Text>
+            <Text className="text-caption text-text-tertiary">{t('ride.destination').toUpperCase()}</Text>
             <Text className="text-body text-text-primary" numberOfLines={1}>
-              {dropoff?.address ?? 'Where to?'}
+              {dropoff?.address ?? t('home.whereTo')}
             </Text>
           </View>
           <Ionicons name="pencil-outline" size={16} color="#94A3B8" />
@@ -635,7 +638,7 @@ function LocationsStep({
         disabled={!canContinue}
         activeOpacity={0.8}
       >
-        <Text className="text-button text-text-inverse">See ride options</Text>
+        <Text className="text-button text-text-inverse">{t('ride.seeOptions')}</Text>
       </TouchableOpacity>
     </View>
   );
@@ -654,10 +657,11 @@ interface RideStepProps {
 }
 
 function RideStep({ estimates, estimating, selected, onSelect, onNext }: RideStepProps) {
+  const { t } = useI18n();
   const selectedEstimate = estimates[selected];
   return (
     <View>
-      <Text className="text-heading3 text-text-primary mb-md">Choose a ride</Text>
+      <Text className="text-heading3 text-text-primary mb-md">{t('ride.choose')}</Text>
 
       <ScrollView style={{ maxHeight: 300 }} nestedScrollEnabled>
         {VEHICLE_META.map((meta) => {
@@ -682,10 +686,10 @@ function RideStep({ estimates, estimating, selected, onSelect, onNext }: RideSte
               <View className="flex-1">
                 <View className="flex-row items-center">
                   <Text className="text-body text-text-primary">{meta.label}</Text>
-                  <Text className="text-caption text-text-tertiary ml-sm">{meta.seats} seats</Text>
+                  <Text className="text-caption text-text-tertiary ml-sm">{meta.seats} {t('shared.seats')}</Text>
                 </View>
                 <Text className="text-caption text-text-tertiary" numberOfLines={1}>
-                  {meta.blurb}
+                  {t(meta.blurbKey)}
                 </Text>
                 {est && est.estimatedDurationSec > 0 && (
                   <Text className="text-caption text-text-secondary mt-xs">
@@ -718,7 +722,7 @@ function RideStep({ estimates, estimating, selected, onSelect, onNext }: RideSte
 
       {estimating && (
         <Text className="text-caption text-text-tertiary text-center mt-sm">
-          Calculating fares…
+          {t('common.loading')}
         </Text>
       )}
 
@@ -732,8 +736,8 @@ function RideStep({ estimates, estimating, selected, onSelect, onNext }: RideSte
       >
         <Text className="text-button text-text-inverse">
           {selectedEstimate
-            ? `Continue · ${fmtMoney(selectedEstimate.fareEstimate)}`
-            : 'Select a ride'}
+            ? `${t('driver.continue')} · ${fmtMoney(selectedEstimate.fareEstimate)}`
+            : t('ride.choose')}
         </Text>
       </TouchableOpacity>
     </View>
@@ -775,14 +779,15 @@ function ConfirmStep({
   error,
   onConfirm,
 }: ConfirmStepProps) {
+  const { t } = useI18n();
   const total = estimate ? Math.max(0, estimate.fareEstimate - promoDiscount) : 0;
 
   return (
     <ScrollView nestedScrollEnabled>
-      <Text className="text-heading3 text-text-primary mb-md">Confirm & pay</Text>
+      <Text className="text-heading3 text-text-primary mb-md">{t('ride.confirm')}</Text>
 
       {/* Payment method */}
-      <Text className="text-overline text-text-tertiary mb-sm">PAYMENT METHOD</Text>
+      <Text className="text-overline text-text-tertiary mb-sm">{t('payment.method').toUpperCase()}</Text>
       <View className="flex-row mb-lg">
         {PAYMENT_METHODS.map((pm) => {
           const active = paymentMethod === pm;
@@ -800,7 +805,7 @@ function ConfirmStep({
               <Text
                 className={`text-bodySmall ml-sm ${active ? 'text-brand-primary' : 'text-text-secondary'}`}
               >
-                {pm === 'CASH' ? 'Cash' : 'Wallet'}
+                {pm === 'CASH' ? t('payment.cash') : t('payment.wallet')}
               </Text>
             </TouchableOpacity>
           );
@@ -808,13 +813,13 @@ function ConfirmStep({
       </View>
 
       {/* Promo code */}
-      <Text className="text-overline text-text-tertiary mb-sm">PROMO CODE (OPTIONAL)</Text>
+      <Text className="text-overline text-text-tertiary mb-sm">{t('ride.promo')}</Text>
       {promoState === 'valid' ? (
         <View className="flex-row items-center bg-brand-secondary/10 border border-brand-secondary rounded-lg px-md py-md mb-lg">
           <Ionicons name="pricetag" size={18} color="#10B981" />
           <View className="flex-1 ml-md">
             <Text className="text-bodySmall text-brand-secondary">
-              Code applied — save {fmtMoney(promoDiscount)}
+              {t('ride.promoDiscount')} — -{fmtMoney(promoDiscount)}
             </Text>
           </View>
           <TouchableOpacity onPress={onClearPromo} activeOpacity={0.7}>
@@ -827,7 +832,7 @@ function ConfirmStep({
             <View className="flex-1 bg-surface-background rounded-lg border border-border px-md py-md mr-sm">
               <TextInput
                 className="text-bodySmall text-text-primary"
-                placeholder="Enter code"
+                placeholder={t('ride.enterCode')}
                 placeholderTextColor="#94A3B8"
                 value={promoInput}
                 onChangeText={onPromoChange}
@@ -843,7 +848,7 @@ function ConfirmStep({
               {promoState === 'checking' ? (
                 <ActivityIndicator color="#0EA5E9" />
               ) : (
-                <Text className="text-button text-brand-primary">Apply</Text>
+                <Text className="text-button text-brand-primary">{t('ride.apply')}</Text>
               )}
             </TouchableOpacity>
           </View>
@@ -856,7 +861,7 @@ function ConfirmStep({
       {/* Fare breakdown */}
       {estimate && (
         <View className="bg-surface-background rounded-lg border border-border p-md mb-lg mt-md">
-          <Text className="text-overline text-text-tertiary mb-sm">FARE ESTIMATE</Text>
+          <Text className="text-overline text-text-tertiary mb-sm">{t('ride.breakdown').toUpperCase()}</Text>
           {estimate.breakdown.map((item, i) => (
             <View key={`${item.label}-${i}`} className="flex-row justify-between py-xs">
               <Text className="text-bodySmall text-text-secondary">{item.label}</Text>
@@ -866,19 +871,19 @@ function ConfirmStep({
           {estimate.surgeMultiplier > 1 && (
             <View className="flex-row justify-between py-xs">
               <Text className="text-bodySmall text-brand-accent">
-                Surge ({estimate.surgeMultiplier.toFixed(1)}x)
+                {t('trip.breakdown.surge')} ({estimate.surgeMultiplier.toFixed(1)}x)
               </Text>
-              <Text className="text-bodySmall text-brand-accent">included</Text>
+              <Text className="text-bodySmall text-brand-accent">{t('ride.included')}</Text>
             </View>
           )}
           {promoDiscount > 0 && (
             <View className="flex-row justify-between py-xs">
-              <Text className="text-bodySmall text-brand-secondary">Promo discount</Text>
+              <Text className="text-bodySmall text-brand-secondary">{t('ride.promoDiscount')}</Text>
               <Text className="text-bodySmall text-brand-secondary">-{fmtMoney(promoDiscount)}</Text>
             </View>
           )}
           <View className="border-t border-border mt-sm pt-sm flex-row justify-between">
-            <Text className="text-body text-text-primary">Total</Text>
+            <Text className="text-body text-text-primary">{t('ride.total')}</Text>
             <Text className="text-body text-text-primary">{fmtMoney(total)}</Text>
           </View>
         </View>
@@ -900,7 +905,7 @@ function ConfirmStep({
           <ActivityIndicator color="#FFFFFF" />
         ) : (
           <Text className="text-button text-text-inverse">
-            {estimate ? `Confirm ride · ${fmtMoney(total)}` : 'Confirm ride'}
+            {estimate ? `${t('ride.confirm')} · ${fmtMoney(total)}` : t('ride.confirm')}
           </Text>
         )}
       </TouchableOpacity>

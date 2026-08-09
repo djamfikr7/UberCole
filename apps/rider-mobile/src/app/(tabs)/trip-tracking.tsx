@@ -26,6 +26,7 @@ import MapView, { PROVIDER_DEFAULT, Marker, Polyline } from 'react-native-maps';
 import type { LatLng, Region } from 'react-native-maps';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
+import { useI18n, formatCurrency, getLocale } from '@ubercole/shared';
 import { useTripStore } from '../../store/trip-store';
 import type { TripDriver, TripStatus } from '../../store/trip-store';
 import { apiRequest } from '../../lib/api-client';
@@ -105,7 +106,7 @@ const DRIVER_ETA_BASE_SEC = 300; // simulated driver ETA while heading to pickup
 const DEFAULT_TRIP_DURATION_SEC = 600;
 
 function fmtMoney(n: number): string {
-  return `$${n.toFixed(2)}`;
+  return formatCurrency(n, getLocale());
 }
 
 function fmtMin(sec: number): string {
@@ -184,6 +185,7 @@ function useElapsedSeconds(active: boolean): number {
 // ---------------------------------------------------------------------------
 
 export default function TripTrackingScreen() {
+  const { t } = useI18n();
   const router = useRouter();
   const currentTrip = useTripStore((s) => s.currentTrip);
   const setTrip = useTripStore((s) => s.setTrip);
@@ -332,7 +334,7 @@ export default function TripTrackingScreen() {
     // Driver phone comes from the store (populated from GET /trips/:id).
     const phone = driver?.phone;
     if (!phone) {
-      setNote('Driver phone number is unavailable');
+      setNote(t('driver.phoneUnavailable'));
       return;
     }
     void Linking.openURL(`tel:${phone}`).catch(() => setNote('Calling is unavailable on this device'));
@@ -434,7 +436,7 @@ export default function TripTrackingScreen() {
         {isEnRoute && (
           <DriverSheet
             driver={driver}
-            etaLabel={`Arriving in ~${fmtMin(driverEtaSec)}`}
+            etaLabel={`${t('driver.arrivingIn')} ~${fmtMin(driverEtaSec)}`}
             note={note}
             onCall={handleCall}
             onMessage={openChat}
@@ -475,8 +477,8 @@ export default function TripTrackingScreen() {
           <TerminalSheet
             icon="checkmark-circle"
             iconColor="#10B981"
-            title="Trip completed"
-            subtitle={dropoff?.address ?? 'You have arrived'}
+            title={t('trip.completed')}
+            subtitle={dropoff?.address ?? t('trip.arrived')}
             fareTotal={fareTotal}
             actionLabel="View summary"
             onAction={goSummary}
@@ -490,7 +492,7 @@ export default function TripTrackingScreen() {
             title="Trip cancelled"
             subtitle="No charge was made. Request a new ride whenever you're ready."
             fareTotal={null}
-            actionLabel="Back to home"
+            actionLabel={t('trip.backHome')}
             onAction={finishTrip}
           />
         )}
@@ -499,10 +501,10 @@ export default function TripTrackingScreen() {
           <TerminalSheet
             icon="search"
             iconColor="#F59E0B"
-            title="No drivers available"
-            subtitle="We couldn't find a driver nearby. Try again in a moment."
+            title={t('error.NO_DRIVER_FOUND')}
+            subtitle={t('driver.noDriversNearby')}
             fareTotal={null}
-            actionLabel="Back to home"
+            actionLabel={t('trip.backHome')}
             onAction={finishTrip}
           />
         )}
@@ -524,11 +526,12 @@ interface StatusHeaderProps {
 }
 
 function StatusHeader({ status, driverEtaSec, arrivedElapsed, tripEtaSec, tripProgress }: StatusHeaderProps) {
+  const { t } = useI18n();
   if (status === 'searching') {
     return (
       <View className="bg-surface-card rounded-full px-lg py-md flex-row items-center justify-center shadow-map border border-border">
         <ActivityIndicator color="#0EA5E9" style={{ marginRight: 8 }} />
-        <Text className="text-button text-text-primary">Finding your driver…</Text>
+        <Text className="text-button text-text-primary">{t('driver.finding')}</Text>
       </View>
     );
   }
@@ -537,7 +540,7 @@ function StatusHeader({ status, driverEtaSec, arrivedElapsed, tripEtaSec, tripPr
     return (
       <View className="bg-surface-card rounded-full px-lg py-md flex-row items-center justify-center shadow-map border border-border">
         <Ionicons name="car" size={18} color="#0EA5E9" style={{ marginRight: 8 }} />
-        <Text className="text-button text-text-primary">Driver en route · {fmtMin(driverEtaSec)}</Text>
+        <Text className="text-button text-text-primary">{t('driver.enRoute')} · {fmtMin(driverEtaSec)}</Text>
       </View>
     );
   }
@@ -546,7 +549,7 @@ function StatusHeader({ status, driverEtaSec, arrivedElapsed, tripEtaSec, tripPr
     return (
       <View className="bg-brand-primary rounded-full px-lg py-md flex-row items-center justify-center shadow-map">
         <Ionicons name="flag" size={18} color="#FFFFFF" style={{ marginRight: 8 }} />
-        <Text className="text-button text-text-inverse">Driver has arrived · {fmtMMSS(arrivedElapsed)}</Text>
+        <Text className="text-button text-text-inverse">{t('driver.arrivedShort')} · {fmtMMSS(arrivedElapsed)}</Text>
       </View>
     );
   }
@@ -555,10 +558,10 @@ function StatusHeader({ status, driverEtaSec, arrivedElapsed, tripEtaSec, tripPr
     return (
       <View className="bg-surface-dark-card rounded-xl px-lg py-md shadow-map">
         <View className="flex-row items-center justify-between">
-          <Text className="text-button text-text-inverse">ETA {fmtMin(tripEtaSec)}</Text>
+          <Text className="text-button text-text-inverse">{t('trip.eta')} {fmtMin(tripEtaSec)}</Text>
           <View className="flex-row items-center">
             <Ionicons name="shield-checkmark" size={16} color="#10B981" style={{ marginRight: 4 }} />
-            <Text className="text-caption text-brand-secondary">Safety shield active</Text>
+            <Text className="text-caption text-brand-secondary">{t('safety.active')}</Text>
           </View>
         </View>
         <View className="h-1.5 rounded-full bg-surface-dark-elevated mt-sm overflow-hidden">
@@ -587,6 +590,7 @@ interface CancelControlsProps {
 }
 
 function CancelControls({ confirmingCancel, cancelling, onAskCancel, onKeepWaiting, onConfirmCancel }: CancelControlsProps) {
+  const { t } = useI18n();
   if (!confirmingCancel) {
     return (
       <TouchableOpacity
@@ -609,7 +613,7 @@ function CancelControls({ confirmingCancel, cancelling, onAskCancel, onKeepWaiti
           onPress={onKeepWaiting}
           activeOpacity={0.8}
         >
-          <Text className="text-button text-text-primary">Keep waiting</Text>
+          <Text className="text-button text-text-primary">{t('driver.keepWaiting')}</Text>
         </TouchableOpacity>
         <TouchableOpacity
           className="flex-1 rounded-md py-md items-center bg-brand-danger"
@@ -620,7 +624,7 @@ function CancelControls({ confirmingCancel, cancelling, onAskCancel, onKeepWaiti
           {cancelling ? (
             <ActivityIndicator color="#FFFFFF" />
           ) : (
-            <Text className="text-button text-text-inverse">Yes, cancel</Text>
+            <Text className="text-button text-text-inverse">{t('common.confirm')}</Text>
           )}
         </TouchableOpacity>
       </View>
@@ -631,11 +635,12 @@ function CancelControls({ confirmingCancel, cancelling, onAskCancel, onKeepWaiti
 interface SearchingSheetProps extends CancelControlsProps {}
 
 function SearchingSheet(props: SearchingSheetProps) {
+  const { t } = useI18n();
   return (
     <View>
-      <Text className="text-heading3 text-text-primary mb-sm">Contacting drivers nearby</Text>
+      <Text className="text-heading3 text-text-primary mb-sm">{t('driver.contacting')}</Text>
       <Text className="text-bodySmall text-text-secondary mb-lg">
-        We're matching you with the best available driver. This usually takes under a minute.
+        {t('driver.matching')}
       </Text>
       <CancelControls {...props} />
     </View>
@@ -656,6 +661,7 @@ interface DriverSheetProps extends Partial<CancelControlsProps> {
 }
 
 function DriverSheet({ driver, etaLabel, note, onCall, onMessage, arrived, ...cancel }: DriverSheetProps) {
+  const { t } = useI18n();
   const vehicleLine = driver
     ? [driver.vehicle.color, driver.vehicle.make, driver.vehicle.model].filter(Boolean).join(' ')
     : '';
@@ -664,7 +670,7 @@ function DriverSheet({ driver, etaLabel, note, onCall, onMessage, arrived, ...ca
   return (
     <View>
       <View className="flex-row items-center justify-between mb-md">
-        <Text className="text-heading3 text-text-primary">{arrived ? 'Driver has arrived' : 'Your driver is on the way'}</Text>
+        <Text className="text-heading3 text-text-primary">{arrived ? t('driver.arrivedShort') : t('driver.onTheWay')}</Text>
         <Text className="text-bodySmall text-brand-primary">{etaLabel}</Text>
       </View>
 
@@ -698,7 +704,7 @@ function DriverSheet({ driver, etaLabel, note, onCall, onMessage, arrived, ...ca
           </View>
           <View className="items-center">
             <Ionicons name="shield-checkmark" size={22} color="#10B981" />
-            <Text className="text-overline text-brand-secondary mt-xs">Verified</Text>
+            <Text className="text-overline text-brand-secondary mt-xs">{t('driver.verified')}</Text>
           </View>
         </View>
       </View>
@@ -711,7 +717,7 @@ function DriverSheet({ driver, etaLabel, note, onCall, onMessage, arrived, ...ca
           activeOpacity={0.85}
         >
           <Ionicons name="call" size={18} color="#FFFFFF" style={{ marginRight: 6 }} />
-          <Text className="text-button text-text-inverse">Call</Text>
+          <Text className="text-button text-text-inverse">{t('chat.call')}</Text>
         </TouchableOpacity>
         <TouchableOpacity
           className="flex-1 flex-row items-center justify-center rounded-md py-md bg-brand-primary"
@@ -719,7 +725,7 @@ function DriverSheet({ driver, etaLabel, note, onCall, onMessage, arrived, ...ca
           activeOpacity={0.85}
         >
           <Ionicons name="chatbubble-outline" size={18} color="#FFFFFF" style={{ marginRight: 6 }} />
-          <Text className="text-button text-text-inverse">Message</Text>
+          <Text className="text-button text-text-inverse">{t('chat.title')}</Text>
         </TouchableOpacity>
       </View>
 
@@ -763,9 +769,10 @@ function InProgressSheet({
   onCall,
   onMessage,
 }: InProgressSheetProps) {
+  const { t } = useI18n();
   return (
     <View>
-      <Text className="text-heading3 text-text-primary mb-md">Trip in progress</Text>
+      <Text className="text-heading3 text-text-primary mb-md">{t('trip.status.IN_PROGRESS')}</Text>
 
       {/* Route summary */}
       <View className="bg-surface-background rounded-xl border border-border p-md mb-md">
@@ -836,6 +843,7 @@ interface TerminalSheetProps {
 }
 
 function TerminalSheet({ icon, iconColor, title, subtitle, fareTotal, actionLabel, onAction }: TerminalSheetProps) {
+  const { t } = useI18n();
   return (
     <View className="items-center">
       <Ionicons name={icon} size={56} color={iconColor} />

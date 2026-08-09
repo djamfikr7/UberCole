@@ -14,6 +14,7 @@ import {
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { useI18n } from '@ubercole/shared';
 import { api } from '../../lib/api-client';
 
 interface Delivery {
@@ -35,6 +36,7 @@ interface ServiceJob {
 interface Provider { id: string; type: string; status: string }
 
 export default function DriverJobsScreen() {
+  const { t } = useI18n();
   const [tab, setTab] = useState<'DELIVERIES' | 'ROADSIDE'>('DELIVERIES');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -146,11 +148,12 @@ export default function DriverJobsScreen() {
     .filter(([, v]) => v.kind === 'JOB')
     .map(([id, v]) => ({ id, step: v.step }));
 
+
   return (
     <ScrollView className="flex-1 bg-brand-primary" contentContainerClassName="p-lg">
-      <Text className="text-heading1 text-text-inverse mb-sm">Jobs</Text>
+      <Text className="text-heading1 text-text-inverse mb-sm">{t('driver.jobs')}</Text>
       <Text className="text-body text-text-inverse/70 mb-lg">
-        Deliveries and roadside assistance — take a job, complete it, collect cash.
+        {t('driver.jobsSubtitle')}
       </Text>
 
       {error ? (
@@ -170,13 +173,13 @@ export default function DriverJobsScreen() {
           className={`flex-1 rounded-lg py-md items-center ${tab === 'DELIVERIES' ? 'bg-brand-secondary' : 'bg-surface-input'}`}
           onPress={() => setTab('DELIVERIES')}
         >
-          <Text className={`text-button ${tab === 'DELIVERIES' ? 'text-text-inverse' : 'text-text-secondary'}`}>Deliveries</Text>
+          <Text className={`text-button ${tab === 'DELIVERIES' ? 'text-text-inverse' : 'text-text-secondary'}`}>{t('driver.deliveries')}</Text>
         </TouchableOpacity>
         <TouchableOpacity
           className={`flex-1 rounded-lg py-md items-center ${tab === 'ROADSIDE' ? 'bg-brand-secondary' : 'bg-surface-input'}`}
           onPress={() => setTab('ROADSIDE')}
         >
-          <Text className={`text-button ${tab === 'ROADSIDE' ? 'text-text-inverse' : 'text-text-secondary'}`}>Roadside</Text>
+          <Text className={`text-button ${tab === 'ROADSIDE' ? 'text-text-inverse' : 'text-text-secondary'}`}>{t('driver.roadside')}</Text>
         </TouchableOpacity>
       </View>
 
@@ -185,20 +188,20 @@ export default function DriverJobsScreen() {
           {/* In-progress deliveries */}
           {trackedDeliveries.length > 0 && (
             <View className="mb-md">
-              <Text className="text-heading3 text-text-inverse mb-md">Your deliveries</Text>
-              {trackedDeliveries.map((t) => (
-                <View key={t.id} className="bg-surface-card rounded-xl p-lg mb-md border-2 border-brand-secondary">
-                  <Text className="text-body text-text-primary mb-xs">Delivery {t.id.slice(0, 8)}…</Text>
-                  <Text className="text-caption text-text-tertiary mb-md">Step: {t.step}</Text>
+              <Text className="text-heading3 text-text-inverse mb-md">{t('driver.yourDeliveries')}</Text>
+              {trackedDeliveries.map((item) => (
+                <View key={item.id} className="bg-surface-card rounded-xl p-lg mb-md border-2 border-brand-secondary">
+                  <Text className="text-body text-text-primary mb-xs">{t('driver.delivery')} {item.id.slice(0, 8)}…</Text>
+                  <Text className="text-caption text-text-tertiary mb-md">{t('driver.step')}: {item.step}</Text>
                   <View className="flex-row gap-md">
-                    {t.step === 'ASSIGNED' && (
-                      <TouchableOpacity className="flex-1 bg-brand-secondary rounded-lg py-md items-center" onPress={() => pickupDelivery({ id: t.id } as Delivery)} disabled={busy}>
-                        <Text className="text-button text-text-inverse">Pick up</Text>
+                    {item.step === 'ASSIGNED' && (
+                      <TouchableOpacity className="flex-1 bg-brand-secondary rounded-lg py-md items-center" onPress={() => pickupDelivery({ id: item.id } as Delivery)} disabled={busy}>
+                        <Text className="text-button text-text-inverse">{t('driver.pickup')}</Text>
                       </TouchableOpacity>
                     )}
-                    {t.step === 'PICKED_UP' && (
-                      <TouchableOpacity className="flex-1 bg-status-success rounded-lg py-md items-center" onPress={() => deliverDelivery({ id: t.id } as Delivery)} disabled={busy}>
-                        <Text className="text-button text-text-inverse">Deliver + COD</Text>
+                    {item.step === 'PICKED_UP' && (
+                      <TouchableOpacity className="flex-1 bg-status-success rounded-lg py-md items-center" onPress={() => deliverDelivery({ id: item.id } as Delivery)} disabled={busy}>
+                        <Text className="text-button text-text-inverse">{t('driver.deliverCOD')}</Text>
                       </TouchableOpacity>
                     )}
                   </View>
@@ -207,26 +210,26 @@ export default function DriverJobsScreen() {
             </View>
           )}
 
-          <Text className="text-heading3 text-text-inverse mb-md">Available deliveries</Text>
+          <Text className="text-heading3 text-text-inverse mb-md">{t('driver.availableDeliveries')}</Text>
           {deliveriesQuery.isLoading ? (
             <ActivityIndicator size="small" color="#0EA5E9" />
           ) : (deliveriesQuery.data ?? []).length === 0 ? (
-            <Text className="text-body text-text-inverse/70">No open deliveries right now.</Text>
+            <Text className="text-body text-text-inverse/70">{t('driver.noDeliveries')}</Text>
           ) : (
             (deliveriesQuery.data ?? []).map((d) => (
               <View key={d.id} className="bg-surface-card rounded-xl p-lg mb-md border border-border">
                 <View className="flex-row items-center mb-xs">
                   <Ionicons name={d.serviceType === 'FOOD' ? 'restaurant-outline' : 'cube-outline'} size={18} color="#0EA5E9" />
-                  <Text className="text-body text-text-primary ml-sm">{d.serviceType === 'FOOD' ? 'Food order' : 'Parcel'}</Text>
+                  <Text className="text-body text-text-primary ml-sm">{d.serviceType === 'FOOD' ? t('driver.typeFood') : t('driver.typeParcel')}</Text>
                 </View>
                 <Text className="text-bodySmall text-text-secondary mb-xs" numberOfLines={1}>
                   {d.pickupAddress} → {d.dropoffAddress}
                 </Text>
                 <Text className="text-caption text-text-tertiary mb-md">
-                  Fee {d.fare} DA{d.codAmount != null ? ` · collect ${d.codAmount} DA COD` : ''}
+                  {d.codAmount != null ? t('driver.feeCollect').replace('{fee}', String(d.fare)).replace('{cod}', String(d.codAmount)) : `${t('driver.feeCollect').replace('{fee}', String(d.fare)).split(' ·')[0]}`}
                 </Text>
                 <TouchableOpacity className="bg-brand-secondary rounded-lg py-md items-center" onPress={() => takeDelivery(d)} disabled={busy}>
-                  {busy ? <ActivityIndicator size="small" color="#FFFFFF" /> : <Text className="text-button text-text-inverse">Take delivery</Text>}
+                  {busy ? <ActivityIndicator size="small" color="#FFFFFF" /> : <Text className="text-button text-text-inverse">{t('driver.takeDelivery')}</Text>}
                 </TouchableOpacity>
               </View>
             ))
@@ -237,34 +240,34 @@ export default function DriverJobsScreen() {
           {providerQuery.data?.status !== 'ACTIVE' ? (
             <View className="bg-surface-card rounded-xl p-lg border border-border">
               <Text className="text-body text-text-primary mb-md">
-                Register as a roadside provider to see and take assistance jobs.
+                {t('driver.registerRoadside')}
               </Text>
               <TouchableOpacity className="bg-brand-secondary rounded-lg py-lg items-center" onPress={registerProvider} disabled={busy}>
-                {busy ? <ActivityIndicator color="#FFFFFF" /> : <Text className="text-button text-text-inverse">Register as provider</Text>}
+                {busy ? <ActivityIndicator color="#FFFFFF" /> : <Text className="text-button text-text-inverse">{t('driver.registerProvider')}</Text>}
               </TouchableOpacity>
             </View>
           ) : (
             <View>
               {trackedJobs.length > 0 && (
                 <View className="mb-md">
-                  <Text className="text-heading3 text-text-inverse mb-md">Your jobs</Text>
-                  {trackedJobs.map((t) => (
-                    <View key={t.id} className="bg-surface-card rounded-xl p-lg mb-md border-2 border-brand-secondary">
-                      <Text className="text-body text-text-primary mb-xs">Job {t.id.slice(0, 8)}…</Text>
-                      <Text className="text-caption text-text-tertiary mb-md">Step: {t.step}</Text>
-                      <TouchableOpacity className="bg-status-success rounded-lg py-md items-center" onPress={() => completeJob({ id: t.id } as ServiceJob)} disabled={busy}>
-                        <Text className="text-button text-text-inverse">Complete + collect cash</Text>
+                  <Text className="text-heading3 text-text-inverse mb-md">{t('driver.yourJobs')}</Text>
+                  {trackedJobs.map((item) => (
+                    <View key={item.id} className="bg-surface-card rounded-xl p-lg mb-md border-2 border-brand-secondary">
+                      <Text className="text-body text-text-primary mb-xs">{t('driver.job')} {item.id.slice(0, 8)}…</Text>
+                      <Text className="text-caption text-text-tertiary mb-md">Step: {item.step}</Text>
+                      <TouchableOpacity className="bg-status-success rounded-lg py-md items-center" onPress={() => completeJob({ id: item.id } as ServiceJob)} disabled={busy}>
+                        <Text className="text-button text-text-inverse">{t('driver.completeCOD')}</Text>
                       </TouchableOpacity>
                     </View>
                   ))}
                 </View>
               )}
 
-              <Text className="text-heading3 text-text-inverse mb-md">Available jobs</Text>
+              <Text className="text-heading3 text-text-inverse mb-md">{t('driver.availableJobs')}</Text>
               {jobsQuery.isLoading ? (
                 <ActivityIndicator size="small" color="#0EA5E9" />
               ) : (jobsQuery.data ?? []).length === 0 ? (
-                <Text className="text-body text-text-inverse/70">No open roadside jobs.</Text>
+                <Text className="text-body text-text-inverse/70">{t('driver.noJobs')}</Text>
               ) : (
                 (jobsQuery.data ?? []).map((j) => (
                   <View key={j.id} className="bg-surface-card rounded-xl p-lg mb-md border border-border">

@@ -16,6 +16,7 @@ import {
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { useI18n } from '@ubercole/shared';
 import { apiRequest } from '../../lib/api-client';
 
 interface MerchantItem { id: string; name: string; price: number; category: string | null }
@@ -27,6 +28,7 @@ interface OrderResult {
 }
 
 export default function FoodScreen() {
+  const { t } = useI18n();
   const [selectedMerchant, setSelectedMerchant] = useState<Merchant | null>(null);
   const [cart, setCart] = useState<Record<string, number>>({});
   const [dropoffAddress, setDropoffAddress] = useState('1 Rue Didouche Mourad, Algiers');
@@ -91,9 +93,9 @@ export default function FoodScreen() {
         <View className="w-20 h-20 rounded-full bg-brand-secondary/20 items-center justify-center mb-lg">
           <Ionicons name="restaurant" size={40} color="#10B981" />
         </View>
-        <Text className="text-heading1 text-text-inverse mb-sm">Order placed!</Text>
+        <Text className="text-heading1 text-text-inverse mb-sm">{t('food.orderPlaced')}</Text>
         <Text className="text-body text-text-inverse/80 mb-md text-center">
-          Total {placed.order.total} DA — pay the courier in cash on delivery.
+          {t('order.total')} {placed.order.total} {t('common.dzd')} — {t('food.cashOnDelivery')}.
         </Text>
         <Text className="text-caption text-text-inverse/60 mb-xl">
           Order {placed.order.id} · {placed.order.status}
@@ -105,7 +107,7 @@ export default function FoodScreen() {
             setSelectedMerchant(null);
           }}
         >
-          <Text className="text-button text-text-inverse">Order again</Text>
+          <Text className="text-button text-text-inverse">{t('food.orderAgain')}</Text>
         </TouchableOpacity>
       </View>
     );
@@ -131,7 +133,7 @@ export default function FoodScreen() {
         ) : null}
 
         {selectedMerchant.items.length === 0 ? (
-          <Text className="text-body text-text-inverse/70">Menu is empty.</Text>
+          <Text className="text-body text-text-inverse/70">{t('food.menuEmpty')}</Text>
         ) : (
           selectedMerchant.items.map((item) => {
             const qty = cart[item.id] ?? 0;
@@ -158,18 +160,18 @@ export default function FoodScreen() {
         )}
 
         <View className="bg-surface-card rounded-xl p-lg mt-sm border border-border">
-          <Text className="text-caption text-text-tertiary mb-xs">Delivery address</Text>
+          <Text className="text-caption text-text-tertiary mb-xs">{t('food.deliveryAddress')}</Text>
           <TextInput
             className="bg-surface-input rounded-lg px-md py-lg mb-md text-body text-text-primary"
             value={dropoffAddress}
             onChangeText={setDropoffAddress}
           />
           <View className="flex-row justify-between mb-xs">
-            <Text className="text-bodySmall text-text-secondary">Subtotal</Text>
+            <Text className="text-bodySmall text-text-secondary">{t('order.subtotal')}</Text>
             <Text className="text-bodySmall text-text-primary">{subtotal} DA</Text>
           </View>
           <View className="flex-row justify-between mb-md">
-            <Text className="text-bodySmall text-text-secondary">Delivery fee</Text>
+            <Text className="text-bodySmall text-text-secondary">{t('order.deliveryFee')}</Text>
             <Text className="text-bodySmall text-text-primary">{subtotal > 0 ? 150 : 0} DA</Text>
           </View>
           <TouchableOpacity
@@ -181,7 +183,7 @@ export default function FoodScreen() {
               <ActivityIndicator color="#FFFFFF" />
             ) : (
               <Text className="text-button text-text-inverse">
-                Order · {total} DA (cash on delivery)
+                {t('merchant.order')} · {total} {t('common.dzd')} ({t('food.cashOnDelivery')})
               </Text>
             )}
           </TouchableOpacity>
@@ -193,14 +195,14 @@ export default function FoodScreen() {
   // ─── Merchant list ───
   return (
     <ScrollView className="flex-1 bg-brand-primary" contentContainerClassName="p-lg">
-      <Text className="text-heading1 text-text-inverse mb-sm">Food Delivery</Text>
+      <Text className="text-heading1 text-text-inverse mb-sm">{t('food.title')}</Text>
       <Text className="text-body text-text-inverse/70 mb-lg">
-        Order from local restaurants — pay cash on delivery.
+        {t('food.subtitle')}
       </Text>
       {merchantsQuery.isLoading ? (
         <ActivityIndicator size="large" color="#0EA5E9" />
       ) : (merchantsQuery.data ?? []).length === 0 ? (
-        <Text className="text-body text-text-inverse/70">No merchants yet.</Text>
+        <Text className="text-body text-text-inverse/70">{t('food.noMerchants')}</Text>
       ) : (
         (merchantsQuery.data ?? []).map((m) => (
           <TouchableOpacity
@@ -216,7 +218,7 @@ export default function FoodScreen() {
               <View className="flex-1">
                 <Text className="text-body text-text-primary">{m.name}</Text>
                 <Text className="text-caption text-text-tertiary">
-                  ⭐ {m.ratingAvg.toFixed(1)} · {m.items.length} item(s)
+                  ⭐ {m.ratingAvg.toFixed(1)} · {m.items.length} {t('food.itemCount')}
                 </Text>
               </View>
               <Ionicons name="chevron-forward" size={20} color="#94A3B8" />

@@ -19,6 +19,7 @@ import {
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
+import { useI18n } from '@ubercole/shared';
 import { apiRequest } from '../../lib/api-client';
 
 // ---------------------------------------------------------------------------
@@ -92,6 +93,7 @@ function matchesFilter(status: string, filter: Filter): boolean {
 // ---------------------------------------------------------------------------
 
 export default function TripHistoryScreen() {
+  const { t } = useI18n();
   const router = useRouter();
   const [trips, setTrips] = useState<TripRow[]>([]);
   const [loading, setLoading] = useState(true);
@@ -154,7 +156,7 @@ export default function TripHistoryScreen() {
 
   return (
     <View className="flex-1 bg-surface-background px-lg pt-14">
-      <Text className="text-heading2 text-text-primary mb-md">Trip History</Text>
+      <Text className="text-heading2 text-text-primary mb-md">{t('trip.history')}</Text>
 
       {/* Filter chips */}
       <View className="flex-row mb-md">

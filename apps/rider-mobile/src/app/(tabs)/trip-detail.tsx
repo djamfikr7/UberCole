@@ -19,6 +19,7 @@ import {
 } from 'react-native';
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
+import { useI18n, formatCurrency, getLocale } from '@ubercole/shared';
 import MapView, { Marker, Polyline, PROVIDER_DEFAULT } from 'react-native-maps';
 import type { LatLng } from 'react-native-maps';
 import { apiRequest } from '../../lib/api-client';
@@ -59,7 +60,7 @@ interface DetailTrip {
 // ---------------------------------------------------------------------------
 
 function fmtMoney(n: number): string {
-  return `$${n.toFixed(2)}`;
+  return formatCurrency(n, getLocale());
 }
 
 function num(v: string | null | undefined): number {
@@ -121,6 +122,7 @@ function regionForPoints(points: LatLng[]) {
 // ---------------------------------------------------------------------------
 
 export default function TripDetailScreen() {
+  const { t } = useI18n();
   const router = useRouter();
   const { id } = useLocalSearchParams<{ id: string }>();
   const setPickup = useTripStore((s) => s.setPickup);
@@ -183,12 +185,12 @@ export default function TripDetailScreen() {
     return (
       <View className="flex-1 items-center justify-center bg-surface-background px-lg">
         <Ionicons name="alert-circle-outline" size={48} color="#94A3B8" />
-        <Text className="text-heading3 text-text-primary mt-md">Trip not found</Text>
+        <Text className="text-heading3 text-text-primary mt-md">{t('trip.notFound')}</Text>
         <TouchableOpacity
           className="bg-brand-primary rounded-lg px-xl py-md mt-lg"
           onPress={() => router.replace('/(tabs)/trip-history')}
         >
-          <Text className="text-button text-text-inverse">Back to trips</Text>
+          <Text className="text-button text-text-inverse">{t('trip.backToTrips')}</Text>
         </TouchableOpacity>
       </View>
     );
@@ -236,7 +238,7 @@ export default function TripDetailScreen() {
         <TouchableOpacity onPress={() => router.back()} className="mr-md">
           <Ionicons name="arrow-back" size={24} color="#0F172A" />
         </TouchableOpacity>
-        <Text className="text-heading2 text-text-primary">Trip detail</Text>
+        <Text className="text-heading2 text-text-primary">{t('trip.detail')}</Text>
       </View>
 
       <ScrollView contentContainerStyle={{ paddingBottom: 32 }}>
@@ -310,7 +312,7 @@ export default function TripDetailScreen() {
             <View className="flex-row items-start mb-md">
               <View className="w-2 h-2 rounded-full bg-brand-primary mt-sm mr-md" />
               <View className="flex-1">
-                <Text className="text-overline text-text-tertiary">PICKUP</Text>
+                <Text className="text-overline text-text-tertiary">{t('ride.pickup').toUpperCase()}</Text>
                 <Text className="text-bodySmall text-text-primary" numberOfLines={2}>
                   {trip.pickupAddress}
                 </Text>
@@ -319,7 +321,7 @@ export default function TripDetailScreen() {
             <View className="flex-row items-start">
               <View className="w-2 h-2 rounded-full bg-brand-danger mt-sm mr-md" />
               <View className="flex-1">
-                <Text className="text-overline text-text-tertiary">DROP-OFF</Text>
+                <Text className="text-overline text-text-tertiary">{t('trip.destination').toUpperCase()}</Text>
                 <Text className="text-bodySmall text-text-primary" numberOfLines={2}>
                   {trip.destinationAddress}
                 </Text>
@@ -335,12 +337,12 @@ export default function TripDetailScreen() {
           {/* Fare */}
           <View className="bg-surface-card rounded-lg p-lg border border-border mb-lg">
             <View className="flex-row justify-between items-center">
-              <Text className="text-bodySmall text-text-secondary">Total fare</Text>
+              <Text className="text-bodySmall text-text-secondary">{t('ride.total')}</Text>
               <Text className="text-heading3 text-text-primary">{fmtMoney(total)}</Text>
             </View>
             {trip.riderRating != null && (
               <View className="flex-row items-center mt-md">
-                <Text className="text-caption text-text-tertiary mr-sm">You rated</Text>
+                <Text className="text-caption text-text-tertiary mr-sm">{t('trip.youRated')}</Text>
                 {[1, 2, 3, 4, 5].map((s) => (
                   <Ionicons
                     key={s}
@@ -361,13 +363,13 @@ export default function TripDetailScreen() {
           className="flex-1 bg-surface-elevated border border-border rounded-lg py-md items-center mr-sm"
           onPress={goSupport}
         >
-          <Text className="text-button text-text-primary">Support</Text>
+          <Text className="text-button text-text-primary">{t('support.title')}</Text>
         </TouchableOpacity>
         <TouchableOpacity
           className="flex-1 bg-brand-primary rounded-lg py-md items-center ml-sm"
           onPress={goRebook}
         >
-          <Text className="text-button text-text-inverse">Rebook</Text>
+          <Text className="text-button text-text-inverse">{t('trip.rebook')}</Text>
         </TouchableOpacity>
       </View>
     </View>

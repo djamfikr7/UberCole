@@ -20,29 +20,29 @@ interface Item {
   route?: string;
 }
 
-const SECTIONS: { title: string; items: Item[] }[] = [
+const buildSections = (t: (k: string) => string): { title: string; items: Item[] }[] => [
   {
-    title: 'Account',
+    title: t('settings.account'),
     items: [
-      { label: 'Edit profile', icon: 'person-outline' },
-      { label: 'Saved places', icon: 'location-outline', route: '/(tabs)/home' },
-      { label: 'Payment methods', icon: 'card-outline', route: '/(tabs)/wallet' },
+      { label: t('settings.editProfile'), icon: 'person-outline' },
+      { label: t('settings.savedPlaces'), icon: 'location-outline', route: '/(tabs)/home' },
+      { label: t('settings.paymentMethods'), icon: 'card-outline', route: '/(tabs)/wallet' },
     ],
   },
   {
-    title: 'Preferences',
+    title: t('settings.preferences'),
     items: [
-      { label: 'Notifications', icon: 'notifications-outline', route: '/(tabs)/notifications' },
-      { label: 'Promotions', icon: 'gift-outline', route: '/(tabs)/promotions' },
+      { label: t('notif.title'), icon: 'notifications-outline', route: '/(tabs)/notifications' },
+      { label: t('nav.promotions'), icon: 'gift-outline', route: '/(tabs)/promotions' },
     ],
   },
   {
-    title: 'Support & Safety',
+    title: t('settings.supportSafety'),
     items: [
-      { label: 'Help Center', icon: 'help-circle-outline', route: '/(tabs)/support' },
-      { label: 'Chat with Support', icon: 'chatbubbles-outline', route: '/(tabs)/chat-support' },
-      { label: 'Safety', icon: 'shield-checkmark-outline', route: '/(tabs)/safety' },
-      { label: 'Privacy', icon: 'lock-closed-outline' },
+      { label: t('support.title'), icon: 'help-circle-outline', route: '/(tabs)/support' },
+      { label: t('settings.chatSupport'), icon: 'chatbubbles-outline', route: '/(tabs)/chat-support' },
+      { label: t('safety.title'), icon: 'shield-checkmark-outline', route: '/(tabs)/safety' },
+      { label: t('settings.privacy'), icon: 'lock-closed-outline' },
     ],
   },
 ];
@@ -127,7 +127,7 @@ export default function SettingsScreen() {
         </View>
       </View>
 
-      {SECTIONS.map((section) => (
+      {buildSections(t).map((section) => (
         <View key={section.title} className="mb-lg">
           <Text className="text-caption text-text-tertiary uppercase mb-sm">{section.title}</Text>
           <View className="bg-surface-card rounded-xl border border-border overflow-hidden">
@@ -160,7 +160,7 @@ export default function SettingsScreen() {
         onPress={onLogout}
       >
         <Text className={`text-button ${confirming ? 'text-text-inverse' : 'text-brand-danger'}`}>
-          {confirming ? 'Tap again to confirm' : 'Logout'}
+          {confirming ? t('settings.confirmTap') : t('auth.logout')}
         </Text>
       </TouchableOpacity>
     </ScrollView>

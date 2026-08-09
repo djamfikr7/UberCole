@@ -13,6 +13,7 @@ import { useCallback, useState } from 'react';
 import { View, Text, TextInput, TouchableOpacity, ScrollView, ActivityIndicator } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
+import { useI18n } from '@ubercole/shared';
 import { api } from '../../lib/api-client';
 
 interface Vehicle {
@@ -58,6 +59,7 @@ function docTone(status: string): { label: string; cls: string; bg: string } {
 }
 
 export default function VehicleScreen() {
+  const { t } = useI18n();
   const [vehicle, setVehicle] = useState<Vehicle | null>(null);
   const [documents, setDocuments] = useState<DriverDoc[]>([]);
   const [loading, setLoading] = useState(true);
@@ -157,24 +159,24 @@ export default function VehicleScreen() {
             </View>
           </View>
           <View className="bg-surface-input rounded-lg px-md py-sm">
-            <Text className="text-caption text-text-tertiary">Plate number</Text>
+            <Text className="text-caption text-text-tertiary">{t('driver.plate')}</Text>
             <Text className="text-body text-text-primary">{vehicle.plateNumber}</Text>
           </View>
         </View>
       ) : (
         <View className="bg-surface-card rounded-xl p-xl mb-lg border border-border items-center">
           <Ionicons name="car-outline" size={36} color="#CBD5E1" />
-          <Text className="text-body text-text-tertiary mt-sm mb-md">No vehicle registered</Text>
+          <Text className="text-body text-text-tertiary mt-sm mb-md">{t('driver.noVehicle')}</Text>
           <TouchableOpacity className="bg-brand-secondary rounded-lg px-lg py-sm" onPress={() => setShowForm(true)}>
-            <Text className="text-button text-text-inverse">Add Vehicle</Text>
+            <Text className="text-button text-text-inverse">{t('driver.addVehicle')}</Text>
           </TouchableOpacity>
         </View>
       )}
 
-      {/* Verification documents */}
-      <Text className="text-heading3 text-text-primary mb-md">Verification</Text>
+      {/* {t('driver.verification')} documents */}
+      <Text className="text-heading3 text-text-primary mb-md">{t('driver.verification')}</Text>
       {documents.length === 0 ? (
-        <Text className="text-bodySmall text-text-tertiary mb-lg">No documents uploaded yet</Text>
+        <Text className="text-bodySmall text-text-tertiary mb-lg">{t('driver.noDocs')}</Text>
       ) : (
         <View className="mb-lg">
           {documents.map((doc) => {
@@ -215,7 +217,7 @@ export default function VehicleScreen() {
           <Field label="Plate" value={plate} onChange={setPlate} placeholder="ABC-1234" />
           <Field label="Color" value={color} onChange={setColor} placeholder="White" />
 
-          <Text className="text-caption text-text-secondary mb-xs mt-sm">Category</Text>
+          <Text className="text-caption text-text-secondary mb-xs mt-sm">{t('driver.category')}</Text>
           <View className="flex-row flex-wrap mb-md">
             {VEHICLE_TYPES.map((t) => (
               <TouchableOpacity
@@ -231,7 +233,7 @@ export default function VehicleScreen() {
           {error !== null && <Text className="text-bodySmall text-status-error mb-md">{error}</Text>}
 
           <TouchableOpacity className="bg-brand-secondary rounded-lg py-md items-center" onPress={saveVehicle} disabled={saving}>
-            {saving ? <ActivityIndicator color="#fff" /> : <Text className="text-button text-text-inverse">Update Vehicle Info</Text>}
+            {saving ? <ActivityIndicator color="#fff" /> : <Text className="text-button text-text-inverse">{t('driver.updateVehicle')}</Text>}
           </TouchableOpacity>
         </View>
       )}

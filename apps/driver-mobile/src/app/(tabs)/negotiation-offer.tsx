@@ -11,9 +11,11 @@ import { useRouter } from 'expo-router';
 import { useState } from 'react';
 import { ActivityIndicator, ScrollView, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { useI18n } from '@ubercole/shared';
 import { useDriverStore } from '../../store/driver-store';
 
 export default function NegotiationOfferScreen() {
+  const { t } = useI18n();
   const router = useRouter();
   const { negotiationOffer, chosenTripId, respondToNegotiation } = useDriverStore();
   const [counterAmount, setCounterAmount] = useState('');
@@ -27,7 +29,7 @@ export default function NegotiationOfferScreen() {
         <View className="w-20 h-20 rounded-full bg-brand-secondary/20 items-center justify-center mb-lg">
           <Ionicons name="checkmark-circle" size={48} color="#10B981" />
         </View>
-        <Text className="text-heading1 text-text-inverse mb-sm">You were chosen!</Text>
+        <Text className="text-heading1 text-text-inverse mb-sm">{t('driver.youChosen')}</Text>
         <Text className="text-body text-text-inverse/80 mb-xl text-center">
           The rider accepted your fare. Trip is assigned — head to the pickup.
         </Text>
@@ -35,7 +37,7 @@ export default function NegotiationOfferScreen() {
           className="bg-brand-secondary rounded-xl px-xl py-lg"
           onPress={() => router.push('/(tabs)/active-trip')}
         >
-          <Text className="text-button text-text-inverse">View trip</Text>
+          <Text className="text-button text-text-inverse">{t('driver.viewTrip')}</Text>
         </TouchableOpacity>
       </View>
     );
@@ -47,7 +49,7 @@ export default function NegotiationOfferScreen() {
         <View className="w-16 h-16 rounded-full bg-surface-input items-center justify-center mb-md">
           <Ionicons name="pricetag-outline" size={28} color="#0EA5E9" />
         </View>
-        <Text className="text-heading2 text-text-inverse mb-sm">Waiting for fare offers</Text>
+        <Text className="text-heading2 text-text-inverse mb-sm">{t('driver.waitingOffers')}</Text>
         <Text className="text-body text-text-inverse/70 text-center">
           When a rider posts a fare offer in your area, it appears here. Accept
           the offered fare or send a counter-offer.
@@ -104,11 +106,11 @@ export default function NegotiationOfferScreen() {
         </View>
 
         <View className="flex-row justify-between mb-xs">
-          <Text className="text-bodySmall text-text-secondary">Offered fare</Text>
+          <Text className="text-bodySmall text-text-secondary">{t('driver.offeredFare')}</Text>
           <Text className="text-heading3 text-text-primary">${offered.toFixed(2)}</Text>
         </View>
         <View className="flex-row justify-between mb-md">
-          <Text className="text-bodySmall text-text-secondary">Minimum allowed</Text>
+          <Text className="text-bodySmall text-text-secondary">{t('neg.minAllowed')}</Text>
           <Text className="text-bodySmall text-text-secondary">${floor.toFixed(2)}</Text>
         </View>
         <Text className="text-caption text-text-tertiary mb-lg">
@@ -146,7 +148,7 @@ export default function NegotiationOfferScreen() {
             onPress={handleCounter}
             disabled={busy}
           >
-            <Text className="text-button text-brand-secondary">Counter</Text>
+            <Text className="text-button text-brand-secondary">{t('driver.counter')}</Text>
           </TouchableOpacity>
         </View>
       </View>

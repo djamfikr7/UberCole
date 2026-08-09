@@ -19,11 +19,13 @@ import {
   ActivityIndicator,
 } from 'react-native';
 import { Link, router } from 'expo-router';
+import { useI18n } from '@ubercole/shared';
 import { apiRequest } from '../../lib/api-client';
 
 type Step = 'request' | 'reset' | 'done';
 
 export default function ForgotPasswordScreen() {
+  const { t } = useI18n();
   const [step, setStep] = useState<Step>('request');
   const [identifier, setIdentifier] = useState('');
   const [code, setCode] = useState('');
@@ -124,7 +126,7 @@ export default function ForgotPasswordScreen() {
           {step === 'request' && (
             <>
               <View className="mb-lg">
-                <Text className="text-caption text-text-tertiary mb-xs tracking-wide">EMAIL OR PHONE</Text>
+                <Text className="text-caption text-text-tertiary mb-xs tracking-wide">{t('auth.emailOrPhone')}</Text>
                 <TextInput
                   className="bg-surface-input rounded-md px-lg py-md text-body text-text-primary border border-border"
                   placeholder="you@example.com or +1234567890"
@@ -145,7 +147,7 @@ export default function ForgotPasswordScreen() {
                 {busy ? (
                   <ActivityIndicator color="#FFFFFF" />
                 ) : (
-                  <Text className="text-button text-text-inverse">Send Reset Code</Text>
+                  <Text className="text-button text-text-inverse">{t('auth.sendResetCode')}</Text>
                 )}
               </TouchableOpacity>
             </>
@@ -154,7 +156,7 @@ export default function ForgotPasswordScreen() {
           {step === 'reset' && (
             <>
               <View className="mb-lg">
-                <Text className="text-caption text-text-tertiary mb-xs tracking-wide">RESET CODE</Text>
+                <Text className="text-caption text-text-tertiary mb-xs tracking-wide">{t('auth.resetCode')}</Text>
                 <TextInput
                   className="bg-surface-input rounded-md px-lg py-md text-body text-text-primary border border-border tracking-widest"
                   placeholder="123456"
@@ -166,7 +168,7 @@ export default function ForgotPasswordScreen() {
                 />
               </View>
               <View className="mb-lg">
-                <Text className="text-caption text-text-tertiary mb-xs tracking-wide">NEW PASSWORD</Text>
+                <Text className="text-caption text-text-tertiary mb-xs tracking-wide">{t('auth.newPassword')}</Text>
                 <TextInput
                   className="bg-surface-input rounded-md px-lg py-md text-body text-text-primary border border-border"
                   placeholder="At least 8 characters"
@@ -177,7 +179,7 @@ export default function ForgotPasswordScreen() {
                 />
               </View>
               <View className="mb-xl">
-                <Text className="text-caption text-text-tertiary mb-xs tracking-wide">CONFIRM PASSWORD</Text>
+                <Text className="text-caption text-text-tertiary mb-xs tracking-wide">{t('auth.confirmPassword')}</Text>
                 <TextInput
                   className="bg-surface-input rounded-md px-lg py-md text-body text-text-primary border border-border"
                   placeholder="Repeat new password"
@@ -196,11 +198,11 @@ export default function ForgotPasswordScreen() {
                 {busy ? (
                   <ActivityIndicator color="#FFFFFF" />
                 ) : (
-                  <Text className="text-button text-text-inverse">Reset Password</Text>
+                  <Text className="text-button text-text-inverse">{t('auth.resetPassword')}</Text>
                 )}
               </TouchableOpacity>
               <TouchableOpacity className="self-center mt-lg" onPress={() => { setStep('request'); setError(null); setCode(''); }}>
-                <Text className="text-bodySmall text-brand-primary font-semibold">Resend code</Text>
+                <Text className="text-bodySmall text-brand-primary font-semibold">{t('auth.resendCode')}</Text>
               </TouchableOpacity>
             </>
           )}
@@ -211,7 +213,7 @@ export default function ForgotPasswordScreen() {
               onPress={() => router.replace('/(auth)/login')}
               activeOpacity={0.8}
             >
-              <Text className="text-button text-text-inverse">Back to Sign In</Text>
+              <Text className="text-button text-text-inverse">{t('auth.backToSignIn')}</Text>
             </TouchableOpacity>
           )}
         </View>

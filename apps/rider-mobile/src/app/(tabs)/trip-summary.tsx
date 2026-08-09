@@ -18,6 +18,7 @@ import {
 } from 'react-native';
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
+import { useI18n, formatCurrency, getLocale } from '@ubercole/shared';
 import MapView, { Marker, Polyline, PROVIDER_DEFAULT } from 'react-native-maps';
 import type { LatLng } from 'react-native-maps';
 import { apiRequest } from '../../lib/api-client';
@@ -61,7 +62,7 @@ interface SummaryTrip {
 // ---------------------------------------------------------------------------
 
 function fmtMoney(n: number): string {
-  return `$${n.toFixed(2)}`;
+  return formatCurrency(n, getLocale());
 }
 
 function num(v: string | null | undefined): number {
@@ -115,6 +116,7 @@ function regionForPoints(points: LatLng[]) {
 // ---------------------------------------------------------------------------
 
 export default function TripSummaryScreen() {
+  const { t } = useI18n();
   const router = useRouter();
   const { id } = useLocalSearchParams<{ id: string }>();
 
@@ -176,12 +178,12 @@ export default function TripSummaryScreen() {
     return (
       <View className="flex-1 items-center justify-center bg-surface-background px-lg">
         <Ionicons name="alert-circle-outline" size={48} color="#94A3B8" />
-        <Text className="text-heading3 text-text-primary mt-md">Trip not found</Text>
+        <Text className="text-heading3 text-text-primary mt-md">{t('trip.notFound')}</Text>
         <TouchableOpacity
           className="bg-brand-primary rounded-lg px-xl py-md mt-lg"
           onPress={() => router.replace('/(tabs)/home')}
         >
-          <Text className="text-button text-text-inverse">Back to home</Text>
+          <Text className="text-button text-text-inverse">{t('trip.backHome')}</Text>
         </TouchableOpacity>
       </View>
     );
@@ -221,7 +223,7 @@ export default function TripSummaryScreen() {
         <TouchableOpacity onPress={() => router.back()} className="mr-md">
           <Ionicons name="arrow-back" size={24} color="#0F172A" />
         </TouchableOpacity>
-        <Text className="text-heading2 text-text-primary">Trip summary</Text>
+        <Text className="text-heading2 text-text-primary">{t('trip.summary')}</Text>
       </View>
 
       <ScrollView contentContainerStyle={{ paddingBottom: 48 }}>
@@ -253,7 +255,7 @@ export default function TripSummaryScreen() {
           <View className="flex-row items-center bg-brand-secondary/10 rounded-lg px-lg py-md mb-lg">
             <Ionicons name="checkmark-circle" size={22} color="#10B981" />
             <View className="ml-md flex-1">
-              <Text className="text-button text-text-primary">Trip completed</Text>
+              <Text className="text-button text-text-primary">{t('trip.completed')}</Text>
               <Text className="text-caption text-text-secondary">{fmtDate(trip.completedAt ?? trip.requestedAt)}</Text>
             </View>
           </View>
@@ -281,15 +283,15 @@ export default function TripSummaryScreen() {
 
           {/* Fare breakdown */}
           <View className="bg-surface-card rounded-lg p-lg border border-border mb-md">
-            <Text className="text-overline text-text-tertiary mb-md">FARE BREAKDOWN</Text>
+            <Text className="text-overline text-text-tertiary mb-md">{t('trip.breakdown.base').toUpperCase()}</Text>
             <FareRow label="Base fare" value={fmtMoney(base)} />
             <FareRow label="Distance" value={fmtMoney(distance)} />
             <FareRow label="Time" value={fmtMoney(time)} />
             {surge > 0 && <FareRow label="Surge" value={fmtMoney(surge)} />}
-            {discount > 0 && <FareRow label="Promo discount" value={`-${fmtMoney(discount)}`} accent="#10B981" />}
+            {discount > 0 && <FareRow label={t('ride.promoDiscount')} value={`-${fmtMoney(discount)}`} accent="#10B981" />}
             <View className="border-t border-border mt-sm pt-md">
               <View className="flex-row justify-between items-center">
-                <Text className="text-button text-text-primary">Total</Text>
+                <Text className="text-button text-text-primary">{t('ride.total')}</Text>
                 <Text className="text-heading3 text-text-primary">{fmtMoney(total)}</Text>
               </View>
             </View>
@@ -297,7 +299,7 @@ export default function TripSummaryScreen() {
 
           {/* Payment method */}
           <View className="bg-surface-card rounded-lg p-lg border border-border mb-md">
-            <Text className="text-overline text-text-tertiary mb-md">PAYMENT METHOD</Text>
+            <Text className="text-overline text-text-tertiary mb-md">{t('payment.method').toUpperCase()}</Text>
             <View className="flex-row items-center justify-between">
               <View className="flex-row items-center">
                 <Ionicons
@@ -317,7 +319,7 @@ export default function TripSummaryScreen() {
             onPress={() => setNote('A receipt was sent to your email')}
           >
             <Ionicons name="download-outline" size={18} color="#0EA5E9" />
-            <Text className="text-button text-brand-primary ml-sm">Download receipt</Text>
+            <Text className="text-button text-brand-primary ml-sm">{t('trip.downloadReceipt')}</Text>
           </TouchableOpacity>
 
           {note !== '' && (

@@ -15,6 +15,7 @@ import {
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { useI18n } from '@ubercole/shared';
 import { apiRequest } from '../../lib/api-client';
 
 const DEMO_CENTER = { lat: 36.7538, lng: 3.0588 }; // Algiers demo point
@@ -36,6 +37,7 @@ interface FleetRide {
 }
 
 export default function FleetScreen() {
+  const { t } = useI18n();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [elapsedMin, setElapsedMin] = useState(0);
@@ -112,7 +114,7 @@ export default function FleetScreen() {
         <View className="w-24 h-24 rounded-full bg-brand-secondary/20 items-center justify-center mb-lg">
           <Ionicons name="bicycle" size={48} color="#10B981" />
         </View>
-        <Text className="text-heading1 text-text-inverse mb-sm">Riding</Text>
+        <Text className="text-heading1 text-text-inverse mb-sm">{t('fleet.riding')}</Text>
         <Text className="text-body text-text-inverse/80 mb-xs">
           {activeQuery.data.vehicle.qrCode} · {activeQuery.data.vehicle.type}
         </Text>
@@ -126,7 +128,7 @@ export default function FleetScreen() {
           onPress={endRide}
           disabled={busy}
         >
-          {busy ? <ActivityIndicator color="#FFFFFF" /> : <Text className="text-button text-text-inverse">End ride</Text>}
+          {busy ? <ActivityIndicator color="#FFFFFF" /> : <Text className="text-button text-text-inverse">{t('fleet.endRide')}</Text>}
         </TouchableOpacity>
       </View>
     );
@@ -135,7 +137,7 @@ export default function FleetScreen() {
   // ─── Find & unlock view ───
   return (
     <ScrollView className="flex-1 bg-brand-primary" contentContainerClassName="p-lg">
-      <Text className="text-heading1 text-text-inverse mb-sm">Scooters</Text>
+      <Text className="text-heading1 text-text-inverse mb-sm">{t('fleet.title')}</Text>
       <Text className="text-body text-text-inverse/70 mb-lg">
         Wallet-only: 50 DA unlock + 25 DA/min. Find a scooter near you.
       </Text>
@@ -149,7 +151,7 @@ export default function FleetScreen() {
       {nearbyQuery.isLoading ? (
         <ActivityIndicator size="large" color="#0EA5E9" />
       ) : (nearbyQuery.data ?? []).length === 0 ? (
-        <Text className="text-body text-text-inverse/70">No scooters nearby.</Text>
+        <Text className="text-body text-text-inverse/70">{t('fleet.noNearby')}</Text>
       ) : (
         (nearbyQuery.data ?? []).map((v) => (
           <View key={v.id} className="bg-surface-card rounded-xl p-lg mb-md border border-border">
@@ -174,7 +176,7 @@ export default function FleetScreen() {
               {busy ? (
                 <ActivityIndicator size="small" color="#FFFFFF" />
               ) : (
-                <Text className="text-button text-text-inverse">Unlock · 50 DA</Text>
+                <Text className="text-button text-text-inverse">{t('fleet.unlockFee')}</Text>
               )}
             </TouchableOpacity>
           </View>

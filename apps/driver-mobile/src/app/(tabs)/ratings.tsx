@@ -11,6 +11,7 @@ import { useCallback, useMemo, useState } from 'react';
 import { View, Text, FlatList, RefreshControl, ActivityIndicator } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
+import { useI18n } from '@ubercole/shared';
 import { api } from '../../lib/api-client';
 
 interface Rating {
@@ -38,6 +39,7 @@ function Stars({ n, size = 14 }: { n: number; size?: number }) {
 }
 
 export default function RatingsScreen() {
+  const { t } = useI18n();
   const [data, setData] = useState<RatingsResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -112,11 +114,11 @@ export default function RatingsScreen() {
         keyExtractor={(item) => item.id}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); void fetchData(); }} tintColor="#10B981" />}
         contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 32 }}
-        ListHeaderComponent={<Text className="text-heading3 text-text-primary mb-md">Recent Feedback</Text>}
+        ListHeaderComponent={<Text className="text-heading3 text-text-primary mb-md">{t('driver.recentFeedback')}</Text>}
         ListEmptyComponent={
           <View className="items-center py-3xl">
             <Ionicons name="star-outline" size={40} color="#CBD5E1" />
-            <Text className="text-body text-text-tertiary mt-md">No ratings yet</Text>
+            <Text className="text-body text-text-tertiary mt-md">{t('driver.noRatings')}</Text>
           </View>
         }
         renderItem={({ item }) => (
@@ -133,7 +135,7 @@ export default function RatingsScreen() {
             {item.comment != null && item.comment.length > 0 ? (
               <Text className="text-bodySmall text-text-secondary italic">“{item.comment}”</Text>
             ) : (
-              <Text className="text-bodySmall text-text-disabled italic">No comment</Text>
+              <Text className="text-bodySmall text-text-disabled italic">{t('driver.noComment')}</Text>
             )}
           </View>
         )}

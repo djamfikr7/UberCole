@@ -18,6 +18,7 @@ import {
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { useI18n } from '@ubercole/shared';
 import { apiRequest } from '../../lib/api-client';
 
 interface City { id: string; name: string }
@@ -41,6 +42,7 @@ interface MyBooking {
 }
 
 export default function SharedRidesScreen() {
+  const { t } = useI18n();
   const router = useRouter();
   const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
   const [seats, setSeats] = useState('1');
@@ -107,7 +109,7 @@ export default function SharedRidesScreen() {
 
   return (
     <ScrollView className="flex-1 bg-brand-primary" contentContainerClassName="p-lg">
-      <Text className="text-heading1 text-text-inverse mb-sm">Shared Rides</Text>
+      <Text className="text-heading1 text-text-inverse mb-sm">{t('shared.title')}</Text>
       <Text className="text-body text-text-inverse/70 mb-lg">
         Collectif lines & inter-wilaya rides — book seats, pay cash on board.
       </Text>
@@ -120,7 +122,7 @@ export default function SharedRidesScreen() {
 
       {/* Search form */}
       <View className="bg-surface-card rounded-xl p-lg mb-lg border border-border">
-        <Text className="text-heading3 text-text-primary mb-md">Find a ride</Text>
+        <Text className="text-heading3 text-text-primary mb-md">{t('shared.findRide')}</Text>
         {citiesQuery.isLoading ? (
           <ActivityIndicator size="small" color="#0EA5E9" />
         ) : (
@@ -138,7 +140,7 @@ export default function SharedRidesScreen() {
                 </TouchableOpacity>
               ))}
             </View>
-            <Text className="text-caption text-text-tertiary mb-xs">From ↑ — To ↓</Text>
+            <Text className="text-caption text-text-tertiary mb-xs">{t('shared.fromTo')}</Text>
             <View className="flex-row gap-sm mb-md">
               {cities.map((c) => (
                 <TouchableOpacity
@@ -172,18 +174,18 @@ export default function SharedRidesScreen() {
           />
         </View>
         <TouchableOpacity className="bg-brand-secondary rounded-lg py-lg items-center" onPress={search}>
-          <Text className="text-button text-text-inverse">Search departures</Text>
+          <Text className="text-button text-text-inverse">{t('shared.searchDepartures')}</Text>
         </TouchableOpacity>
       </View>
 
-      {/* Departures */}
+      {/* Departures section */}
       {searched && (
         <View className="mb-lg">
-          <Text className="text-heading3 text-text-inverse mb-md">Departures</Text>
+          <Text className="text-heading3 text-text-inverse mb-md">{t('shared.departures')}</Text>
           {ridesQuery.isFetching && !ridesQuery.data ? (
             <ActivityIndicator size="small" color="#0EA5E9" />
           ) : (ridesQuery.data ?? []).length === 0 ? (
-            <Text className="text-body text-text-inverse/70">No departures for that day.</Text>
+            <Text className="text-body text-text-inverse/70">{t('shared.noDepartures')}</Text>
           ) : (
             (ridesQuery.data ?? []).map((ride) => (
               <View key={ride.id} className="bg-surface-card rounded-xl p-lg mb-md border border-border">
@@ -218,10 +220,10 @@ export default function SharedRidesScreen() {
         </View>
       )}
 
-      {/* My bookings */}
-      <Text className="text-heading3 text-text-inverse mb-md">My bookings</Text>
+      {/* {t('shared.myBookings')} */}
+      <Text className="text-heading3 text-text-inverse mb-md">{t('shared.myBookings')}</Text>
       {(bookingsQuery.data ?? []).length === 0 ? (
-        <Text className="text-body text-text-inverse/70 mb-lg">No bookings yet.</Text>
+        <Text className="text-body text-text-inverse/70 mb-lg">{t('shared.noBookings')}</Text>
       ) : (
         (bookingsQuery.data ?? []).map((b) => (
           <View key={b.id} className="bg-surface-card rounded-xl p-lg mb-md border border-border">

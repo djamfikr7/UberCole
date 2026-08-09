@@ -1,7 +1,7 @@
 /**
  * (tabs)/schedule.tsx — D-022 Availability Schedule (D3 Panel 5)
  *
- * Weekly availability grid (day × time-slot), driver status toggle, and
+ * {t('driver.weeklyAvailability')} grid (day × time-slot), driver status toggle, and
  * ride preferences. Enabled slots are persisted to the backend.
  *
  * Endpoint: POST /api/v1/drivers-ext/schedule { dayOfWeek, startTime, endTime }
@@ -10,6 +10,7 @@
 
 import { useState } from 'react';
 import { View, Text, TouchableOpacity, ScrollView, Switch, ActivityIndicator } from 'react-native';
+import { useI18n } from '@ubercole/shared';
 import { api } from '../../lib/api-client';
 import { useDriverStore } from '../../store/driver-store';
 
@@ -33,6 +34,7 @@ interface ScheduleSlot {
 }
 
 export default function ScheduleScreen() {
+  const { t } = useI18n();
   const { status, setStatus } = useDriverStore();
   const isOnline = status === 'ONLINE';
   const [schedule, setSchedule] = useState<ScheduleSlot[]>(
@@ -98,12 +100,12 @@ export default function ScheduleScreen() {
       <View className="bg-surface-card rounded-xl p-lg mb-lg border border-border">
         <View className="flex-row items-center justify-between mb-lg">
           <View className="flex-1">
-            <Text className="text-body text-text-primary">Auto-accept rides</Text>
-            <Text className="text-caption text-text-tertiary">Automatically accept nearby requests</Text>
+            <Text className="text-body text-text-primary">{t('driver.autoAccept')}</Text>
+            <Text className="text-caption text-text-tertiary">{t('driver.autoAcceptDesc')}</Text>
           </View>
           <Switch value={autoAccept} onValueChange={setAutoAccept} trackColor={{ true: '#10B981', false: '#CBD5E1' }} />
         </View>
-        <Text className="text-body text-text-primary mb-sm">Max pickup distance</Text>
+        <Text className="text-body text-text-primary mb-sm">{t('driver.maxPickup')}</Text>
         <View className="flex-row">
           {[3, 5, 10, 15].map((d) => (
             <TouchableOpacity
@@ -119,7 +121,7 @@ export default function ScheduleScreen() {
 
       {/* Weekly grid */}
       <View className="bg-surface-card rounded-xl p-lg border border-border">
-        <Text className="text-heading3 text-text-primary mb-md">Weekly availability</Text>
+        <Text className="text-heading3 text-text-primary mb-md">{t('driver.weeklyAvailability')}</Text>
         <View className="flex-row mb-sm">
           <View className="w-20" />
           {DAYS.map((d) => (
@@ -152,7 +154,7 @@ export default function ScheduleScreen() {
       {notice !== null && <Text className="text-bodySmall text-status-success mt-md text-center">{notice}</Text>}
 
       <TouchableOpacity className="bg-brand-secondary rounded-xl py-lg items-center mt-lg" onPress={saveSchedule} disabled={saving}>
-        {saving ? <ActivityIndicator color="#fff" /> : <Text className="text-button text-text-inverse">Save Schedule</Text>}
+        {saving ? <ActivityIndicator color="#fff" /> : <Text className="text-button text-text-inverse">{t('driver.saveSchedule')}</Text>}
       </TouchableOpacity>
     </ScrollView>
   );

@@ -1,0 +1,115 @@
+'use client';
+/**
+ * DS template: Broadcast Composer
+ * Send broadcast notifications to drivers/riders with preview.
+ */
+import { useState } from 'react';
+import { api } from '@/lib/api-client';
+
+type TargetRole = 'DRIVER' | 'RIDER' | 'ALL';
+
+export default function BroadcastPage() {
+  const [title, setTitle] = useState('');
+  const [body, setBody] = useState('');
+  const [targetRole, setTargetRole] = useState<TargetRole>('DRIVER');
+  const [sending, setSending] = useState(false);
+  const [result, setResult] = useState<{ ok: boolean; message: string } | null>(null);
+
+  const send = async () => {
+    if (!title.trim() || !body.trim()) return;
+    setSending(true);
+    setResult(null);
+    try {
+      const res = await api.post<{ message: string; recipientCount: number }>('/api/v1/dispatch/broadcast', {
+        title: title.trim(),
+        body: body.trim(),
+        targetRole,
+      });
+      setResult({ ok: true, message: res.message });
+      setTitle('');
+      setBody('');
+    } catch (e: unknown) {
+      setResult({ ok: false, message: e instanceof Error ? e.message : 'Failed to send broadcast' });
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const audienceLabel = targetRole === 'DRIVER' ? 'all drivers' : targetRole === 'RIDER' ? 'all riders' : 'all users';
+
+  return (
+    <div className="min-h-screen bg-slate-900 text-white p-6">
+      <header className="mb-8">
+        <h1 className="text-2xl font-bold">Broadcast Composer</h1>
+        <p className="text-sm text-slate-400 mt-1">Send push/in-app notifications to users</p>
+      </header>
+
+      <div className="max-w-2xl">
+        {/* Target selector */}
+        <div className="mb-6">
+          <label className="block text-sm text-slate-300 mb-2">Audience</label>
+          <div className="flex gap-2">
+            {(['DRIVER', 'RIDER', 'ALL'] as const).map(role => (
+              <button
+                key={role}
+                onClick={() => setTargetRole(role)}
+                className={`px-4 py-2 rounded-lg text-sm font-medium transition-colors ${targetRole === role ? 'bg-blue-600 text-white' : 'bg-slate-800 text-slate-300 hover:bg-slate-700'}`}
+              >
+                {role === 'DRIVER' ? 'Drivers' : role === 'RIDER' ? 'Riders' : 'All Users'}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Message form */}
+        <div className="bg-slate-800 rounded-xl border border-slate-700 p-6 mb-6">
+          <div className="mb-4">
+            <label className="block text-sm text-slate-300 mb-1">Title</label>
+            <input
+              className="w-full bg-slate-700 border border-slate-600 rounded-lg px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:border-blue-500 focus:outline-none"
+              placeholder="e.g. High demand downtown"
+              value={title}
+              onChange={e => setTitle(e.target.value)}
+              maxLength={200}
+            />
+          </div>
+          <div className="mb-4">
+            <label className="block text-sm text-slate-300 mb-1">Message</label>
+            <textarea
+              className="w-full bg-slate-700 border border-slate-600 rounded-lg px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:border-blue-500 focus:outline-none resize-none h-28"
+              placeholder="Message to all drivers in zone..."
+              value={body}
+              onChange={e => setBody(e.target.value)}
+              maxLength={1000}
+            />
+            <p className="text-xs text-slate-500 mt-1">{body.length}/1000</p>
+          </div>
+
+          {/* Preview */}
+          {title.trim() && body.trim() && (
+            <div className="mb-4 p-3 bg-slate-900 rounded-lg border border-slate-600">
+              <p className="text-xs text-slate-500 mb-1">Preview — sending to {audienceLabel}:</p>
+              <p className="text-sm font-medium text-white">{title}</p>
+              <p className="text-sm text-slate-300 mt-0.5">{body}</p>
+            </div>
+          )}
+
+          <button
+            onClick={send}
+            disabled={sending || !title.trim() || !body.trim()}
+            className="px-8 py-2.5 bg-emerald-600 rounded-lg text-sm font-semibold hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+          >
+            {sending ? 'Sending...' : 'Send Broadcast'}
+          </button>
+        </div>
+
+        {/* Result */}
+        {result && (
+          <div className={`rounded-lg p-4 text-sm ${result.ok ? 'bg-emerald-900/30 border border-emerald-700 text-emerald-400' : 'bg-red-900/30 border border-red-700 text-red-400'}`}>
+            {result.ok ? '✓ ' : '✗ '}{result.message}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

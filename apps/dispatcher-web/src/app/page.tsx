@@ -23,10 +23,28 @@ const TERMINAL = [
   'NO_DRIVER_FOUND',
 ];
 
+interface Metrics {
+  activeTrips: number;
+  onlineDrivers: number;
+  busyDrivers: number;
+  waitingRequests: number;
+  completedToday: number;
+  avgWaitSeconds: number;
+  supplyDemandRatio: number;
+}
+
+function fmtWait(sec: number): string {
+  if (sec <= 0) return '0s';
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return m > 0 ? `${m}m ${s.toString().padStart(2, '0')}s` : `${s}s`;
+}
+
 export default function DispatchDashboard() {
   const [trips, setTrips] = useState<ActiveTrip[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [selectedTripId, setSelectedTripId] = useState<string | null>(null);
+  const [metrics, setMetrics] = useState<Metrics | null>(null);
 
   const fetchActiveTrips = useCallback(async () => {
     try {
@@ -39,13 +57,18 @@ export default function DispatchDashboard() {
     }
   }, []);
 
+  const fetchMetrics = useCallback(async () => {
+    try {
+      const res = await api.get<Metrics>('/api/v1/dispatch/metrics');
+      setMetrics(res);
+    } catch { /* keep last */ }
+  }, []);
+
   useEffect(() => {
     fetchActiveTrips();
-    // Polling is the reliable source of truth for the dispatcher role (trip:status
-    // events are scoped to trip rooms, not broadcast to dispatchers).
-    const interval = setInterval(fetchActiveTrips, 4000);
+    fetchMetrics();
+    const interval = setInterval(() => { fetchActiveTrips(); fetchMetrics(); }, 4000);
 
-    // Best-effort immediate updates if a trip:status event does reach us.
     const socket = getSocket();
     socket.on('trip:status', (data: { tripId: string; status: string }) => {
       setTrips((prev) => {
@@ -60,12 +83,46 @@ export default function DispatchDashboard() {
       clearInterval(interval);
       socket.off('trip:status');
     };
-  }, [fetchActiveTrips]);
+  }, [fetchActiveTrips, fetchMetrics]);
 
   return (
     <main className="relative h-screen w-screen overflow-hidden">
       <DispatchMap trips={trips} selectedTripId={selectedTripId} />
-      <aside className="absolute top-4 right-4 w-80 bg-slate-800/95 backdrop-blur rounded-lg border border-slate-700 shadow-xl">
+
+      {/* Real-time metrics bar */}
+      <header className="absolute top-4 left-4 right-[22rem] z-10 flex items-center gap-3">
+        <div className="px-4 py-2 bg-slate-900/95 backdrop-blur rounded-lg border border-slate-700 shadow-lg">
+          <h1 className="font-bold text-sm text-white">UberCole Dispatcher</h1>
+          <p className="text-[10px] text-slate-400">Live fleet console</p>
+        </div>
+        {metrics && (
+          <div className="flex items-center gap-2">
+            <div className="px-3 py-2 bg-slate-900/95 backdrop-blur rounded-lg border border-slate-700 text-center">
+              <p className="text-lg font-bold text-emerald-400 leading-none">{metrics.activeTrips}</p>
+              <p className="text-[9px] text-slate-400 mt-0.5">Active Trips</p>
+            </div>
+            <div className="px-3 py-2 bg-slate-900/95 backdrop-blur rounded-lg border border-slate-700 text-center">
+              <p className="text-lg font-bold text-sky-400 leading-none">{fmtWait(metrics.avgWaitSeconds)}</p>
+              <p className="text-[9px] text-slate-400 mt-0.5">Avg Wait</p>
+            </div>
+            <div className="px-3 py-2 bg-slate-900/95 backdrop-blur rounded-lg border border-slate-700 text-center">
+              <p className="text-lg font-bold text-amber-400 leading-none">{metrics.waitingRequests}</p>
+              <p className="text-[9px] text-slate-400 mt-0.5">Queue</p>
+            </div>
+            <div className="px-3 py-2 bg-slate-900/95 backdrop-blur rounded-lg border border-slate-700 text-center">
+              <p className="text-lg font-bold text-green-400 leading-none">{metrics.onlineDrivers}</p>
+              <p className="text-[9px] text-slate-400 mt-0.5">Online</p>
+            </div>
+            <div className="px-3 py-2 bg-slate-900/95 backdrop-blur rounded-lg border border-slate-700 text-center">
+              <p className={`text-lg font-bold leading-none ${metrics.supplyDemandRatio >= 100 ? 'text-green-400' : 'text-red-400'}`}>{metrics.supplyDemandRatio}%</p>
+              <p className="text-[9px] text-slate-400 mt-0.5">Supply/Demand</p>
+            </div>
+          </div>
+        )}
+      </header>
+
+      {/* Active rides panel */}
+      <aside className="absolute top-4 right-4 w-80 bg-slate-900/95 backdrop-blur rounded-lg border border-slate-700 shadow-xl">
         <ActiveRides
           trips={trips}
           isLoading={isLoading}
@@ -74,10 +131,6 @@ export default function DispatchDashboard() {
           onTripsChanged={fetchActiveTrips}
         />
       </aside>
-      <header className="absolute top-4 left-4 px-4 py-2 bg-slate-800/95 backdrop-blur rounded-lg border border-slate-700">
-        <h1 className="font-bold">UberCole Dispatcher</h1>
-        <p className="text-xs text-slate-400">Live fleet console</p>
-      </header>
     </main>
   );
 }

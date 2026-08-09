@@ -33,6 +33,29 @@ export default function AlertsPage() {
   const [alerts, setAlerts] = useState<Alert[]>([]);
   const [loading, setLoading] = useState(true);
 
+  // Live SOS queue (P02) — direct from /admin/sos, dispatcher-scoped.
+  const [sosEvents, setSosEvents] = useState<{ id: string; type: string; status: string; lat: number; lng: number; tripId: string | null; note: string | null; createdAt: string }[]>([]);
+
+  const fetchSos = useCallback(async () => {
+    try {
+      const res = await api.get<{ events: Array<{ id: string; type: string; status: string; lat: number; lng: number; tripId: string | null; note: string | null; createdAt: string }> }>('/api/v1/admin/sos');
+      setSosEvents(res.events ?? []);
+    } catch { /* keep last */ }
+  }, []);
+
+  useEffect(() => {
+    fetchSos();
+    const timer = setInterval(fetchSos, 6000);
+    return () => clearInterval(timer);
+  }, [fetchSos]);
+
+  const acknowledgeSos = async (id: string) => {
+    try {
+      await api.post(`/api/v1/admin/sos/${id}/acknowledge`, {});
+      void fetchSos();
+    } catch { /* ignore */ }
+  };
+
   const fetchAlerts = useCallback(async () => {
     try {
       const res = await api.get<{ alerts: Alert[] }>('/api/v1/dispatch/alerts');
@@ -71,6 +94,34 @@ export default function AlertsPage() {
         <h1 className="text-2xl font-bold">Alerts & Incidents</h1>
         <p className="text-sm text-slate-400 mt-1">{active.length} active alert{active.length !== 1 ? 's' : ''}</p>
       </header>
+
+      {/* Live SOS queue (P02) */}
+      {sosEvents.length > 0 && (
+        <section className="mb-8">
+          <h2 className="text-lg font-semibold text-red-400 mb-3">🆘 Live SOS ({sosEvents.filter((s) => s.status === 'OPEN').length})</h2>
+          <div className="space-y-2">
+            {sosEvents.map((s) => (
+              <div key={s.id} className="rounded-lg border border-red-700/60 bg-red-950/40 p-4 flex items-center justify-between">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className={`px-2 py-0.5 rounded text-xs font-semibold ${s.status === 'OPEN' ? 'bg-red-600 text-white' : 'bg-slate-600 text-slate-200'}`}>{s.status}</span>
+                    <span className="font-semibold">{s.type}</span>
+                    <span className="text-xs text-slate-400">{new Date(s.createdAt).toLocaleString()}</span>
+                  </div>
+                  <p className="text-xs text-slate-400 mt-1">
+                    📍 {s.lat.toFixed(4)}, {s.lng.toFixed(4)}{s.tripId ? ` · trip ${s.tripId.slice(-6)}` : ''}{s.note ? ` · ${s.note}` : ''}
+                  </p>
+                </div>
+                {s.status === 'OPEN' && (
+                  <button onClick={() => void acknowledgeSos(s.id)} className="px-3 py-1.5 bg-emerald-700 rounded text-sm hover:bg-emerald-600">
+                    Acknowledge
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* Active alerts */}
       <div className="space-y-3 mb-8">

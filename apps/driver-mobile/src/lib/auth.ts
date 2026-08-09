@@ -3,7 +3,7 @@ import { Platform } from 'react-native';
 import { api, ApiError } from './api-client';
 
 // Web-compatible secure storage
-async function secureGet(key: string): Promise<string | null> {
+export async function secureGet(key: string): Promise<string | null> {
   if (Platform.OS === 'web') {
     return typeof window !== 'undefined' ? localStorage.getItem(key) : null;
   }
@@ -11,7 +11,7 @@ async function secureGet(key: string): Promise<string | null> {
   return SecureStore.getItemAsync(key);
 }
 
-async function secureSet(key: string, value: string): Promise<void> {
+export async function secureSet(key: string, value: string): Promise<void> {
   if (Platform.OS === 'web') {
     if (typeof window !== 'undefined') localStorage.setItem(key, value);
     return;
@@ -20,7 +20,7 @@ async function secureSet(key: string, value: string): Promise<void> {
   await SecureStore.setItemAsync(key, value);
 }
 
-async function secureDelete(key: string): Promise<void> {
+export async function secureDelete(key: string): Promise<void> {
   if (Platform.OS === 'web') {
     if (typeof window !== 'undefined') localStorage.removeItem(key);
     return;
@@ -35,6 +35,7 @@ interface User { id: string; email: string; phone?: string; fullName: string; ro
 interface AuthState {
   user: User | null;
   isLoading: boolean;
+  isAuthenticating: boolean;
   error: string | null;
   login: (email: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
@@ -42,20 +43,20 @@ interface AuthState {
 }
 
 export const useAuth = create<AuthState>((set) => ({
-  user: null, isLoading: true, error: null,
+  user: null, isLoading: true, isAuthenticating: false, error: null,
 
   async login(email, password) {
-    set({ isLoading: true, error: null });
+    set({ isAuthenticating: true, error: null });
     try {
       const res = await api.post<{ user: User; accessToken: string; refreshToken: string }>(
         '/api/v1/auth/login', { email, password }
       );
       await secureSet('driver_access_token', res.accessToken);
       await secureSet('driver_refresh_token', res.refreshToken);
-      set({ user: res.user, isLoading: false });
+      set({ user: res.user, isLoading: false, isAuthenticating: false });
     } catch (e) {
       const msg = e instanceof ApiError ? e.message : 'Login failed';
-      set({ isLoading: false, error: msg });
+      set({ isLoading: false, isAuthenticating: false, error: msg });
       throw e;
     }
   },

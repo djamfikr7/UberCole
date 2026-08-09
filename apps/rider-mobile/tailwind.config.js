@@ -6,6 +6,13 @@
  */
 
 module.exports = {
+  // NativeWind v4 requires its preset so the Tailwind compiler (via the
+  // withNativeWind Metro plugin) can translate utilities into RN/web styles.
+  presets: [require('nativewind/preset')],
+  // Class-based dark mode. The react-native-css-interop web runtime manually
+  // syncs the color scheme (MutationObserver), which throws when darkMode is
+  // the default 'media'.
+  darkMode: 'class',
   // NativeWind needs content scanning for every rendered file
   content: [
     './src/app/**/*.{ts,tsx}',

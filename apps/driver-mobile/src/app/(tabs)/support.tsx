@@ -1,104 +1,170 @@
-import { useState } from 'react';
-import { View, Text, TextInput, TouchableOpacity, ScrollView, Alert } from 'react-native';
+/**
+ * (tabs)/support.tsx — Driver Help & Support
+ *
+ * Quick-help FAQs, a support-ticket composer, and the driver's existing
+ * tickets. Matches the backend support schema.
+ *
+ * Endpoints:
+ *   POST /api/v1/support/tickets { subject, description, category, priority }
+ *   GET  /api/v1/support/tickets
+ */
+
+import { useCallback, useState } from 'react';
+import { View, Text, TextInput, TouchableOpacity, ScrollView, ActivityIndicator } from 'react-native';
+import { useFocusEffect } from 'expo-router';
+import { Ionicons } from '@expo/vector-icons';
 import { api } from '../../lib/api-client';
 
-const CATEGORIES = ['Payment Issue', 'Trip Problem', 'Account', 'Vehicle', 'Other'];
+type Category = 'TRIP_ISSUE' | 'PAYMENT' | 'ACCOUNT' | 'VEHICLE' | 'OTHER';
+
+const CATEGORIES: { id: Category; label: string }[] = [
+  { id: 'TRIP_ISSUE', label: 'Trip' },
+  { id: 'PAYMENT', label: 'Payment' },
+  { id: 'ACCOUNT', label: 'Account' },
+  { id: 'VEHICLE', label: 'Vehicle' },
+  { id: 'OTHER', label: 'Other' },
+];
+
+const FAQS = ['How do payouts work?', 'Updating vehicle info', 'Trip fare disputes', 'Account verification'];
+
+interface Ticket {
+  id: string;
+  subject: string;
+  status: string;
+  createdAt: string;
+}
+
+function statusTone(status: string): string {
+  if (status === 'open') return 'text-status-info';
+  if (status === 'in_progress') return 'text-status-warning';
+  return 'text-status-success'; // resolved / closed
+}
 
 export default function SupportScreen() {
-  const [category, setCategory] = useState('Trip Problem');
+  const [category, setCategory] = useState<Category>('TRIP_ISSUE');
   const [subject, setSubject] = useState('');
-  const [message, setMessage] = useState('');
+  const [description, setDescription] = useState('');
   const [submitting, setSubmitting] = useState(false);
-  const [submitted, setSubmitted] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [tickets, setTickets] = useState<Ticket[]>([]);
+
+  const loadTickets = useCallback(async () => {
+    try {
+      const res = await api.get<{ tickets: Ticket[] }>('/api/v1/support/tickets');
+      setTickets(res.tickets ?? []);
+    } catch {
+      /* silent */
+    }
+  }, []);
+
+  useFocusEffect(useCallback(() => { void loadTickets(); }, [loadTickets]));
 
   const submit = async () => {
-    if (!subject.trim() || !message.trim()) {
-      Alert.alert('Missing info', 'Please fill in subject and message.');
+    if (subject.trim().length < 5 || description.trim().length < 10) {
+      setError('Subject (5+ chars) and a detailed message (10+ chars) are required');
       return;
     }
     setSubmitting(true);
+    setError(null);
+    setNotice(null);
     try {
-      await api.post('/api/v1/support/tickets', { category, subject, message });
-      setSubmitted(true);
+      await api.post('/api/v1/support/tickets', {
+        subject: subject.trim(),
+        description: description.trim(),
+        category,
+        priority: 'medium',
+      });
+      setNotice('Ticket submitted — our team will respond within 24 hours');
       setSubject('');
-      setMessage('');
-    } catch {
-      Alert.alert('Error', 'Failed to submit ticket. Try again.');
+      setDescription('');
+      await loadTickets();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Failed to submit ticket');
     } finally {
       setSubmitting(false);
     }
   };
 
-  if (submitted) {
-    return (
-      <View className="flex-1 items-center justify-center bg-gray-50 px-6">
-        <Text className="text-5xl mb-4">✅</Text>
-        <Text className="text-xl font-bold text-gray-900 mb-2">Ticket Submitted</Text>
-        <Text className="text-gray-500 text-center mb-6">Our support team will get back to you within 24 hours.</Text>
-        <TouchableOpacity onPress={() => setSubmitted(false)} className="bg-blue-600 px-6 py-3 rounded-xl">
-          <Text className="text-white font-semibold">Submit Another</Text>
-        </TouchableOpacity>
-      </View>
-    );
-  }
-
   return (
-    <ScrollView className="flex-1 bg-gray-50" contentContainerClassName="p-4 pt-14">
-      <Text className="text-xl font-bold text-gray-900 mb-6">Help & Support</Text>
+    <ScrollView className="flex-1 bg-surface-background" contentContainerStyle={{ padding: 16, paddingTop: 56, paddingBottom: 40 }}>
+      <Text className="text-heading1 text-text-primary mb-lg">Help &amp; Support</Text>
 
-      {/* FAQ quick links */}
-      <View className="bg-white rounded-xl p-4 mb-6">
-        <Text className="font-semibold text-gray-800 mb-3">Quick Help</Text>
-        {['How do payouts work?', 'Updating vehicle info', 'Trip fare disputes', 'Account verification'].map(faq => (
-          <TouchableOpacity key={faq} className="py-2 border-b border-gray-50 last:border-0">
-            <Text className="text-blue-600 text-sm">{faq}</Text>
-          </TouchableOpacity>
+      {/* Quick help */}
+      <View className="bg-surface-card rounded-xl p-lg mb-lg border border-border">
+        <Text className="text-heading3 text-text-primary mb-md">Quick help</Text>
+        {FAQS.map((faq, i) => (
+          <View key={faq} className={`flex-row items-center py-sm ${i < FAQS.length - 1 ? 'border-b border-border' : ''}`}>
+            <Ionicons name="help-circle-outline" size={16} color="#10B981" />
+            <Text className="text-bodySmall text-brand-secondary ml-sm">{faq}</Text>
+          </View>
         ))}
       </View>
 
       {/* Ticket form */}
-      <View className="bg-white rounded-xl p-4">
-        <Text className="font-semibold text-gray-800 mb-3">Create Support Ticket</Text>
+      <View className="bg-surface-card rounded-xl p-lg mb-lg border border-border">
+        <Text className="text-heading3 text-text-primary mb-md">Create support ticket</Text>
 
-        <Text className="text-sm text-gray-600 mb-1">Category</Text>
-        <View className="flex-row flex-wrap mb-4">
-          {CATEGORIES.map(c => (
+        <Text className="text-caption text-text-secondary mb-xs">Category</Text>
+        <View className="flex-row flex-wrap mb-md">
+          {CATEGORIES.map((c) => (
             <TouchableOpacity
-              key={c}
-              onPress={() => setCategory(c)}
-              className={`px-3 py-2 rounded-full mr-2 mb-2 ${category === c ? 'bg-blue-600' : 'bg-gray-100'}`}
+              key={c.id}
+              onPress={() => setCategory(c.id)}
+              className={`px-md py-sm rounded-full mr-sm mb-sm border ${category === c.id ? 'bg-brand-secondary border-brand-secondary' : 'bg-surface-input border-border'}`}
             >
-              <Text className={`text-sm ${category === c ? 'text-white' : 'text-gray-600'}`}>{c}</Text>
+              <Text className={`text-caption ${category === c.id ? 'text-text-inverse' : 'text-text-secondary'}`}>{c.label}</Text>
             </TouchableOpacity>
           ))}
         </View>
 
-        <Text className="text-sm text-gray-600 mb-1">Subject</Text>
+        <Text className="text-caption text-text-secondary mb-xs">Subject</Text>
         <TextInput
-          className="border border-gray-200 rounded-xl px-4 py-3 mb-4 bg-gray-50"
+          className="bg-surface-input rounded-lg px-md py-md text-body text-text-primary mb-md"
           placeholder="Brief description"
+          placeholderTextColor="#94A3B8"
           value={subject}
           onChangeText={setSubject}
         />
 
-        <Text className="text-sm text-gray-600 mb-1">Message</Text>
+        <Text className="text-caption text-text-secondary mb-xs">Message</Text>
         <TextInput
-          className="border border-gray-200 rounded-xl px-4 py-3 mb-4 bg-gray-50 h-28"
-          placeholder="Describe your issue..."
-          value={message}
-          onChangeText={setMessage}
+          className="bg-surface-input rounded-lg px-md py-md text-body text-text-primary mb-md"
+          placeholder="Describe your issue…"
+          placeholderTextColor="#94A3B8"
+          value={description}
+          onChangeText={setDescription}
           multiline
+          numberOfLines={4}
           textAlignVertical="top"
+          style={{ minHeight: 96 }}
         />
 
-        <TouchableOpacity
-          onPress={submit}
-          disabled={submitting}
-          className={`py-4 rounded-xl items-center ${submitting ? 'bg-blue-300' : 'bg-blue-600'}`}
-        >
-          <Text className="text-white font-bold">{submitting ? 'Submitting...' : 'Submit Ticket'}</Text>
+        {error !== null && <Text className="text-bodySmall text-status-error mb-md">{error}</Text>}
+        {notice !== null && <Text className="text-bodySmall text-status-success mb-md">{notice}</Text>}
+
+        <TouchableOpacity className="bg-brand-secondary rounded-lg py-md items-center" onPress={submit} disabled={submitting}>
+          {submitting ? <ActivityIndicator color="#fff" /> : <Text className="text-button text-text-inverse">Submit Ticket</Text>}
         </TouchableOpacity>
       </View>
+
+      {/* Existing tickets */}
+      {tickets.length > 0 && (
+        <View>
+          <Text className="text-heading3 text-text-primary mb-md">Your tickets</Text>
+          {tickets.map((t) => (
+            <View key={t.id} className="bg-surface-card rounded-lg p-md mb-sm border border-border flex-row items-center justify-between">
+              <View className="flex-1">
+                <Text className="text-bodySmall text-text-primary" numberOfLines={1}>
+                  {t.subject}
+                </Text>
+                <Text className="text-caption text-text-tertiary">{new Date(t.createdAt).toLocaleDateString()}</Text>
+              </View>
+              <Text className={`text-caption ${statusTone(t.status)}`}>{t.status.replace(/_/g, ' ')}</Text>
+            </View>
+          ))}
+        </View>
+      )}
     </ScrollView>
   );
 }

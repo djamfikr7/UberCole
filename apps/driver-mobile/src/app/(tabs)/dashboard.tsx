@@ -1,181 +1,366 @@
 /**
- * (tabs)/dashboard.tsx — Driver Dashboard
+ * (tabs)/dashboard.tsx — Driver Home (D-006)
  *
- * Online/offline toggle + active trip info + complete-trip button.
- * Calls POST /api/v1/trips/:id/complete when driver completes a trip.
+ * Green driver home screen: online/offline toggle, today's earnings stats,
+ * current trip status, and the socket-driven ride offer. Tapping the active
+ * trip card opens the navigation flow (active-trip).
+ *
+ * Endpoints:
+ *   GET /api/v1/drivers/me            — profile (rating, status)
+ *   GET /api/v1/drivers/me/earnings   — today's totals
+ *   GET /api/v1/wallet                — available balance
+ *   GET /api/v1/trips?status=active   — current trip (polled)
  */
 
-import { useEffect, useState } from 'react';
-import { View, Text, Switch, StyleSheet, TouchableOpacity, ScrollView, ActivityIndicator } from 'react-native';
-import { useDriverStore } from '../../store/driver-store';
+import { useCallback, useEffect, useState } from 'react';
+import { View, Text, Switch, TouchableOpacity, ScrollView, ActivityIndicator, RefreshControl } from 'react-native';
+import { useFocusEffect, useRouter } from 'expo-router';
+import { Ionicons } from '@expo/vector-icons';
+import { useQuery } from '@tanstack/react-query';
+import { useI18n } from '@ubercole/shared';
+import { useDriverStore, reportDriverLocation } from '../../store/driver-store';
+import { useAuth } from '../../lib/auth';
 import { api } from '../../lib/api-client';
+
+interface Earnings {
+  totalEarnings: number;
+  totalTrips: number;
+  totalDistanceMeters: number;
+}
 
 interface ActiveTrip {
   id: string;
   status: string;
   pickupAddress: string;
   destinationAddress: string;
-  fareEstimate: number;
+  fareEstimate: string | number;
   vehicleType: string;
   paymentMethod: string;
 }
 
-interface CompleteResult {
-  trip: { id: string; status: string };
-  payment: {
-    status: string;
-    driverEarning?: number;
-    note?: string;
-  };
+interface DriverProfile {
+  ratingAvg?: number | null;
+  totalTrips?: number | null;
+  status?: string;
 }
 
+interface WalletInfo {
+  balance: number | string;
+}
+
+const STATUS_LABEL: Record<string, string> = {
+  MATCHED: 'Head to pickup',
+  DRIVER_ARRIVING: 'Head to pickup',
+  ARRIVED: 'Waiting for rider',
+  IN_PROGRESS: 'Trip in progress',
+  REQUESTED: 'Assigned',
+  MATCHING: 'Assigned',
+};
+
 export default function DashboardScreen() {
-  const { status, setStatus, currentOffer, acceptOffer, declineOffer } = useDriverStore();
+  const router = useRouter();
+  const { user } = useAuth();
+  const { status, setStatus, currentOffer, acceptOffer, declineOffer, negotiationOffer } = useDriverStore();
   const isOnline = status === 'ONLINE';
+
+  const [earnings, setEarnings] = useState<Earnings | null>(null);
+  const [balance, setBalance] = useState<number | null>(null);
+  const [profile, setProfile] = useState<DriverProfile | null>(null);
   const [activeTrip, setActiveTrip] = useState<ActiveTrip | null>(null);
-  const [completing, setCompleting] = useState(false);
-  const [earnings, setEarnings] = useState<number | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
 
-  function toggleOnline() {
-    void setStatus(isOnline ? 'OFFLINE' : 'ONLINE');
-  }
+  const loadStats = useCallback(async () => {
+    try {
+      const [earnRes, walletRes, meRes] = await Promise.all([
+        api.get<Earnings>('/api/v1/drivers/me/earnings?period=daily').catch(() => null),
+        api.get<{ wallet: WalletInfo }>('/api/v1/wallet').catch(() => null),
+        api.get<{ driver: DriverProfile }>('/api/v1/drivers/me').catch(() => null),
+      ]);
+      if (earnRes) setEarnings(earnRes);
+      if (walletRes) setBalance(Number(walletRes.wallet.balance));
+      if (meRes) setProfile(meRes.driver);
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, []);
 
-  // Fetch active trip when online
+  const loadActiveTrip = useCallback(async () => {
+    try {
+      const res = await api.get<{ trips: ActiveTrip[] }>('/api/v1/trips?status=active');
+      setActiveTrip(res.trips[0] ?? null);
+    } catch {
+      /* no active trip */
+    }
+  }, []);
+
+  useFocusEffect(
+    useCallback(() => {
+      void loadStats();
+      void loadActiveTrip();
+    }, [loadStats, loadActiveTrip]),
+  );
+
+  // Poll for an active trip so the home card appears after accepting/advancing.
   useEffect(() => {
-    if (!isOnline) {
-      setActiveTrip(null);
-      return;
-    }
+    const t = setInterval(() => void loadActiveTrip(), 5000);
+    return () => clearInterval(t);
+  }, [loadActiveTrip]);
 
-    async function fetchActiveTrip() {
-      try {
-        const res = await api.get<{ trips: ActiveTrip[] }>('/api/v1/trips?status=IN_PROGRESS');
-        if (res.trips.length > 0) {
-          setActiveTrip(res.trips[0] ?? null);
-        }
-      } catch {
-        // No active trip — fine
+  // Stream location to the backend while ONLINE so the driver is visible to
+  // GEO-based matching and negotiation fan-out. Falls back to the demo
+  // position when geolocation is unavailable (web dev).
+  useEffect(() => {
+    if (!isOnline) return;
+    let cancelled = false;
+    const locate = () => {
+      const fallback = { lat: 36.7538, lng: 3.0588 };
+      if (typeof navigator !== 'undefined' && navigator.geolocation) {
+        navigator.geolocation.getCurrentPosition(
+          (pos) => {
+            if (!cancelled) reportDriverLocation(pos.coords.latitude, pos.coords.longitude);
+          },
+          () => {
+            if (!cancelled) reportDriverLocation(fallback.lat, fallback.lng);
+          },
+          { timeout: 5000, maximumAge: 30000 },
+        );
+      } else {
+        reportDriverLocation(fallback.lat, fallback.lng);
       }
-    }
-    fetchActiveTrip();
+    };
+    locate();
+    const timer = setInterval(locate, 5000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
   }, [isOnline]);
 
-  async function completeTrip() {
-    if (activeTrip === null) return;
-    setCompleting(true);
-    setError(null);
-    try {
-      const res = await api.post<CompleteResult>(`/api/v1/trips/${activeTrip.id}/complete`);
-      setEarnings(res.payment.driverEarning ?? null);
-      setActiveTrip(null);
-    } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : 'Failed to complete trip');
-    } finally {
-      setCompleting(false);
-    }
+  function toggleOnline() {
+    const next = isOnline ? 'OFFLINE' : 'ONLINE';
+    void setStatus(next);
+    void api.patch('/api/v1/drivers/me', { status: next }).catch(() => undefined);
   }
 
+  const firstName = (user?.fullName ?? 'Driver').split(' ')[0] ?? 'Driver';
+  const rating = profile?.ratingAvg != null ? Number(profile.ratingAvg).toFixed(1) : '—';
+
+  // Loyalty tier card (P04) — driver privileges: payout bonus %, heatmap access.
+  const { t } = useI18n();
+  const loyaltyQuery = useQuery({
+    queryKey: ['loyalty', 'me'],
+    queryFn: async () => {
+      const res = await api.get<{ tier: string; benefits: { rewardPct: number; heatmapAccess: boolean; feeReductionPct: number } }>('/api/v1/loyalty/me');
+      return res;
+    },
+    refetchInterval: 30000,
+  });
+  const tier = loyaltyQuery.data?.tier ?? null;
+  const tierColor: Record<string, string> = { BRONZE: '#B45309', SILVER: '#64748B', GOLD: '#F59E0B', PLATINUM: '#8B5CF6' };
+  const tierBg = tier ? tierColor[tier] ?? '#B45309' : '#B45309';
+
   return (
-    <ScrollView style={styles.container} contentContainerStyle={styles.content}>
-      {/* Online toggle */}
-      <View style={styles.onlineCard}>
-        <Text style={styles.onlineLabel}>Driver Status</Text>
-        <View style={styles.onlineRow}>
-          <Text style={styles.onlineStatus}>{isOnline ? 'ONLINE' : 'OFFLINE'}</Text>
-          <Switch value={isOnline} onValueChange={toggleOnline} />
+    <ScrollView
+      className="flex-1 bg-surface-background"
+      contentContainerStyle={{ padding: 16, paddingTop: 56 }}
+      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); void loadStats(); }} tintColor="#10B981" />}
+    >
+      {/* Greeting */}
+      <Text className="text-caption text-text-tertiary">Welcome back</Text>
+      <Text className="text-heading1 text-text-primary mb-lg">{firstName}</Text>
+
+      {/* Online toggle card */}
+      <View className={`rounded-xl p-lg mb-lg border ${isOnline ? 'bg-status-success/10 border-status-success/30' : 'bg-surface-card border-border'}`}>
+        <View className="flex-row items-center justify-between">
+          <View className="flex-row items-center flex-1">
+            <View className={`w-3 h-3 rounded-full mr-md ${isOnline ? 'bg-status-success' : 'bg-text-disabled'}`} />
+            <View>
+              <Text className="text-heading3 text-text-primary">{isOnline ? 'Online' : 'Offline'}</Text>
+              <Text className="text-caption text-text-secondary">
+                {isOnline ? 'Receiving ride requests' : 'Go online to receive requests'}
+              </Text>
+            </View>
+          </View>
+          <Switch value={isOnline} onValueChange={toggleOnline} trackColor={{ true: '#10B981', false: '#CBD5E1' }} />
         </View>
       </View>
 
-      {/* Earnings banner */}
-      {earnings !== null && (
-        <View style={styles.earningsCard}>
-          <Text style={styles.earningsTitle}>Latest Earning</Text>
-          <Text style={styles.earningsAmount}>${earnings.toFixed(2)}</Text>
+      {/* Stats */}
+      <View className="flex-row gap-md mb-lg">
+        <StatCard label="Today" value={earnings ? `$${Number(earnings.totalEarnings).toFixed(2)}` : '—'} icon="cash-outline" />
+        <StatCard label="Trips" value={earnings ? String(earnings.totalTrips) : '—'} icon="car-outline" />
+        <StatCard label="Rating" value={rating} icon="star-outline" />
+      </View>
+
+      {/* Wallet balance */}
+      <TouchableOpacity
+        className="bg-brand-secondary rounded-xl p-lg mb-lg flex-row items-center justify-between"
+        onPress={() => router.push('/(tabs)/earnings')}
+      >
+        <View>
+          <Text className="text-caption text-text-inverse">Available balance</Text>
+          <Text className="text-heading1 text-text-inverse">{balance !== null ? `$${balance.toFixed(2)}` : '—'}</Text>
+        </View>
+        <View className="bg-text-inverse/20 rounded-full w-10 h-10 items-center justify-center">
+          <Ionicons name="chevron-forward" size={20} color="#fff" />
+        </View>
+      </TouchableOpacity>
+
+      {/* Loyalty tier card (P04) */}
+      {tier !== null && (
+        <View className="rounded-xl p-lg mb-lg border flex-row items-center" style={{ backgroundColor: `${tierBg}15`, borderColor: `${tierBg}44` }}>
+          <View className="w-12 h-12 rounded-full items-center justify-center mr-md" style={{ backgroundColor: tierBg }}>
+            <Ionicons name="trophy" size={22} color="#FFFFFF" />
+          </View>
+          <View className="flex-1">
+            <Text className="text-caption text-text-tertiary">{t('loyalty.title')}</Text>
+            <Text className="text-heading3" style={{ color: tierBg }}>{t(`loyalty.tier.${tier}`)}</Text>
+          </View>
+          <View className="items-end">
+            <Text className="text-bodySmall text-text-secondary">
+              {t('driver.payoutBonus')}: {loyaltyQuery.data?.benefits?.rewardPct ?? 0}%
+            </Text>
+            <Text className="text-caption text-text-tertiary">
+              {t('loyalty.heatmap')}: {loyaltyQuery.data?.benefits?.heatmapAccess ? t('common.online') : '—'}
+            </Text>
+          </View>
         </View>
       )}
 
       {/* Active trip */}
       {activeTrip !== null && (
-        <View style={styles.tripCard}>
-          <Text style={styles.tripTitle}>Active Trip</Text>
-          <Text style={styles.tripStatus}>{activeTrip.status.replace(/_/g, ' ')}</Text>
-          <Text style={styles.tripRow}>Pickup: {activeTrip.pickupAddress}</Text>
-          <Text style={styles.tripRow}>Destination: {activeTrip.destinationAddress}</Text>
-          <Text style={styles.tripRow}>Fare: ${activeTrip.fareEstimate.toFixed(2)}</Text>
-          <Text style={styles.tripRow}>Vehicle: {activeTrip.vehicleType}</Text>
-          <Text style={styles.tripRow}>Payment: {activeTrip.paymentMethod}</Text>
-
-          {activeTrip.status === 'IN_PROGRESS' && (
-            <TouchableOpacity style={styles.completeBtn} onPress={completeTrip} disabled={completing}>
-              {completing ? <ActivityIndicator color="#fff" /> : <Text style={styles.completeBtnText}>Complete Trip</Text>}
-            </TouchableOpacity>
-          )}
+        <View className="bg-surface-card rounded-xl p-lg mb-lg border border-border shadow-sm">
+          <View className="flex-row items-center justify-between mb-md">
+            <Text className="text-heading3 text-text-primary">Current trip</Text>
+            <View className="bg-status-info/15 rounded-full px-md py-xs">
+              <Text className="text-caption text-status-info">{STATUS_LABEL[activeTrip.status] ?? activeTrip.status}</Text>
+            </View>
+          </View>
+          <AddressRow dot="bg-map-riderPin" text={activeTrip.pickupAddress} />
+          <AddressRow dot="bg-map-destinationPin" text={activeTrip.destinationAddress} last />
+          <View className="flex-row justify-between mt-md pt-md border-t border-border mb-md">
+            <Text className="text-bodySmall text-text-secondary">Fare ${Number(activeTrip.fareEstimate).toFixed(2)}</Text>
+            <Text className="text-bodySmall text-text-secondary">{activeTrip.paymentMethod}</Text>
+          </View>
+          <TouchableOpacity className="bg-brand-secondary rounded-lg py-md items-center" onPress={() => router.push('/(tabs)/active-trip')}>
+            <Text className="text-button text-text-inverse">
+              {activeTrip.status === 'IN_PROGRESS' ? 'Continue trip' : 'View navigation'}
+            </Text>
+          </TouchableOpacity>
         </View>
       )}
 
       {/* Ride offer (from socket) */}
       {currentOffer !== null && activeTrip === null && (
-        <View style={styles.offerCard}>
-          <Text style={styles.offerTitle}>New Ride Offer!</Text>
-          <Text style={styles.offerRow}>Fare: ${Number(currentOffer.fare ?? 0).toFixed(2)}</Text>
-          <Text style={styles.offerRow}>Distance: {(Number(currentOffer.distanceMeters ?? 0) / 1000).toFixed(1)} km</Text>
-          <Text style={styles.offerRow}>Pickup: {currentOffer.pickupAddress ?? 'Nearby'}</Text>
-
-          <View style={styles.offerButtons}>
-            <TouchableOpacity style={styles.declineBtn} onPress={declineOffer}>
-              <Text style={styles.declineBtnText}>Decline</Text>
+        <View className="bg-surface-card rounded-xl p-lg mb-lg border-2 border-status-success">
+          <View className="flex-row items-center mb-md">
+            <Ionicons name="notifications" size={18} color="#10B981" />
+            <Text className="text-heading3 text-text-primary ml-sm">New ride offer</Text>
+          </View>
+          <Text className="text-bodySmall text-text-secondary mb-xs">
+            Fare ${Number(currentOffer.fare ?? 0).toFixed(2)} · {(Number(currentOffer.distanceMeters ?? 0) / 1000).toFixed(1)} km
+          </Text>
+          <Text className="text-bodySmall text-text-secondary mb-md" numberOfLines={1}>
+            {currentOffer.pickupAddress ?? 'Nearby'}
+          </Text>
+          <View className="flex-row gap-md">
+            <TouchableOpacity className="flex-1 bg-surface-input rounded-lg py-md items-center" onPress={declineOffer}>
+              <Text className="text-button text-text-secondary">Decline</Text>
             </TouchableOpacity>
-            <TouchableOpacity style={styles.acceptBtn} onPress={acceptOffer}>
-              <Text style={styles.acceptBtnText}>Accept</Text>
+            <TouchableOpacity
+              className="flex-1 bg-brand-secondary rounded-lg py-md items-center"
+              onPress={() => {
+                acceptOffer();
+                router.push('/(tabs)/active-trip');
+              }}
+            >
+              <Text className="text-button text-text-inverse">Accept</Text>
             </TouchableOpacity>
           </View>
         </View>
       )}
 
-      {/* Idle state */}
-      {activeTrip === null && currentOffer === null && isOnline && (
-        <View style={styles.idleCard}>
-          <Text style={styles.idleText}>Looking for rides…</Text>
+      {/* Fare-bargaining offer (negotiation:offer socket event) */}
+      {negotiationOffer !== null && activeTrip === null && (
+        <View className="bg-surface-card rounded-xl p-lg mb-lg border-2 border-brand-secondary">
+          <View className="flex-row items-center mb-md">
+            <Ionicons name="pricetag" size={18} color="#0EA5E9" />
+            <Text className="text-heading3 text-text-primary ml-sm">Fare offer received</Text>
+          </View>
+          <Text className="text-bodySmall text-text-secondary mb-xs">
+            Rider offered ${Number(negotiationOffer.offeredAmount ?? 0).toFixed(2)} ·{' '}
+            {negotiationOffer.vehicleType ?? 'ECONOMY'}
+          </Text>
+          <Text className="text-bodySmall text-text-secondary mb-md" numberOfLines={1}>
+            {negotiationOffer.pickupAddress ?? 'Nearby'}
+          </Text>
+          <TouchableOpacity
+            className="bg-brand-secondary rounded-lg py-md items-center"
+            onPress={() => router.push('/(tabs)/negotiation-offer')}
+          >
+            <Text className="text-button text-text-inverse">Review offer</Text>
+          </TouchableOpacity>
         </View>
       )}
 
-      {!isOnline && (
-        <View style={styles.idleCard}>
-          <Text style={styles.idleText}>Go online to start receiving ride offers</Text>
+      {/* Services (ADR-0018/0019 verticals) */}
+      <View className="flex-row gap-md mb-lg">
+        <TouchableOpacity
+          className="flex-1 bg-surface-card rounded-xl p-md items-center border border-border"
+          onPress={() => router.push('/(tabs)/shared-rides')}
+        >
+          <Ionicons name="people" size={20} color="#0EA5E9" />
+          <Text className="text-caption text-text-secondary mt-xs">Shared Rides</Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          className="flex-1 bg-surface-card rounded-xl p-md items-center border border-border"
+          onPress={() => router.push('/(tabs)/jobs')}
+        >
+          <Ionicons name="briefcase" size={20} color="#0EA5E9" />
+          <Text className="text-caption text-text-secondary mt-xs">Jobs</Text>
+        </TouchableOpacity>
+      </View>
+
+      {/* Idle / offline states */}
+      {activeTrip === null && currentOffer === null && (
+        <View className="bg-surface-card rounded-xl p-2xl items-center border border-border">
+          {loading ? (
+            <ActivityIndicator size="large" color="#10B981" />
+          ) : (
+            <>
+              <View className="w-16 h-16 rounded-full bg-surface-input items-center justify-center mb-md">
+                <Ionicons name={isOnline ? 'search-outline' : 'moon-outline'} size={28} color="#94A3B8" />
+              </View>
+              <Text className="text-body text-text-secondary text-center">
+                {isOnline ? 'Looking for rides nearby…' : 'Go online to start receiving ride offers'}
+              </Text>
+            </>
+          )}
         </View>
       )}
-
-      {error !== null && <Text style={styles.error}>{error}</Text>}
     </ScrollView>
   );
 }
 
-const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#0f172a' },
-  content: { padding: 16 },
-  onlineCard: { backgroundColor: '#1e293b', borderRadius: 12, padding: 16, marginBottom: 12 },
-  onlineLabel: { color: '#94a3b8', fontSize: 12 },
-  onlineRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 8 },
-  onlineStatus: { color: '#f1f5f9', fontSize: 18, fontWeight: '700' },
-  earningsCard: { backgroundColor: '#064e3b', borderRadius: 12, padding: 16, marginBottom: 12 },
-  earningsTitle: { color: '#34d399', fontSize: 12 },
-  earningsAmount: { color: '#10b981', fontSize: 28, fontWeight: 'bold', marginTop: 4 },
-  tripCard: { backgroundColor: '#1e293b', borderRadius: 12, padding: 16, marginBottom: 12 },
-  tripTitle: { color: '#f1f5f9', fontSize: 18, fontWeight: 'bold', marginBottom: 8 },
-  tripStatus: { color: '#3b82f6', fontSize: 14, fontWeight: '600', marginBottom: 8 },
-  tripRow: { color: '#cbd5e1', fontSize: 14, marginTop: 4 },
-  completeBtn: { backgroundColor: '#10b981', borderRadius: 8, padding: 14, alignItems: 'center', marginTop: 16 },
-  completeBtnText: { color: '#fff', fontSize: 16, fontWeight: '600' },
-  offerCard: { backgroundColor: '#1e293b', borderRadius: 12, padding: 16, marginBottom: 12, borderWidth: 1, borderColor: '#3b82f6' },
-  offerTitle: { color: '#3b82f6', fontSize: 18, fontWeight: 'bold', marginBottom: 8 },
-  offerRow: { color: '#cbd5e1', fontSize: 14, marginTop: 4 },
-  offerButtons: { flexDirection: 'row', gap: 12, marginTop: 16 },
-  declineBtn: { flex: 1, backgroundColor: '#374151', borderRadius: 8, padding: 14, alignItems: 'center' },
-  declineBtnText: { color: '#f1f5f9', fontSize: 14, fontWeight: '600' },
-  acceptBtn: { flex: 1, backgroundColor: '#3b82f6', borderRadius: 8, padding: 14, alignItems: 'center' },
-  acceptBtnText: { color: '#fff', fontSize: 14, fontWeight: '600' },
-  idleCard: { backgroundColor: '#1e293b', borderRadius: 12, padding: 24, alignItems: 'center' },
-  idleText: { color: '#64748b', fontSize: 14 },
-  error: { color: '#ef4444', fontSize: 14, marginTop: 12, textAlign: 'center' },
-});
+function StatCard({ label, value, icon }: { label: string; value: string; icon: keyof typeof Ionicons.glyphMap }) {
+  return (
+    <View className="flex-1 bg-surface-card rounded-xl p-md border border-border items-center">
+      <Ionicons name={icon} size={20} color="#10B981" />
+      <Text className="text-heading3 text-text-primary mt-xs">{value}</Text>
+      <Text className="text-caption text-text-tertiary">{label}</Text>
+    </View>
+  );
+}
+
+function AddressRow({ dot, text, last }: { dot: string; text: string; last?: boolean }) {
+  return (
+    <View className={`flex-row items-center ${last ? '' : 'mb-sm'}`}>
+      <View className={`w-2.5 h-2.5 rounded-full ${dot} mr-md`} />
+      <Text className="flex-1 text-bodySmall text-text-secondary" numberOfLines={1}>
+        {text}
+      </Text>
+    </View>
+  );
+}

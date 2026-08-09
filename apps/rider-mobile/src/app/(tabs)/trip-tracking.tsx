@@ -1,117 +1,871 @@
 /**
- * (tabs)/trip-tracking.tsx — R-012 Trip Tracking (driver en route)
- * 
- * Shows: route map, driver card (photo, name, rating, vehicle, plate),
- * ETA countdown, call/message buttons, safety shield.
- * States: en-route, rerouting, driver-stalled
+ * (tabs)/trip-tracking.tsx — Live trip tracking (templates R6 + R3).
+ *
+ * Renders the rider's active trip through its lifecycle:
+ *   searching → driver en route → driver arrived → in progress → completed
+ *
+ * Data backbone: polls GET /trips/:id every few seconds and maps the backend
+ * trip onto the zustand store (status + assigned driver). The drivable route is
+ * drawn on the live map. Terminal states (completed / cancelled / no driver)
+ * show a summary card and hand back to home.
+ *
+ * Live driver position + push status updates are a realtime enhancement; the
+ * polling backbone works with the current REST backend and drives every state.
  */
 
-import { useEffect, useState } from 'react';
-import { View, Text, TouchableOpacity, ActivityIndicator, StyleSheet } from 'react-native';
+import { useEffect, useRef, useState } from 'react';
+import {
+  View,
+  Text,
+  TouchableOpacity,
+  ActivityIndicator,
+  StyleSheet,
+  Linking,
+} from 'react-native';
 import MapView, { PROVIDER_DEFAULT, Marker, Polyline } from 'react-native-maps';
+import type { LatLng, Region } from 'react-native-maps';
 import { useRouter } from 'expo-router';
+import { Ionicons } from '@expo/vector-icons';
 import { useTripStore } from '../../store/trip-store';
+import type { TripDriver, TripStatus } from '../../store/trip-store';
+import { apiRequest } from '../../lib/api-client';
+import { decodePolylineToLatLngs } from '../../lib/polyline';
+
+// ---------------------------------------------------------------------------
+// Backend shapes (GET /trips/:id)
+// ---------------------------------------------------------------------------
+
+interface BackendVehicle {
+  make: string;
+  model: string;
+  color: string;
+  plateNumber: string;
+}
+
+interface BackendDriver {
+  id: string;
+  ratingAvg: number;
+  user: { fullName: string; phone: string | null; avatarUrl: string | null } | null;
+  activeVehicle: BackendVehicle | null;
+}
+
+interface BackendTrip {
+  id: string;
+  status: string;
+  driver: BackendDriver | null;
+}
+
+/** Map a backend TripStatus onto the store's TripStatus. */
+function mapStatus(s: string): TripStatus {
+  switch (s) {
+    case 'REQUESTED':
+    case 'MATCHING':
+      return 'searching';
+    case 'MATCHED':
+      return 'driver_matched';
+    case 'DRIVER_ARRIVING':
+      return 'driver_arriving';
+    case 'ARRIVED':
+      return 'arrived';
+    case 'IN_PROGRESS':
+      return 'in_progress';
+    case 'COMPLETED':
+      return 'completed';
+    case 'NO_DRIVER_FOUND':
+      return 'no_driver_found';
+    case 'CANCELLED_BY_RIDER':
+    case 'CANCELLED_BY_DRIVER':
+      return 'cancelled';
+    default:
+      return 'searching';
+  }
+}
+
+function mapDriver(d: BackendDriver): TripDriver {
+  return {
+    id: d.id,
+    fullName: d.user?.fullName ?? 'Your driver',
+    rating: d.ratingAvg ?? 5,
+    ...(d.user?.phone ? { phone: d.user.phone } : {}),
+    vehicle: {
+      make: d.activeVehicle?.make ?? '',
+      model: d.activeVehicle?.model ?? '',
+      color: d.activeVehicle?.color ?? '',
+      licensePlate: d.activeVehicle?.plateNumber ?? '',
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+const POLL_MS = 3000;
+const DRIVER_ETA_BASE_SEC = 300; // simulated driver ETA while heading to pickup
+const DEFAULT_TRIP_DURATION_SEC = 600;
+
+function fmtMoney(n: number): string {
+  return `$${n.toFixed(2)}`;
+}
+
+function fmtMin(sec: number): string {
+  return `${Math.max(1, Math.round(sec / 60))} min`;
+}
+
+function fmtMMSS(sec: number): string {
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+/** Region that frames an entire route (all decoded points). */
+function regionForCoords(coords: LatLng[]): Region {
+  let minLat = Infinity;
+  let maxLat = -Infinity;
+  let minLng = Infinity;
+  let maxLng = -Infinity;
+  for (const c of coords) {
+    if (c.latitude < minLat) minLat = c.latitude;
+    if (c.latitude > maxLat) maxLat = c.latitude;
+    if (c.longitude < minLng) minLng = c.longitude;
+    if (c.longitude > maxLng) maxLng = c.longitude;
+  }
+  return {
+    latitude: (minLat + maxLat) / 2,
+    longitude: (minLng + maxLng) / 2,
+    latitudeDelta: Math.max((maxLat - minLat) * 1.5, 0.02),
+    longitudeDelta: Math.max((maxLng - minLng) * 1.5, 0.02),
+  };
+}
+
+function regionForPoints(a: LatLng, b: LatLng | null): Region {
+  if (!b) {
+    return { latitude: a.latitude, longitude: a.longitude, latitudeDelta: 0.03, longitudeDelta: 0.03 };
+  }
+  return {
+    latitude: (a.latitude + b.latitude) / 2,
+    longitude: (a.longitude + b.longitude) / 2,
+    latitudeDelta: Math.max(Math.abs(a.latitude - b.latitude) * 1.6, 0.02),
+    longitudeDelta: Math.max(Math.abs(a.longitude - b.longitude) * 1.6, 0.02),
+  };
+}
+
+/** Approximate a circle on the ground as a closed polyline ring. */
+function circleAround(lat: number, lng: number, radiusMeters: number, segments = 48): LatLng[] {
+  const earthR = 6371000;
+  const latRad = (lat * Math.PI) / 180;
+  const points: LatLng[] = [];
+  for (let i = 0; i <= segments; i++) {
+    const bearing = (i / segments) * 2 * Math.PI;
+    const dLat = (radiusMeters * Math.cos(bearing)) / earthR;
+    const dLng = (radiusMeters * Math.sin(bearing)) / (earthR * Math.cos(latRad));
+    points.push({
+      latitude: lat + (dLat * 180) / Math.PI,
+      longitude: lng + (dLng * 180) / Math.PI,
+    });
+  }
+  return points;
+}
+
+/** Counts elapsed seconds while `active`; resets each time it becomes active. */
+function useElapsedSeconds(active: boolean): number {
+  const [elapsed, setElapsed] = useState(0);
+  useEffect(() => {
+    if (!active) return;
+    setElapsed(0);
+    const iv = setInterval(() => setElapsed((e) => e + 1), 1000);
+    return () => clearInterval(iv);
+  }, [active]);
+  return elapsed;
+}
+
+// ---------------------------------------------------------------------------
+// Screen
+// ---------------------------------------------------------------------------
 
 export default function TripTrackingScreen() {
   const router = useRouter();
   const currentTrip = useTripStore((s) => s.currentTrip);
-  const [eta, setEta] = useState<number | null>(null);
-  const [driverInfo, setDriverInfo] = useState<any>(null);
+  const setTrip = useTripStore((s) => s.setTrip);
+  const clearTrip = useTripStore((s) => s.clearTrip);
 
+  const tripId = currentTrip?.tripId ?? null;
+  const status: TripStatus = currentTrip?.status ?? 'idle';
+
+  const [routeCoords, setRouteCoords] = useState<LatLng[]>([]);
+  const [note, setNote] = useState<string | null>(null);
+  const [confirmingCancel, setConfirmingCancel] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+
+  // Set when we intentionally navigate away (finishTrip / goSummary). Prevents
+  // the bounce-home effect below from racing the target navigation: clearTrip()
+  // nulls currentTrip, which would otherwise fire `router.replace(home)` and
+  // override the summary/cancel destination.
+  const leavingRef = useRef(false);
+
+  // Bounce home when there's no active trip.
   useEffect(() => {
-    if (!currentTrip) { router.replace('/(tabs)/home'); return; }
-    // Simulate ETA countdown
-    setEta(currentTrip.estimatedDurationSec ? Math.floor(currentTrip.estimatedDurationSec / 60) : 5);
-    setDriverInfo({ name: 'Driver', rating: 4.8, vehicle: 'White Toyota', plate: 'ABC-1234' });
-  }, [currentTrip]);
+    if (!currentTrip && !leavingRef.current) router.replace('/(tabs)/home');
+  }, [currentTrip, router]);
 
-  if (!currentTrip) return null;
+  // --- Drivable route polyline (pickup → dropoff) ---
+  const pickup = currentTrip?.pickup ?? null;
+  const dropoff = currentTrip?.dropoff ?? null;
+  useEffect(() => {
+    let cancelled = false;
+    if (!pickup || !dropoff) {
+      setRouteCoords([]);
+      return;
+    }
+    const straightLine: LatLng[] = [
+      { latitude: pickup.latitude, longitude: pickup.longitude },
+      { latitude: dropoff.latitude, longitude: dropoff.longitude },
+    ];
+    apiRequest<{ geometry?: string }>('/maps/route', {
+      method: 'POST',
+      body: {
+        fromLat: pickup.latitude,
+        fromLon: pickup.longitude,
+        toLat: dropoff.latitude,
+        toLon: dropoff.longitude,
+      },
+    })
+      .then((res) => {
+        if (cancelled) return;
+        if (res.ok && res.data.geometry) {
+          const decoded = decodePolylineToLatLngs(res.data.geometry);
+          setRouteCoords(decoded.length >= 2 ? decoded : straightLine);
+        } else {
+          setRouteCoords(straightLine);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setRouteCoords(straightLine);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [pickup, dropoff]);
 
-  const statusLabel: Record<string, string> = {
-    MATCHED: 'Driver is on the way',
-    DRIVER_ARRIVING: 'Driver is arriving',
-    ARRIVED: 'Driver has arrived',
-    IN_PROGRESS: 'Trip in progress',
+  // --- Poll backend for live status + assigned driver ---
+  useEffect(() => {
+    if (!tripId) return;
+    let cancelled = false;
+    const poll = async () => {
+      const res = await apiRequest<{ trip: BackendTrip }>(`/trips/${tripId}`);
+      if (cancelled || !res.ok || !res.data.trip) return;
+      const bt = res.data.trip;
+      const existing = useTripStore.getState().currentTrip;
+      if (!existing || existing.tripId !== bt.id) return;
+      const nextStatus = mapStatus(bt.status);
+      const nextDriver = bt.driver ? mapDriver(bt.driver) : existing.driver;
+      const driverChanged = JSON.stringify(nextDriver ?? null) !== JSON.stringify(existing.driver ?? null);
+      if (nextStatus !== existing.status || driverChanged) {
+        setTrip({
+          ...existing,
+          status: nextStatus,
+          ...(nextDriver !== undefined ? { driver: nextDriver } : {}),
+        });
+      }
+    };
+    void poll();
+    const iv = setInterval(() => void poll(), POLL_MS);
+    return () => {
+      cancelled = true;
+      clearInterval(iv);
+    };
+  }, [tripId, setTrip]);
+
+  // --- Per-state timers ---
+  const isEnRoute = status === 'driver_matched' || status === 'driver_arriving';
+  const isArrived = status === 'arrived';
+  const isInProgress = status === 'in_progress';
+  const enRouteElapsed = useElapsedSeconds(isEnRoute);
+  const arrivedElapsed = useElapsedSeconds(isArrived);
+  const inProgressElapsed = useElapsedSeconds(isInProgress);
+
+  if (!currentTrip || !pickup) return null;
+
+  const driver = currentTrip.driver ?? null;
+  const fareTotal = currentTrip.fareEstimate?.total ?? 0;
+  const estimatedDuration =
+    currentTrip.fareEstimate?.estimatedDuration && currentTrip.fareEstimate.estimatedDuration > 0
+      ? currentTrip.fareEstimate.estimatedDuration
+      : DEFAULT_TRIP_DURATION_SEC;
+
+  const driverEtaSec = Math.max(0, DRIVER_ETA_BASE_SEC - enRouteElapsed);
+  const tripEtaSec = Math.max(0, estimatedDuration - inProgressElapsed);
+  const tripProgress = Math.min(1, inProgressElapsed / estimatedDuration);
+
+  const mapRegion =
+    routeCoords.length >= 2
+      ? regionForCoords(routeCoords)
+      : regionForPoints(
+          { latitude: pickup.latitude, longitude: pickup.longitude },
+          dropoff ? { latitude: dropoff.latitude, longitude: dropoff.longitude } : null,
+        );
+
+  const canCancel = status === 'searching' || isEnRoute;
+
+  const handleCancel = async () => {
+    if (!tripId || cancelling) return;
+    setCancelling(true);
+    try {
+      const res = await apiRequest(`/trips/${tripId}/cancel`, {
+        method: 'POST',
+        body: { reason: 'Rider cancelled' },
+      });
+      if (res.ok) {
+        leavingRef.current = true;
+        clearTrip();
+        router.replace('/(tabs)/home');
+      } else {
+        setNote(res.error ?? 'Trip cannot be cancelled at this stage');
+        setConfirmingCancel(false);
+      }
+    } finally {
+      setCancelling(false);
+    }
   };
+
+  const handleCall = () => {
+    // Driver phone comes from the store (populated from GET /trips/:id).
+    const phone = driver?.phone;
+    if (!phone) {
+      setNote('Driver phone number is unavailable');
+      return;
+    }
+    void Linking.openURL(`tel:${phone}`).catch(() => setNote('Calling is unavailable on this device'));
+  };
+
+  // In-trip chat hub: messages + in-app calls + AI assist + SOS (P06).
+  const openChat = () => {
+    if (!tripId) return;
+    router.push({ pathname: '/(tabs)/trip-chat', params: { tripId } });
+  };
+
+  const finishTrip = () => {
+    leavingRef.current = true;
+    clearTrip();
+    router.replace('/(tabs)/home');
+  };
+
+  // Completed → hand off to the post-trip summary (R-012). Capture the trip id
+  // before clearing the store (the summary screen fetches the trip by id).
+  const goSummary = () => {
+    const id = tripId;
+    leavingRef.current = true;
+    clearTrip();
+    if (id) {
+      router.replace({ pathname: '/(tabs)/trip-summary', params: { id } });
+    } else {
+      router.replace('/(tabs)/home');
+    }
+  };
+
+  const isTerminal = status === 'completed' || status === 'cancelled';
 
   return (
     <View className="flex-1 bg-surface-background">
-      {/* Map */}
+      {/* --- Map --- */}
       <View className="flex-1">
-        <MapView
-          style={StyleSheet.absoluteFillObject}
-          provider={PROVIDER_DEFAULT}
-          initialRegion={{
-            latitude: currentTrip.pickupLat,
-            longitude: currentTrip.pickupLng,
-            latitudeDelta: 0.03,
-            longitudeDelta: 0.03,
-          }}
-          showsUserLocation
-        >
+        <MapView style={StyleSheet.absoluteFillObject} provider={PROVIDER_DEFAULT} region={mapRegion}>
           <Marker
-            coordinate={{ latitude: currentTrip.pickupLat, longitude: currentTrip.pickupLng }}
+            coordinate={{ latitude: pickup.latitude, longitude: pickup.longitude }}
             title="Pickup"
             pinColor="#0EA5E9"
           />
-          <Marker
-            coordinate={{ latitude: currentTrip.destinationLat, longitude: currentTrip.destinationLng }}
-            title="Destination"
-            pinColor="#EF4444"
-          />
+          {dropoff && (
+            <Marker
+              coordinate={{ latitude: dropoff.latitude, longitude: dropoff.longitude }}
+              title="Destination"
+              pinColor="#EF4444"
+            />
+          )}
+          {routeCoords.length >= 2 && (
+            <Polyline coordinates={routeCoords} strokeColor="#0EA5E9" strokeWidth={5} />
+          )}
+          {status === 'searching' && (
+            <>
+              <Polyline
+                coordinates={circleAround(pickup.latitude, pickup.longitude, 160)}
+                strokeColor="#EF4444"
+                strokeWidth={2}
+              />
+              <Polyline
+                coordinates={circleAround(pickup.latitude, pickup.longitude, 320)}
+                strokeColor="#EF4444"
+                strokeWidth={2}
+              />
+            </>
+          )}
         </MapView>
+
+        {/* --- Floating status header --- */}
+        {!isTerminal && (
+          <View className="absolute top-12 left-0 right-0 px-lg">
+            <StatusHeader
+              status={status}
+              driverEtaSec={driverEtaSec}
+              arrivedElapsed={arrivedElapsed}
+              tripEtaSec={tripEtaSec}
+              tripProgress={tripProgress}
+            />
+          </View>
+        )}
       </View>
 
-      {/* Status banner */}
-      <View className="absolute top-12 left-0 right-0 px-lg">
-        <View className="bg-brand-primary rounded-lg px-lg py-md items-center shadow-md">
-          <Text className="text-button text-text-inverse">
-            {statusLabel[currentTrip.status] || 'Tracking trip...'}
-          </Text>
-          {eta !== null && (
-            <Text className="text-bodySmall text-text-inverse mt-xs opacity-80">
-              ETA: {eta} min
-            </Text>
-          )}
+      {/* --- Bottom sheet --- */}
+      <View className="bg-surface-card rounded-t-2xl border-t border-border shadow-lg px-lg pt-md pb-xl">
+        <View className="items-center mb-md">
+          <View className="w-10 h-1 rounded-full bg-border" />
         </View>
+
+        {status === 'searching' && (
+          <SearchingSheet
+            confirmingCancel={confirmingCancel}
+            cancelling={cancelling}
+            onAskCancel={() => setConfirmingCancel(true)}
+            onKeepWaiting={() => setConfirmingCancel(false)}
+            onConfirmCancel={() => void handleCancel()}
+          />
+        )}
+
+        {isEnRoute && (
+          <DriverSheet
+            driver={driver}
+            etaLabel={`Arriving in ~${fmtMin(driverEtaSec)}`}
+            note={note}
+            onCall={handleCall}
+            onMessage={openChat}
+            confirmingCancel={confirmingCancel}
+            cancelling={cancelling}
+            onAskCancel={() => setConfirmingCancel(true)}
+            onKeepWaiting={() => setConfirmingCancel(false)}
+            onConfirmCancel={() => void handleCancel()}
+          />
+        )}
+
+        {isArrived && (
+          <DriverSheet
+            driver={driver}
+            etaLabel={`Waiting ${fmtMMSS(arrivedElapsed)}`}
+            note={note}
+            onCall={handleCall}
+            onMessage={openChat}
+            arrived
+          />
+        )}
+
+        {isInProgress && (
+          <InProgressSheet
+            driver={driver}
+            pickupAddress={pickup.address ?? 'Pickup'}
+            destinationAddress={dropoff?.address ?? 'Destination'}
+            fareTotal={fareTotal}
+            etaSec={tripEtaSec}
+            progress={tripProgress}
+            note={note}
+            onCall={handleCall}
+            onMessage={openChat}
+          />
+        )}
+
+        {status === 'completed' && (
+          <TerminalSheet
+            icon="checkmark-circle"
+            iconColor="#10B981"
+            title="Trip completed"
+            subtitle={dropoff?.address ?? 'You have arrived'}
+            fareTotal={fareTotal}
+            actionLabel="View summary"
+            onAction={goSummary}
+          />
+        )}
+
+        {status === 'cancelled' && (
+          <TerminalSheet
+            icon="close-circle"
+            iconColor="#EF4444"
+            title="Trip cancelled"
+            subtitle="No charge was made. Request a new ride whenever you're ready."
+            fareTotal={null}
+            actionLabel="Back to home"
+            onAction={finishTrip}
+          />
+        )}
+
+        {status === 'no_driver_found' && (
+          <TerminalSheet
+            icon="search"
+            iconColor="#F59E0B"
+            title="No drivers available"
+            subtitle="We couldn't find a driver nearby. Try again in a moment."
+            fareTotal={null}
+            actionLabel="Back to home"
+            onAction={finishTrip}
+          />
+        )}
+      </View>
+    </View>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Floating status header (over the map)
+// ---------------------------------------------------------------------------
+
+interface StatusHeaderProps {
+  status: TripStatus;
+  driverEtaSec: number;
+  arrivedElapsed: number;
+  tripEtaSec: number;
+  tripProgress: number;
+}
+
+function StatusHeader({ status, driverEtaSec, arrivedElapsed, tripEtaSec, tripProgress }: StatusHeaderProps) {
+  if (status === 'searching') {
+    return (
+      <View className="bg-surface-card rounded-full px-lg py-md flex-row items-center justify-center shadow-map border border-border">
+        <ActivityIndicator color="#0EA5E9" style={{ marginRight: 8 }} />
+        <Text className="text-button text-text-primary">Finding your driver…</Text>
+      </View>
+    );
+  }
+
+  if (status === 'driver_matched' || status === 'driver_arriving') {
+    return (
+      <View className="bg-surface-card rounded-full px-lg py-md flex-row items-center justify-center shadow-map border border-border">
+        <Ionicons name="car" size={18} color="#0EA5E9" style={{ marginRight: 8 }} />
+        <Text className="text-button text-text-primary">Driver en route · {fmtMin(driverEtaSec)}</Text>
+      </View>
+    );
+  }
+
+  if (status === 'arrived') {
+    return (
+      <View className="bg-brand-primary rounded-full px-lg py-md flex-row items-center justify-center shadow-map">
+        <Ionicons name="flag" size={18} color="#FFFFFF" style={{ marginRight: 8 }} />
+        <Text className="text-button text-text-inverse">Driver has arrived · {fmtMMSS(arrivedElapsed)}</Text>
+      </View>
+    );
+  }
+
+  if (status === 'in_progress') {
+    return (
+      <View className="bg-surface-dark-card rounded-xl px-lg py-md shadow-map">
+        <View className="flex-row items-center justify-between">
+          <Text className="text-button text-text-inverse">ETA {fmtMin(tripEtaSec)}</Text>
+          <View className="flex-row items-center">
+            <Ionicons name="shield-checkmark" size={16} color="#10B981" style={{ marginRight: 4 }} />
+            <Text className="text-caption text-brand-secondary">Safety shield active</Text>
+          </View>
+        </View>
+        <View className="h-1.5 rounded-full bg-surface-dark-elevated mt-sm overflow-hidden">
+          <View
+            className="h-full rounded-full bg-brand-primary"
+            style={{ width: `${Math.round(tripProgress * 100)}%` }}
+          />
+        </View>
+      </View>
+    );
+  }
+
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// Searching sheet
+// ---------------------------------------------------------------------------
+
+interface CancelControlsProps {
+  confirmingCancel: boolean;
+  cancelling: boolean;
+  onAskCancel: () => void;
+  onKeepWaiting: () => void;
+  onConfirmCancel: () => void;
+}
+
+function CancelControls({ confirmingCancel, cancelling, onAskCancel, onKeepWaiting, onConfirmCancel }: CancelControlsProps) {
+  if (!confirmingCancel) {
+    return (
+      <TouchableOpacity
+        className="rounded-md py-md items-center border border-border bg-surface-background"
+        onPress={onAskCancel}
+        activeOpacity={0.8}
+      >
+        <Text className="text-button text-brand-danger">Cancel request</Text>
+      </TouchableOpacity>
+    );
+  }
+  return (
+    <View>
+      <Text className="text-bodySmall text-text-secondary text-center mb-md">
+        Cancel this ride request?
+      </Text>
+      <View className="flex-row gap-md">
+        <TouchableOpacity
+          className="flex-1 rounded-md py-md items-center border border-border bg-surface-background"
+          onPress={onKeepWaiting}
+          activeOpacity={0.8}
+        >
+          <Text className="text-button text-text-primary">Keep waiting</Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          className="flex-1 rounded-md py-md items-center bg-brand-danger"
+          onPress={onConfirmCancel}
+          disabled={cancelling}
+          activeOpacity={0.85}
+        >
+          {cancelling ? (
+            <ActivityIndicator color="#FFFFFF" />
+          ) : (
+            <Text className="text-button text-text-inverse">Yes, cancel</Text>
+          )}
+        </TouchableOpacity>
+      </View>
+    </View>
+  );
+}
+
+interface SearchingSheetProps extends CancelControlsProps {}
+
+function SearchingSheet(props: SearchingSheetProps) {
+  return (
+    <View>
+      <Text className="text-heading3 text-text-primary mb-sm">Contacting drivers nearby</Text>
+      <Text className="text-bodySmall text-text-secondary mb-lg">
+        We're matching you with the best available driver. This usually takes under a minute.
+      </Text>
+      <CancelControls {...props} />
+    </View>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Driver sheet (en route / arrived) — template R3 driver card
+// ---------------------------------------------------------------------------
+
+interface DriverSheetProps extends Partial<CancelControlsProps> {
+  driver: TripDriver | null;
+  etaLabel: string;
+  note: string | null;
+  onCall: () => void;
+  onMessage: () => void;
+  arrived?: boolean;
+}
+
+function DriverSheet({ driver, etaLabel, note, onCall, onMessage, arrived, ...cancel }: DriverSheetProps) {
+  const vehicleLine = driver
+    ? [driver.vehicle.color, driver.vehicle.make, driver.vehicle.model].filter(Boolean).join(' ')
+    : '';
+  const plate = driver?.vehicle.licensePlate ?? '';
+
+  return (
+    <View>
+      <View className="flex-row items-center justify-between mb-md">
+        <Text className="text-heading3 text-text-primary">{arrived ? 'Driver has arrived' : 'Your driver is on the way'}</Text>
+        <Text className="text-bodySmall text-brand-primary">{etaLabel}</Text>
       </View>
 
       {/* Driver card */}
-      <View className="absolute bottom-0 left-0 right-0 bg-surface-card rounded-t-2xl p-lg border-t border-border shadow-lg">
-        {driverInfo ? (
-          <>
-            <View className="flex-row items-center mb-md">
-              <View className="w-12 h-12 rounded-full bg-brand-secondary items-center justify-center mr-md">
-                <Text className="text-heading3 text-text-inverse">{driverInfo.name[0]}</Text>
-              </View>
-              <View className="flex-1">
-                <Text className="text-heading3 text-text-primary">{driverInfo.name}</Text>
-                <Text className="text-bodySmall text-text-secondary">
-                  ⭐ {driverInfo.rating} · {driverInfo.vehicle} · {driverInfo.plate}
+      <View className="bg-surface-background rounded-xl border border-border p-md mb-md">
+        <View className="flex-row items-center">
+          <View className="w-14 h-14 rounded-full bg-brand-primary items-center justify-center mr-md">
+            <Text className="text-heading2 text-text-inverse">
+              {(driver?.fullName ?? 'D').charAt(0)}
+            </Text>
+          </View>
+          <View className="flex-1">
+            <Text className="text-heading3 text-text-primary">{driver?.fullName ?? 'Finding driver…'}</Text>
+            <View className="flex-row items-center mt-xs">
+              <Ionicons name="star" size={14} color="#F59E0B" style={{ marginRight: 4 }} />
+              <Text className="text-bodySmall text-text-secondary">
+                {driver ? driver.rating.toFixed(1) : '—'}
+              </Text>
+              {vehicleLine !== '' && (
+                <Text className="text-bodySmall text-text-secondary" numberOfLines={1}>
+                  {'  ·  '}
+                  {vehicleLine}
                 </Text>
+              )}
+            </View>
+            {plate !== '' && (
+              <View className="self-start bg-surface-input rounded-sm px-sm mt-xs">
+                <Text className="text-caption text-text-primary">{plate}</Text>
               </View>
-            </View>
-
-            {/* Action buttons */}
-            <View className="flex-row gap-md">
-              <TouchableOpacity className="flex-1 bg-surface-elevated rounded-md py-md items-center border border-border">
-                <Text className="text-button text-text-primary">📞 Call</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                className="flex-1 bg-surface-elevated rounded-md py-md items-center border border-border"
-                onPress={() => router.push('/(tabs)/chat' as any)}
-              >
-                <Text className="text-button text-text-primary">💬 Message</Text>
-              </TouchableOpacity>
-              <TouchableOpacity className="flex-1 bg-surface-elevated rounded-md py-md items-center border border-border">
-                <Text className="text-button text-text-primary">🛡️ Safety</Text>
-              </TouchableOpacity>
-            </View>
-          </>
-        ) : (
-          <ActivityIndicator size="large" color="#0EA5E9" />
-        )}
+            )}
+          </View>
+          <View className="items-center">
+            <Ionicons name="shield-checkmark" size={22} color="#10B981" />
+            <Text className="text-overline text-brand-secondary mt-xs">Verified</Text>
+          </View>
+        </View>
       </View>
+
+      {/* Actions */}
+      <View className="flex-row gap-md mb-md">
+        <TouchableOpacity
+          className="flex-1 flex-row items-center justify-center rounded-md py-md bg-brand-secondary"
+          onPress={onCall}
+          activeOpacity={0.85}
+        >
+          <Ionicons name="call" size={18} color="#FFFFFF" style={{ marginRight: 6 }} />
+          <Text className="text-button text-text-inverse">Call</Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          className="flex-1 flex-row items-center justify-center rounded-md py-md bg-brand-primary"
+          onPress={onMessage}
+          activeOpacity={0.85}
+        >
+          <Ionicons name="chatbubble-outline" size={18} color="#FFFFFF" style={{ marginRight: 6 }} />
+          <Text className="text-button text-text-inverse">Message</Text>
+        </TouchableOpacity>
+      </View>
+
+      {note !== null && <Note text={note} />}
+
+      {!arrived && cancel.confirmingCancel !== undefined && (
+        <CancelControls
+          confirmingCancel={cancel.confirmingCancel ?? false}
+          cancelling={cancel.cancelling ?? false}
+          onAskCancel={cancel.onAskCancel ?? (() => undefined)}
+          onKeepWaiting={cancel.onKeepWaiting ?? (() => undefined)}
+          onConfirmCancel={cancel.onConfirmCancel ?? (() => undefined)}
+        />
+      )}
+    </View>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// In-progress sheet — template R6 frame 4 trip details
+// ---------------------------------------------------------------------------
+
+interface InProgressSheetProps {
+  driver: TripDriver | null;
+  pickupAddress: string;
+  destinationAddress: string;
+  fareTotal: number;
+  etaSec: number;
+  progress: number;
+  note: string | null;
+  onCall: () => void;
+  onMessage: () => void;
+}
+
+function InProgressSheet({
+  driver,
+  pickupAddress,
+  destinationAddress,
+  fareTotal,
+  note,
+  onCall,
+  onMessage,
+}: InProgressSheetProps) {
+  return (
+    <View>
+      <Text className="text-heading3 text-text-primary mb-md">Trip in progress</Text>
+
+      {/* Route summary */}
+      <View className="bg-surface-background rounded-xl border border-border p-md mb-md">
+        <View className="flex-row items-center mb-sm">
+          <View className="w-2.5 h-2.5 rounded-full bg-brand-primary mr-md" />
+          <Text className="text-bodySmall text-text-secondary flex-1" numberOfLines={1}>
+            {pickupAddress}
+          </Text>
+        </View>
+        <View className="ml-1 border-l border-border" style={{ height: 12 }} />
+        <View className="flex-row items-center mt-sm">
+          <View className="w-2.5 h-2.5 rounded-sm bg-brand-danger mr-md" />
+          <Text className="text-bodySmall text-text-secondary flex-1" numberOfLines={1}>
+            {destinationAddress}
+          </Text>
+        </View>
+        <View className="border-t border-border mt-md pt-md flex-row justify-between">
+          <Text className="text-bodySmall text-text-tertiary">Fare</Text>
+          <Text className="text-body text-text-primary">{fmtMoney(fareTotal)}</Text>
+        </View>
+      </View>
+
+      {/* Compact driver row + actions */}
+      <View className="flex-row items-center mb-md">
+        <View className="w-10 h-10 rounded-full bg-brand-primary items-center justify-center mr-md">
+          <Text className="text-heading3 text-text-inverse">{(driver?.fullName ?? 'D').charAt(0)}</Text>
+        </View>
+        <View className="flex-1">
+          <Text className="text-body text-text-primary">{driver?.fullName ?? 'Your driver'}</Text>
+          <Text className="text-caption text-text-tertiary" numberOfLines={1}>
+            {driver ? `${driver.vehicle.color} ${driver.vehicle.make} ${driver.vehicle.model}`.trim() : ''}
+            {driver?.vehicle.licensePlate ? ` · ${driver.vehicle.licensePlate}` : ''}
+          </Text>
+        </View>
+        <TouchableOpacity
+          className="w-10 h-10 rounded-full bg-surface-input items-center justify-center mr-sm"
+          onPress={onCall}
+          activeOpacity={0.8}
+        >
+          <Ionicons name="call" size={18} color="#0F172A" />
+        </TouchableOpacity>
+        <TouchableOpacity
+          className="w-10 h-10 rounded-full bg-surface-input items-center justify-center"
+          onPress={onMessage}
+          activeOpacity={0.8}
+        >
+          <Ionicons name="chatbubble-outline" size={18} color="#0F172A" />
+        </TouchableOpacity>
+      </View>
+
+      {note !== null && <Note text={note} />}
+    </View>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Terminal sheet (completed / cancelled)
+// ---------------------------------------------------------------------------
+
+interface TerminalSheetProps {
+  icon: keyof typeof Ionicons.glyphMap;
+  iconColor: string;
+  title: string;
+  subtitle: string;
+  fareTotal: number | null;
+  actionLabel: string;
+  onAction: () => void;
+}
+
+function TerminalSheet({ icon, iconColor, title, subtitle, fareTotal, actionLabel, onAction }: TerminalSheetProps) {
+  return (
+    <View className="items-center">
+      <Ionicons name={icon} size={56} color={iconColor} />
+      <Text className="text-heading2 text-text-primary mt-md">{title}</Text>
+      <Text className="text-bodySmall text-text-secondary text-center mt-sm mb-md">{subtitle}</Text>
+      {fareTotal !== null && (
+        <View className="bg-surface-background rounded-xl border border-border px-xl py-md mb-lg">
+          <Text className="text-caption text-text-tertiary text-center">TOTAL FARE</Text>
+          <Text className="text-heading2 text-text-primary text-center">{fmtMoney(fareTotal)}</Text>
+        </View>
+      )}
+      <TouchableOpacity
+        className="w-full rounded-md py-lg items-center bg-brand-primary"
+        onPress={onAction}
+        activeOpacity={0.85}
+      >
+        <Text className="text-button text-text-inverse">{actionLabel}</Text>
+      </TouchableOpacity>
+    </View>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Small shared bits
+// ---------------------------------------------------------------------------
+
+function Note({ text }: { text: string }) {
+  return (
+    <View className="bg-surface-input rounded-md px-md py-sm mb-md">
+      <Text className="text-caption text-text-secondary text-center">{text}</Text>
     </View>
   );
 }

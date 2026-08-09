@@ -1,27 +1,93 @@
 /**
- * (tabs)/request-ride.tsx — Request a ride.
+ * (tabs)/request-ride.tsx — Booking flow (template R5: R-006 → R-008 → R-009).
  *
- * Calls POST /api/v1/trips to create a trip. On success, shows trip ID + fare breakdown.
+ * Map + bottom-sheet pattern (design/PatternLibrary.md #2). Three internal
+ * steps drive the sheet:
+ *   1. locations — confirm pickup & destination (tap a row to open the
+ *      LocationSearchSheet, R-007).
+ *   2. ride      — vehicle options with live per-type fare estimates
+ *      (POST /pricing/estimate), surge badges, ETA.
+ *   3. confirm   — payment method (CASH | WALLET), optional promo code with
+ *      live validation, fare breakdown, then POST /trips.
+ *
+ * On success the trip is written to the trip store and we hand off to
+ * trip-tracking (matching/live states are rebuilt in Phase 2e).
  */
 
-import { useState } from 'react';
-import { View, Text, TextInput, TouchableOpacity, ScrollView, ActivityIndicator, StyleSheet } from 'react-native';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  View,
+  Text,
+  TouchableOpacity,
+  ScrollView,
+  ActivityIndicator,
+  TextInput,
+  StyleSheet,
+} from 'react-native';
+import { router } from 'expo-router';
+import MapView, { PROVIDER_DEFAULT, Marker, Polyline } from 'react-native-maps';
+import type { Region, LatLng } from 'react-native-maps';
+import { Ionicons } from '@expo/vector-icons';
 import { apiRequest } from '../../lib/api-client';
+import { decodePolylineToLatLngs } from '../../lib/polyline';
+import { useTripStore } from '../../store/trip-store';
+import type { Location } from '../../store/trip-store';
+import LocationSearchSheet from '../../components/booking/LocationSearchSheet';
+import type { LocationField, LocationSelection } from '../../components/booking/LocationSearchSheet';
+
+// ---------------------------------------------------------------------------
+// Types & constants
+// ---------------------------------------------------------------------------
 
 const VEHICLE_TYPES = ['ECONOMY', 'COMFORT', 'PREMIUM', 'XL', 'LUX', 'BIKE'] as const;
-const PAYMENT_METHODS = ['CASH', 'CARD', 'WALLET'] as const;
-type VehicleType = typeof VEHICLE_TYPES[number];
-type PaymentMethod = typeof PAYMENT_METHODS[number];
+type VehicleType = (typeof VEHICLE_TYPES)[number];
 
-interface FareLineItem { label: string; amount: number }
+const PAYMENT_METHODS = ['CASH', 'WALLET'] as const;
+type PaymentMethod = (typeof PAYMENT_METHODS)[number];
+
+interface VehicleMeta {
+  type: VehicleType;
+  label: string;
+  icon: keyof typeof Ionicons.glyphMap;
+  seats: number;
+  blurb: string;
+}
+
+const VEHICLE_META: VehicleMeta[] = [
+  { type: 'ECONOMY', label: 'Economy', icon: 'car-outline', seats: 4, blurb: 'Affordable everyday rides' },
+  { type: 'COMFORT', label: 'Comfort', icon: 'car-sport-outline', seats: 4, blurb: 'Newer cars, extra legroom' },
+  { type: 'PREMIUM', label: 'Premium', icon: 'car', seats: 4, blurb: 'Top-rated drivers, luxury' },
+  { type: 'XL', label: 'XL', icon: 'bus-outline', seats: 6, blurb: 'Room for groups & luggage' },
+  { type: 'LUX', label: 'Lux', icon: 'diamond-outline', seats: 4, blurb: 'High-end luxury vehicles' },
+  { type: 'BIKE', label: 'Bike', icon: 'bicycle-outline', seats: 1, blurb: 'Fastest in traffic' },
+];
+
+interface FareLineItem {
+  label: string;
+  amount: number;
+}
+
+interface EstimateResult {
+  fareEstimate: number;
+  breakdown: FareLineItem[];
+  surgeMultiplier: number;
+  distanceMeters: number;
+  estimatedDurationSec: number;
+  currency: string;
+}
 
 interface TripResponse {
   trip: {
     id: string;
     status: string;
+    pickupLat: number;
+    pickupLng: number;
     pickupAddress: string;
+    destinationLat: number;
+    destinationLng: number;
     destinationAddress: string;
-    fareEstimate: number;
+    fareEstimate: number | string;
+    estimatedDurationSec?: number;
   };
   fare: {
     estimate: number;
@@ -32,202 +98,812 @@ interface TripResponse {
   message: string;
 }
 
-interface GeocodeHit {
-  geometry: { type: string; coordinates: [number, number] };
-  properties: { name: string; city?: string; country?: string };
+interface PromoValidateResponse {
+  valid: boolean;
+  code?: string;
+  discountApplied?: number;
+  message?: string;
+  error?: string;
 }
 
-interface GeocodeResponse {
-  query: string;
-  hits: GeocodeHit[];
+type Step = 'locations' | 'ride' | 'confirm';
+
+const STEP_ORDER: Step[] = ['locations', 'ride', 'confirm'];
+
+const DEFAULT_REGION: Region = {
+  latitude: 40.7128,
+  longitude: -74.006,
+  latitudeDelta: 0.05,
+  longitudeDelta: 0.05,
+};
+
+function fmtMoney(n: number): string {
+  return `$${n.toFixed(2)}`;
 }
+
+function regionFor(pickup: Location, dropoff: Location | null): Region {
+  if (!dropoff) {
+    return {
+      latitude: pickup.latitude,
+      longitude: pickup.longitude,
+      latitudeDelta: 0.03,
+      longitudeDelta: 0.03,
+    };
+  }
+  const lat = (pickup.latitude + dropoff.latitude) / 2;
+  const lng = (pickup.longitude + dropoff.longitude) / 2;
+  const latDelta = Math.max(Math.abs(pickup.latitude - dropoff.latitude) * 1.6, 0.02);
+  const lngDelta = Math.max(Math.abs(pickup.longitude - dropoff.longitude) * 1.6, 0.02);
+  return { latitude: lat, longitude: lng, latitudeDelta: latDelta, longitudeDelta: lngDelta };
+}
+
+/**
+ * Region that frames an entire route (all decoded points), not just its two
+ * endpoints. A drivable route can bulge past the straight-line bounding box of
+ * pickup/destination, so fitting the full geometry keeps every pin + the whole
+ * polyline on screen with comfortable padding.
+ */
+function regionForCoords(coords: LatLng[]): Region {
+  let minLat = Infinity;
+  let maxLat = -Infinity;
+  let minLng = Infinity;
+  let maxLng = -Infinity;
+  for (const c of coords) {
+    if (c.latitude < minLat) minLat = c.latitude;
+    if (c.latitude > maxLat) maxLat = c.latitude;
+    if (c.longitude < minLng) minLng = c.longitude;
+    if (c.longitude > maxLng) maxLng = c.longitude;
+  }
+  const lat = (minLat + maxLat) / 2;
+  const lng = (minLng + maxLng) / 2;
+  const latDelta = Math.max((maxLat - minLat) * 1.5, 0.02);
+  const lngDelta = Math.max((maxLng - minLng) * 1.5, 0.02);
+  return { latitude: lat, longitude: lng, latitudeDelta: latDelta, longitudeDelta: lngDelta };
+}
+
+// ---------------------------------------------------------------------------
+// Screen
+// ---------------------------------------------------------------------------
 
 export default function RequestRideScreen() {
-  const [pickupAddress, setPickupAddress] = useState('');
-  const [destAddress, setDestAddress] = useState('');
+  const pickup = useTripStore((s) => s.pickup);
+  const dropoff = useTripStore((s) => s.dropoff);
+  const setPickup = useTripStore((s) => s.setPickup);
+  const setDropoff = useTripStore((s) => s.setDropoff);
+  const setTrip = useTripStore((s) => s.setTrip);
+
+  const [step, setStep] = useState<Step>(pickup && dropoff ? 'ride' : 'locations');
+  const [searchVisible, setSearchVisible] = useState(false);
+  const [searchTarget, setSearchTarget] = useState<LocationField>('destination');
+
+  // Ride options
   const [vehicleType, setVehicleType] = useState<VehicleType>('ECONOMY');
+  const [estimates, setEstimates] = useState<Partial<Record<VehicleType, EstimateResult>>>({});
+  const [estimating, setEstimating] = useState(false);
+
+  // Confirm
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('CASH');
-  const [promoCode, setPromoCode] = useState('');
-  const [result, setResult] = useState<TripResponse | null>(null);
+  const [promoInput, setPromoInput] = useState('');
+  const [promoCode, setPromoCode] = useState<string | null>(null);
+  const [promoDiscount, setPromoDiscount] = useState(0);
+  const [promoState, setPromoState] = useState<'idle' | 'checking' | 'valid' | 'invalid'>('idle');
+  const [promoMsg, setPromoMsg] = useState<string | null>(null);
+
+  const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [geocoding, setGeocoding] = useState(false);
 
-  /**
-   * Geocode an address string to lat/lng via Photon.
-   * Returns the first hit's coordinates, or null if no hits.
-   */
-  async function geocodeAddress(address: string): Promise<{ lat: number; lng: number; displayName: string } | null> {
-    const res = await apiRequest<GeocodeResponse>(
-      `/maps/geocode?q=${encodeURIComponent(address)}&limit=1`,
-      { method: 'GET' },
+  // Route geometry for the map polyline (decoded from /maps/route).
+  const [routeCoords, setRouteCoords] = useState<LatLng[]>([]);
+
+  const hasLocations = pickup !== null && dropoff !== null;
+  const selectedEstimate = estimates[vehicleType];
+
+  // --- Fare estimates for all vehicle types (re-run when locations change) ---
+  const estimateKey =
+    pickup && dropoff
+      ? `${pickup.latitude},${pickup.longitude}|${dropoff.latitude},${dropoff.longitude}`
+      : null;
+  const lastEstimatedKey = useRef<string | null>(null);
+
+  const fetchEstimates = useCallback(async () => {
+    if (!pickup || !dropoff) return;
+    setEstimating(true);
+    const body = {
+      pickupLat: pickup.latitude,
+      pickupLng: pickup.longitude,
+      destinationLat: dropoff.latitude,
+      destinationLng: dropoff.longitude,
+    };
+    const settled = await Promise.allSettled(
+      VEHICLE_TYPES.map((vt) =>
+        apiRequest<EstimateResult>('/pricing/estimate', {
+          method: 'POST',
+          body: { ...body, vehicleType: vt },
+        }),
+      ),
     );
-    const hits = res.data.hits;
-    if (hits === undefined || hits.length === 0) return null;
-    const hit = hits[0];
-    if (hit === undefined) return null;
-    const [lng, lat] = hit.geometry.coordinates;
-    const parts = [hit.properties.name, hit.properties.city, hit.properties.country].filter(Boolean);
-    return { lat, lng, displayName: parts.join(', ') };
-  }
+    const next: Partial<Record<VehicleType, EstimateResult>> = {};
+    settled.forEach((res, i) => {
+      const vt = VEHICLE_TYPES[i];
+      if (vt === undefined) return;
+      if (res.status === 'fulfilled' && res.value.ok) {
+        next[vt] = res.value.data;
+      }
+    });
+    setEstimates(next);
+    setEstimating(false);
+  }, [pickup, dropoff]);
 
-  async function requestRide() {
-    setLoading(true);
-    setError(null);
-    setResult(null);
+  useEffect(() => {
+    if (estimateKey && estimateKey !== lastEstimatedKey.current) {
+      lastEstimatedKey.current = estimateKey;
+      void fetchEstimates();
+    }
+  }, [estimateKey, fetchEstimates]);
 
+  // --- Drivable route geometry for the map polyline -----------------------
+  // Fetches OSRM geometry via /maps/route and decodes it. Falls back to a
+  // straight pickup→dropoff line if routing is unavailable so the map still
+  // shows the trip span.
+  useEffect(() => {
+    let cancelled = false;
+    if (!pickup || !dropoff) {
+      setRouteCoords([]);
+      return;
+    }
+    const from = pickup;
+    const to = dropoff;
+    const straightLine: LatLng[] = [
+      { latitude: from.latitude, longitude: from.longitude },
+      { latitude: to.latitude, longitude: to.longitude },
+    ];
+    apiRequest<{ geometry?: string }>('/maps/route', {
+      method: 'POST',
+      body: {
+        fromLat: from.latitude,
+        fromLon: from.longitude,
+        toLat: to.latitude,
+        toLon: to.longitude,
+      },
+    })
+      .then((res) => {
+        if (cancelled) return;
+        if (res.ok && res.data.geometry) {
+          const decoded = decodePolylineToLatLngs(res.data.geometry);
+          setRouteCoords(decoded.length >= 2 ? decoded : straightLine);
+        } else {
+          setRouteCoords(straightLine);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setRouteCoords(straightLine);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [pickup, dropoff]);
+
+  // --- Location search handling ---
+  const openSearch = (field: LocationField) => {
+    setSearchTarget(field);
+    setSearchVisible(true);
+  };
+
+  const handlePick = (field: LocationField, loc: LocationSelection) => {
+    const next: Location = { latitude: loc.latitude, longitude: loc.longitude, address: loc.address };
+    if (field === 'pickup') setPickup(next);
+    else setDropoff(next);
+    // Reset promo + estimates context when the route changes.
+    setPromoCode(null);
+    setPromoDiscount(0);
+    setPromoState('idle');
+    setPromoMsg(null);
+  };
+
+  // --- Step navigation ---
+  const goNext = () => {
+    const idx = STEP_ORDER.indexOf(step);
+    const nextStep = STEP_ORDER[idx + 1];
+    if (nextStep) setStep(nextStep);
+  };
+
+  const goBack = () => {
+    const idx = STEP_ORDER.indexOf(step);
+    if (idx === 0) {
+      router.back();
+      return;
+    }
+    const prevStep = STEP_ORDER[idx - 1];
+    if (prevStep) setStep(prevStep);
+  };
+
+  // --- Promo validation ---
+  const applyPromo = async () => {
+    const code = promoInput.trim();
+    if (code.length === 0 || !selectedEstimate) return;
+    setPromoState('checking');
+    setPromoMsg(null);
     try {
-      let pickupLat = 40.7128;
-      let pickupLng = -74.0060;
-      let destLat = 40.7500;
-      let destLng = -73.9700;
-      let pickupName = pickupAddress.trim() || 'Current Location';
-      let destName = destAddress.trim() || 'Destination';
-
-      // Geocode both addresses if provided (non-numeric)
-      if (pickupAddress.trim().length > 0 && isNaN(parseFloat(pickupAddress))) {
-        setGeocoding(true);
-        const pickup = await geocodeAddress(pickupAddress.trim());
-        setGeocoding(false);
-        if (pickup === null) {
-          setError('Could not find pickup address. Try a more specific address.');
-          return;
-        }
-        pickupLat = pickup.lat;
-        pickupLng = pickup.lng;
-        pickupName = pickup.displayName;
+      const res = await apiRequest<PromoValidateResponse>('/pricing/promo/validate', {
+        method: 'POST',
+        body: {
+          code,
+          userId: 'self',
+          tripFare: selectedEstimate.fareEstimate,
+          vehicleType,
+        },
+      });
+      if (res.ok && res.data.valid) {
+        setPromoCode(res.data.code ?? code.toUpperCase());
+        setPromoDiscount(res.data.discountApplied ?? 0);
+        setPromoState('valid');
+        setPromoMsg(null);
+      } else {
+        setPromoCode(null);
+        setPromoDiscount(0);
+        setPromoState('invalid');
+        setPromoMsg(res.data.message ?? res.error ?? 'Invalid promo code');
       }
+    } catch (e: unknown) {
+      setPromoCode(null);
+      setPromoDiscount(0);
+      setPromoState('invalid');
+      setPromoMsg(e instanceof Error ? e.message : 'Could not validate code');
+    }
+  };
 
-      if (destAddress.trim().length > 0 && isNaN(parseFloat(destAddress))) {
-        setGeocoding(true);
-        const dest = await geocodeAddress(destAddress.trim());
-        setGeocoding(false);
-        if (dest === null) {
-          setError('Could not find destination address. Try a more specific address.');
-          return;
-        }
-        destLat = dest.lat;
-        destLng = dest.lng;
-        destName = dest.displayName;
-      }
+  const clearPromo = () => {
+    setPromoInput('');
+    setPromoCode(null);
+    setPromoDiscount(0);
+    setPromoState('idle');
+    setPromoMsg(null);
+  };
 
+  // --- Submit trip ---
+  const confirmRide = async () => {
+    if (!pickup || !dropoff) return;
+    setSubmitting(true);
+    setError(null);
+    try {
       const body: Record<string, unknown> = {
-        pickupLat,
-        pickupLng,
-        pickupAddress: pickupName,
-        destinationLat: destLat,
-        destinationLng: destLng,
-        destinationAddress: destName,
+        pickupLat: pickup.latitude,
+        pickupLng: pickup.longitude,
+        pickupAddress: pickup.address ?? 'Current Location',
+        destinationLat: dropoff.latitude,
+        destinationLng: dropoff.longitude,
+        destinationAddress: dropoff.address ?? 'Destination',
         vehicleType,
         paymentMethod,
       };
-      if (promoCode.trim().length > 0) {
-        body.promoCode = promoCode.trim();
+      if (promoCode) body.promoCode = promoCode;
+
+      const res = await apiRequest<TripResponse>('/trips', { method: 'POST', body });
+      if (!res.ok) {
+        setError(res.error ?? 'Failed to request ride');
+        return;
       }
 
-      const res = await apiRequest<TripResponse>('/trips', {
-        method: 'POST',
-        body,
+      const t = res.data.trip;
+      setTrip({
+        tripId: t.id,
+        status: 'searching',
+        pickup: { latitude: t.pickupLat, longitude: t.pickupLng, address: t.pickupAddress },
+        dropoff: {
+          latitude: t.destinationLat,
+          longitude: t.destinationLng,
+          address: t.destinationAddress,
+        },
+        fareEstimate: {
+          currency: selectedEstimate?.currency ?? 'USD',
+          baseFare: 0,
+          distanceFare: 0,
+          timeFare: 0,
+          surgeMultiplier: res.data.fare.surge,
+          total: res.data.fare.estimate,
+          estimatedDuration: t.estimatedDurationSec ?? selectedEstimate?.estimatedDurationSec ?? 0,
+          estimatedDistance: selectedEstimate?.distanceMeters ?? 0,
+        },
       });
-      setResult(res.data);
+      router.replace('/(tabs)/trip-tracking');
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : 'Failed to request ride');
     } finally {
-      setLoading(false);
-      setGeocoding(false);
+      setSubmitting(false);
     }
-  }
+  };
+
+  const mapRegion =
+    routeCoords.length >= 2
+      ? regionForCoords(routeCoords)
+      : pickup
+        ? regionFor(pickup, dropoff)
+        : DEFAULT_REGION;
 
   return (
-    <ScrollView style={styles.container} contentContainerStyle={styles.content}>
-      <Text style={styles.title}>Request a Ride</Text>
+    <View className="flex-1 bg-surface-background">
+      {/* --- Map --- */}
+      <View className="flex-1">
+        <MapView
+          style={StyleSheet.absoluteFillObject}
+          provider={PROVIDER_DEFAULT}
+          region={mapRegion}
+          showsUserLocation
+        >
+          {pickup && (
+            <Marker
+              coordinate={{ latitude: pickup.latitude, longitude: pickup.longitude }}
+              title="Pickup"
+              pinColor="#0EA5E9"
+            />
+          )}
+          {dropoff && (
+            <Marker
+              coordinate={{ latitude: dropoff.latitude, longitude: dropoff.longitude }}
+              title="Destination"
+              pinColor="#EF4444"
+            />
+          )}
+          {routeCoords.length >= 2 && (
+            <Polyline coordinates={routeCoords} strokeColor="#0EA5E9" strokeWidth={5} />
+          )}
+        </MapView>
 
-      <Text style={styles.label}>Pickup Address</Text>
-      <TextInput style={styles.input} value={pickupAddress} onChangeText={setPickupAddress} placeholder="Enter pickup address (e.g. 123 Main St, Algiers)" placeholderTextColor="#64748b" />
-
-      <Text style={styles.label}>Destination Address</Text>
-      <TextInput style={styles.input} value={destAddress} onChangeText={setDestAddress} placeholder="Where to? (e.g. Algiers Airport)" placeholderTextColor="#64748b" />
-
-      <Text style={styles.label}>Vehicle Type</Text>
-      <View style={styles.pickerRow}>
-        {VEHICLE_TYPES.map((vt) => (
-          <TouchableOpacity key={vt} style={[styles.pickerBtn, vehicleType === vt && styles.pickerBtnActive]} onPress={() => setVehicleType(vt)}>
-            <Text style={[styles.pickerText, vehicleType === vt && styles.pickerTextActive]}>{vt}</Text>
+        {/* Back button */}
+        <View className="absolute top-12 left-0 right-0 px-lg flex-row items-center">
+          <TouchableOpacity
+            className="w-10 h-10 rounded-full bg-surface-card items-center justify-center shadow-map border border-border"
+            onPress={goBack}
+            activeOpacity={0.8}
+          >
+            <Ionicons name="arrow-back" size={20} color="#0F172A" />
           </TouchableOpacity>
-        ))}
-      </View>
-
-      <Text style={styles.label}>Payment Method</Text>
-      <View style={styles.pickerRow}>
-        {PAYMENT_METHODS.map((pm) => (
-          <TouchableOpacity key={pm} style={[styles.pickerBtn, paymentMethod === pm && styles.pickerBtnActive]} onPress={() => setPaymentMethod(pm)}>
-            <Text style={[styles.pickerText, paymentMethod === pm && styles.pickerTextActive]}>{pm}</Text>
-          </TouchableOpacity>
-        ))}
-      </View>
-
-      <Text style={styles.label}>Promo Code (optional)</Text>
-      <TextInput style={styles.input} value={promoCode} onChangeText={setPromoCode} placeholder="SAVE10" placeholderTextColor="#64748b" autoCapitalize="characters" />
-
-      <TouchableOpacity style={styles.button} onPress={requestRide} disabled={loading}>
-        {loading ? (
-          <ActivityIndicator color="#fff" />
-        ) : geocoding ? (
-          <Text style={styles.buttonText}>Finding addresses…</Text>
-        ) : (
-          <Text style={styles.buttonText}>Request Ride</Text>
-        )}
-      </TouchableOpacity>
-
-      {error !== null && <Text style={styles.error}>{error}</Text>}
-
-      {result !== null && (
-        <View style={styles.resultCard}>
-          <Text style={styles.successTitle}>Ride Requested!</Text>
-          <Text style={styles.tripId}>Trip ID: {result.trip.id}</Text>
-          <Text style={styles.statusText}>Status: {result.trip.status}</Text>
-          <Text style={styles.fareTotal}>${result.fare.estimate.toFixed(2)}</Text>
-          {result.fare.surge > 1.0 && <Text style={styles.surgeBadge}>Surge {result.fare.surge.toFixed(1)}x</Text>}
-          {result.fare.promoDiscount > 0 && <Text style={styles.promoBadge}>Promo saved ${result.fare.promoDiscount.toFixed(2)}</Text>}
-
-          <Text style={styles.breakdownTitle}>Fare Breakdown</Text>
-          {result.fare.breakdown.map((item, i) => (
-            <View key={i} style={styles.breakdownRow}>
-              <Text style={styles.breakdownLabel}>{item.label}</Text>
-              <Text style={styles.breakdownAmount}>${item.amount.toFixed(2)}</Text>
-            </View>
-          ))}
-          <Text style={styles.hint}>{result.message}</Text>
         </View>
-      )}
-    </ScrollView>
+      </View>
+
+      {/* --- Bottom sheet --- */}
+      <View className="bg-surface-card rounded-t-xl shadow-lg border-t border-border pt-md pb-xl px-lg">
+        {/* Drag handle */}
+        <View className="items-center mb-md">
+          <View className="w-10 h-1 rounded-full bg-border" />
+        </View>
+
+        {/* Step indicator */}
+        <StepIndicator step={step} />
+
+        {step === 'locations' && (
+          <LocationsStep
+            pickup={pickup}
+            dropoff={dropoff}
+            onEditPickup={() => openSearch('pickup')}
+            onEditDestination={() => openSearch('destination')}
+            onNext={goNext}
+            canContinue={hasLocations}
+          />
+        )}
+
+        {step === 'ride' && (
+          <RideStep
+            estimates={estimates}
+            estimating={estimating}
+            selected={vehicleType}
+            onSelect={setVehicleType}
+            onNext={goNext}
+          />
+        )}
+
+        {step === 'confirm' && (
+          <ConfirmStep
+            estimate={selectedEstimate ?? null}
+            paymentMethod={paymentMethod}
+            onPaymentChange={setPaymentMethod}
+            promoInput={promoInput}
+            onPromoChange={(v) => {
+              setPromoInput(v);
+              if (promoState !== 'idle') {
+                setPromoState('idle');
+                setPromoMsg(null);
+              }
+            }}
+            promoState={promoState}
+            promoMsg={promoMsg}
+            promoDiscount={promoDiscount}
+            onApplyPromo={applyPromo}
+            onClearPromo={clearPromo}
+            submitting={submitting}
+            error={error}
+            onConfirm={confirmRide}
+          />
+        )}
+      </View>
+
+      {/* --- Location search overlay --- */}
+      <LocationSearchSheet
+        visible={searchVisible}
+        target={searchTarget}
+        initialPickup={pickup}
+        initialDestination={dropoff}
+        onPick={handlePick}
+        onClose={() => setSearchVisible(false)}
+      />
+    </View>
   );
 }
 
-const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#0f172a' },
-  content: { padding: 16 },
-  title: { fontSize: 24, fontWeight: 'bold', color: '#f1f5f9', marginBottom: 16 },
-  label: { fontSize: 12, color: '#94a3b8', marginBottom: 4, marginTop: 8 },
-  input: { backgroundColor: '#1e293b', color: '#f1f5f9', borderRadius: 8, padding: 12, fontSize: 14, marginBottom: 4 },
-  pickerRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 8 },
-  pickerBtn: { backgroundColor: '#1e293b', borderRadius: 8, paddingHorizontal: 12, paddingVertical: 8 },
-  pickerBtnActive: { backgroundColor: '#3b82f6' },
-  pickerText: { color: '#94a3b8', fontSize: 12, fontWeight: '600' },
-  pickerTextActive: { color: '#fff' },
-  button: { backgroundColor: '#3b82f6', borderRadius: 12, padding: 16, alignItems: 'center', marginTop: 8 },
-  buttonText: { color: '#fff', fontSize: 16, fontWeight: '600' },
-  error: { color: '#ef4444', fontSize: 14, marginTop: 12, textAlign: 'center' },
-  resultCard: { backgroundColor: '#1e293b', borderRadius: 12, padding: 16, marginTop: 16 },
-  successTitle: { fontSize: 20, fontWeight: 'bold', color: '#10b981', marginBottom: 8 },
-  tripId: { color: '#94a3b8', fontSize: 13, fontFamily: 'monospace' },
-  statusText: { color: '#cbd5e1', fontSize: 14, marginTop: 4 },
-  fareTotal: { fontSize: 28, fontWeight: 'bold', color: '#10b981', marginTop: 8 },
-  surgeBadge: { color: '#f59e0b', fontSize: 14, fontWeight: '600' },
-  promoBadge: { color: '#8b5cf6', fontSize: 14, fontWeight: '600' },
-  breakdownTitle: { color: '#cbd5e1', fontSize: 14, fontWeight: '600', marginTop: 16, marginBottom: 8 },
-  breakdownRow: { flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 4 },
-  breakdownLabel: { color: '#94a3b8', fontSize: 13 },
-  breakdownAmount: { color: '#e2e8f0', fontSize: 13, fontWeight: '500' },
-  hint: { color: '#64748b', fontSize: 12, marginTop: 12 },
-});
+// ---------------------------------------------------------------------------
+// Step indicator
+// ---------------------------------------------------------------------------
+
+function StepIndicator({ step }: { step: Step }) {
+  const labels: Record<Step, string> = {
+    locations: 'Route',
+    ride: 'Choose ride',
+    confirm: 'Confirm',
+  };
+  const activeIdx = STEP_ORDER.indexOf(step);
+  return (
+    <View className="flex-row items-center mb-lg">
+      {STEP_ORDER.map((s, i) => {
+        const done = i < activeIdx;
+        const active = i === activeIdx;
+        return (
+          <View key={s} className="flex-row items-center flex-1">
+            <View
+              className={`w-6 h-6 rounded-full items-center justify-center ${
+                active || done ? 'bg-brand-primary' : 'bg-surface-input'
+              }`}
+            >
+              {done ? (
+                <Ionicons name="checkmark" size={14} color="#FFFFFF" />
+              ) : (
+                <Text
+                  className={`text-caption ${active ? 'text-text-inverse' : 'text-text-tertiary'}`}
+                >
+                  {i + 1}
+                </Text>
+              )}
+            </View>
+            {i < STEP_ORDER.length - 1 && (
+              <View className={`flex-1 h-0.5 mx-xs ${done ? 'bg-brand-primary' : 'bg-border'}`} />
+            )}
+          </View>
+        );
+      })}
+      <Text className="text-caption text-text-tertiary ml-md">{labels[step]}</Text>
+    </View>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Step 1 — Locations
+// ---------------------------------------------------------------------------
+
+interface LocationsStepProps {
+  pickup: Location | null;
+  dropoff: Location | null;
+  onEditPickup: () => void;
+  onEditDestination: () => void;
+  onNext: () => void;
+  canContinue: boolean;
+}
+
+function LocationsStep({
+  pickup,
+  dropoff,
+  onEditPickup,
+  onEditDestination,
+  onNext,
+  canContinue,
+}: LocationsStepProps) {
+  return (
+    <View>
+      <Text className="text-heading3 text-text-primary mb-md">Confirm your trip</Text>
+
+      <View className="bg-surface-background rounded-lg border border-border p-md mb-lg">
+        <TouchableOpacity className="flex-row items-center py-sm" onPress={onEditPickup} activeOpacity={0.7}>
+          <View className="w-6 items-center mr-md">
+            <View className="w-2.5 h-2.5 rounded-full bg-brand-primary" />
+          </View>
+          <View className="flex-1">
+            <Text className="text-caption text-text-tertiary">PICKUP</Text>
+            <Text className="text-body text-text-primary" numberOfLines={1}>
+              {pickup?.address ?? 'Set pickup location'}
+            </Text>
+          </View>
+          <Ionicons name="pencil-outline" size={16} color="#94A3B8" />
+        </TouchableOpacity>
+
+        <View className="ml-3 border-b border-border" />
+
+        <TouchableOpacity className="flex-row items-center py-sm" onPress={onEditDestination} activeOpacity={0.7}>
+          <View className="w-6 items-center mr-md">
+            <View className="w-2.5 h-2.5 rounded-sm bg-brand-danger" />
+          </View>
+          <View className="flex-1">
+            <Text className="text-caption text-text-tertiary">DESTINATION</Text>
+            <Text className="text-body text-text-primary" numberOfLines={1}>
+              {dropoff?.address ?? 'Where to?'}
+            </Text>
+          </View>
+          <Ionicons name="pencil-outline" size={16} color="#94A3B8" />
+        </TouchableOpacity>
+      </View>
+
+      <TouchableOpacity
+        className={`rounded-md py-lg items-center ${canContinue ? 'bg-brand-primary' : 'bg-brand-primary/40'}`}
+        onPress={onNext}
+        disabled={!canContinue}
+        activeOpacity={0.8}
+      >
+        <Text className="text-button text-text-inverse">See ride options</Text>
+      </TouchableOpacity>
+    </View>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Step 2 — Ride options
+// ---------------------------------------------------------------------------
+
+interface RideStepProps {
+  estimates: Partial<Record<VehicleType, EstimateResult>>;
+  estimating: boolean;
+  selected: VehicleType;
+  onSelect: (vt: VehicleType) => void;
+  onNext: () => void;
+}
+
+function RideStep({ estimates, estimating, selected, onSelect, onNext }: RideStepProps) {
+  const selectedEstimate = estimates[selected];
+  return (
+    <View>
+      <Text className="text-heading3 text-text-primary mb-md">Choose a ride</Text>
+
+      <ScrollView style={{ maxHeight: 300 }} nestedScrollEnabled>
+        {VEHICLE_META.map((meta) => {
+          const est = estimates[meta.type];
+          const active = selected === meta.type;
+          return (
+            <TouchableOpacity
+              key={meta.type}
+              className={`flex-row items-center rounded-lg border p-md mb-sm ${
+                active ? 'border-brand-primary bg-brand-primary/5' : 'border-border bg-surface-background'
+              }`}
+              onPress={() => onSelect(meta.type)}
+              activeOpacity={0.7}
+            >
+              <View
+                className={`w-12 h-12 rounded-lg items-center justify-center mr-md ${
+                  active ? 'bg-brand-primary/15' : 'bg-surface-input'
+                }`}
+              >
+                <Ionicons name={meta.icon} size={26} color={active ? '#0EA5E9' : '#475569'} />
+              </View>
+              <View className="flex-1">
+                <View className="flex-row items-center">
+                  <Text className="text-body text-text-primary">{meta.label}</Text>
+                  <Text className="text-caption text-text-tertiary ml-sm">{meta.seats} seats</Text>
+                </View>
+                <Text className="text-caption text-text-tertiary" numberOfLines={1}>
+                  {meta.blurb}
+                </Text>
+                {est && est.estimatedDurationSec > 0 && (
+                  <Text className="text-caption text-text-secondary mt-xs">
+                    ~{Math.max(1, Math.round(est.estimatedDurationSec / 60))} min
+                  </Text>
+                )}
+              </View>
+              <View className="items-end">
+                {est ? (
+                  <>
+                    <Text className="text-body text-text-primary">{fmtMoney(est.fareEstimate)}</Text>
+                    {est.surgeMultiplier > 1 && (
+                      <View className="bg-brand-accent/15 rounded-sm px-sm mt-xs">
+                        <Text className="text-overline text-brand-accent">
+                          {est.surgeMultiplier.toFixed(1)}x
+                        </Text>
+                      </View>
+                    )}
+                  </>
+                ) : estimating ? (
+                  <ActivityIndicator color="#0EA5E9" />
+                ) : (
+                  <Text className="text-caption text-text-disabled">—</Text>
+                )}
+              </View>
+            </TouchableOpacity>
+          );
+        })}
+      </ScrollView>
+
+      {estimating && (
+        <Text className="text-caption text-text-tertiary text-center mt-sm">
+          Calculating fares…
+        </Text>
+      )}
+
+      <TouchableOpacity
+        className={`rounded-md py-lg items-center mt-md ${
+          selectedEstimate ? 'bg-brand-primary' : 'bg-brand-primary/40'
+        }`}
+        onPress={onNext}
+        disabled={!selectedEstimate}
+        activeOpacity={0.8}
+      >
+        <Text className="text-button text-text-inverse">
+          {selectedEstimate
+            ? `Continue · ${fmtMoney(selectedEstimate.fareEstimate)}`
+            : 'Select a ride'}
+        </Text>
+      </TouchableOpacity>
+    </View>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Step 3 — Confirm & pay
+// ---------------------------------------------------------------------------
+
+interface ConfirmStepProps {
+  estimate: EstimateResult | null;
+  paymentMethod: PaymentMethod;
+  onPaymentChange: (pm: PaymentMethod) => void;
+  promoInput: string;
+  onPromoChange: (v: string) => void;
+  promoState: 'idle' | 'checking' | 'valid' | 'invalid';
+  promoMsg: string | null;
+  promoDiscount: number;
+  onApplyPromo: () => void;
+  onClearPromo: () => void;
+  submitting: boolean;
+  error: string | null;
+  onConfirm: () => void;
+}
+
+function ConfirmStep({
+  estimate,
+  paymentMethod,
+  onPaymentChange,
+  promoInput,
+  onPromoChange,
+  promoState,
+  promoMsg,
+  promoDiscount,
+  onApplyPromo,
+  onClearPromo,
+  submitting,
+  error,
+  onConfirm,
+}: ConfirmStepProps) {
+  const total = estimate ? Math.max(0, estimate.fareEstimate - promoDiscount) : 0;
+
+  return (
+    <ScrollView nestedScrollEnabled>
+      <Text className="text-heading3 text-text-primary mb-md">Confirm & pay</Text>
+
+      {/* Payment method */}
+      <Text className="text-overline text-text-tertiary mb-sm">PAYMENT METHOD</Text>
+      <View className="flex-row mb-lg">
+        {PAYMENT_METHODS.map((pm) => {
+          const active = paymentMethod === pm;
+          const icon = pm === 'CASH' ? 'cash-outline' : 'wallet-outline';
+          return (
+            <TouchableOpacity
+              key={pm}
+              className={`flex-1 flex-row items-center justify-center rounded-lg border py-md mr-sm ${
+                active ? 'border-brand-primary bg-brand-primary/5' : 'border-border bg-surface-background'
+              }`}
+              onPress={() => onPaymentChange(pm)}
+              activeOpacity={0.7}
+            >
+              <Ionicons name={icon} size={18} color={active ? '#0EA5E9' : '#475569'} />
+              <Text
+                className={`text-bodySmall ml-sm ${active ? 'text-brand-primary' : 'text-text-secondary'}`}
+              >
+                {pm === 'CASH' ? 'Cash' : 'Wallet'}
+              </Text>
+            </TouchableOpacity>
+          );
+        })}
+      </View>
+
+      {/* Promo code */}
+      <Text className="text-overline text-text-tertiary mb-sm">PROMO CODE (OPTIONAL)</Text>
+      {promoState === 'valid' ? (
+        <View className="flex-row items-center bg-brand-secondary/10 border border-brand-secondary rounded-lg px-md py-md mb-lg">
+          <Ionicons name="pricetag" size={18} color="#10B981" />
+          <View className="flex-1 ml-md">
+            <Text className="text-bodySmall text-brand-secondary">
+              Code applied — save {fmtMoney(promoDiscount)}
+            </Text>
+          </View>
+          <TouchableOpacity onPress={onClearPromo} activeOpacity={0.7}>
+            <Ionicons name="close-circle" size={20} color="#10B981" />
+          </TouchableOpacity>
+        </View>
+      ) : (
+        <View className="mb-sm">
+          <View className="flex-row items-center">
+            <View className="flex-1 bg-surface-background rounded-lg border border-border px-md py-md mr-sm">
+              <TextInput
+                className="text-bodySmall text-text-primary"
+                placeholder="Enter code"
+                placeholderTextColor="#94A3B8"
+                value={promoInput}
+                onChangeText={onPromoChange}
+                autoCapitalize="characters"
+              />
+            </View>
+            <TouchableOpacity
+              className="rounded-lg bg-surface-input px-lg py-md"
+              onPress={onApplyPromo}
+              disabled={promoInput.trim().length === 0 || promoState === 'checking' || !estimate}
+              activeOpacity={0.7}
+            >
+              {promoState === 'checking' ? (
+                <ActivityIndicator color="#0EA5E9" />
+              ) : (
+                <Text className="text-button text-brand-primary">Apply</Text>
+              )}
+            </TouchableOpacity>
+          </View>
+          {promoState === 'invalid' && promoMsg && (
+            <Text className="text-caption text-brand-danger mt-sm">{promoMsg}</Text>
+          )}
+        </View>
+      )}
+
+      {/* Fare breakdown */}
+      {estimate && (
+        <View className="bg-surface-background rounded-lg border border-border p-md mb-lg mt-md">
+          <Text className="text-overline text-text-tertiary mb-sm">FARE ESTIMATE</Text>
+          {estimate.breakdown.map((item, i) => (
+            <View key={`${item.label}-${i}`} className="flex-row justify-between py-xs">
+              <Text className="text-bodySmall text-text-secondary">{item.label}</Text>
+              <Text className="text-bodySmall text-text-primary">{fmtMoney(item.amount)}</Text>
+            </View>
+          ))}
+          {estimate.surgeMultiplier > 1 && (
+            <View className="flex-row justify-between py-xs">
+              <Text className="text-bodySmall text-brand-accent">
+                Surge ({estimate.surgeMultiplier.toFixed(1)}x)
+              </Text>
+              <Text className="text-bodySmall text-brand-accent">included</Text>
+            </View>
+          )}
+          {promoDiscount > 0 && (
+            <View className="flex-row justify-between py-xs">
+              <Text className="text-bodySmall text-brand-secondary">Promo discount</Text>
+              <Text className="text-bodySmall text-brand-secondary">-{fmtMoney(promoDiscount)}</Text>
+            </View>
+          )}
+          <View className="border-t border-border mt-sm pt-sm flex-row justify-between">
+            <Text className="text-body text-text-primary">Total</Text>
+            <Text className="text-body text-text-primary">{fmtMoney(total)}</Text>
+          </View>
+        </View>
+      )}
+
+      {error && (
+        <View className="bg-brand-danger/10 rounded-lg px-md py-md mb-md">
+          <Text className="text-bodySmall text-brand-danger">{error}</Text>
+        </View>
+      )}
+
+      <TouchableOpacity
+        className={`rounded-md py-lg items-center ${submitting ? 'bg-brand-primaryDark' : 'bg-brand-primary'}`}
+        onPress={onConfirm}
+        disabled={submitting || !estimate}
+        activeOpacity={0.85}
+      >
+        {submitting ? (
+          <ActivityIndicator color="#FFFFFF" />
+        ) : (
+          <Text className="text-button text-text-inverse">
+            {estimate ? `Confirm ride · ${fmtMoney(total)}` : 'Confirm ride'}
+          </Text>
+        )}
+      </TouchableOpacity>
+    </ScrollView>
+  );
+}

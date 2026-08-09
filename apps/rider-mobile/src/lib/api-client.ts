@@ -122,10 +122,15 @@ export async function apiRequest<T = unknown>(
 
   const url = `${BASE_URL}/api/v1${path}`;
 
+  // Only send Content-Type when there IS a body — Fastify rejects
+  // "Body cannot be empty when content-type is set to application/json"
+  // on bodyless POSTs (e.g. negotiation withdraw).
+  const bodyPayload: string | null = body !== null ? JSON.stringify(body) : null;
+
   const reqHeaders: Record<string, string> = {
-    'Content-Type': 'application/json',
     ...headers,
   };
+  if (bodyPayload !== null) reqHeaders['Content-Type'] = 'application/json';
 
   if (!noAuth) {
     const token = await getAccessToken();
@@ -136,8 +141,6 @@ export async function apiRequest<T = unknown>(
 
   // First attempt. Use null (not undefined) for body so the fetch signature
   // is satisfied under exactOptionalPropertyTypes (BodyInit | null).
-  const bodyPayload: string | null = body !== null ? JSON.stringify(body) : null;
-
   let res = await fetch(url, {
     method,
     headers: reqHeaders,

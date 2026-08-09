@@ -1,0 +1,261 @@
+/**
+ * LocationSearchSheet.tsx — Location search bottom sheet (template R-007).
+ *
+ * Full-screen modal used by the booking flow to set pickup and destination.
+ * Forward-geocodes the active field via Photon (GET /maps/geocode) with a
+ * debounce, and offers recent destinations as a no-typing shortcut. Selecting
+ * a result (or a recent) calls onPick with the resolved coordinates.
+ */
+
+import { useEffect, useRef, useState } from 'react';
+import {
+  View,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  Modal,
+  ActivityIndicator,
+  KeyboardAvoidingView,
+  Platform,
+} from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import { apiRequest } from '../../lib/api-client';
+
+export interface LocationSelection {
+  latitude: number;
+  longitude: number;
+  address: string;
+}
+
+export type LocationField = 'pickup' | 'destination';
+
+interface GeocodeHit {
+  geometry: { type: string; coordinates: [number, number] };
+  properties: { name: string; city?: string; state?: string; country?: string };
+}
+
+interface GeocodeResponse {
+  query: string;
+  hits: GeocodeHit[];
+}
+
+/** Recent destinations shortcut (template R1). */
+const RECENT_DESTINATIONS: LocationSelection[] = [
+  { address: 'JFK International Airport', latitude: 40.6413, longitude: -73.7781 },
+  { address: 'Westfield World Trade Center', latitude: 40.7069, longitude: -74.0113 },
+  { address: 'Columbia University', latitude: 40.8075, longitude: -73.9626 },
+];
+
+function hitToSelection(hit: GeocodeHit): LocationSelection {
+  const [lng, lat] = hit.geometry.coordinates;
+  const parts = [hit.properties.name, hit.properties.city, hit.properties.country].filter(
+    (p): p is string => Boolean(p),
+  );
+  return { latitude: lat, longitude: lng, address: parts.join(', ') };
+}
+
+interface LocationSearchSheetProps {
+  visible: boolean;
+  /** Which field is being edited / will receive the next selection. */
+  target: LocationField;
+  initialPickup: { latitude: number; longitude: number; address?: string } | null;
+  initialDestination: { latitude: number; longitude: number; address?: string } | null;
+  onPick: (field: LocationField, loc: LocationSelection) => void;
+  onClose: () => void;
+}
+
+export default function LocationSearchSheet({
+  visible,
+  target,
+  initialPickup,
+  initialDestination,
+  onPick,
+  onClose,
+}: LocationSearchSheetProps) {
+  const [pickupText, setPickupText] = useState(initialPickup?.address ?? '');
+  const [destText, setDestText] = useState(initialDestination?.address ?? '');
+  const [active, setActive] = useState<LocationField>(target);
+  const [results, setResults] = useState<LocationSelection[]>([]);
+  const [searching, setSearching] = useState(false);
+  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Re-sync when the sheet is re-opened with a different target / values.
+  useEffect(() => {
+    if (visible) {
+      setActive(target);
+      setPickupText(initialPickup?.address ?? '');
+      setDestText(initialDestination?.address ?? '');
+      setResults([]);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visible, target]);
+
+  const query = active === 'pickup' ? pickupText : destText;
+
+  // Debounced forward geocode of the active field.
+  useEffect(() => {
+    if (!visible) return;
+    if (debounceRef.current) clearTimeout(debounceRef.current);
+
+    if (query.trim().length < 2) {
+      setResults([]);
+      setSearching(false);
+      return;
+    }
+
+    setSearching(true);
+    debounceRef.current = setTimeout(async () => {
+      try {
+        const res = await apiRequest<GeocodeResponse>(
+          `/maps/geocode?q=${encodeURIComponent(query.trim())}&limit=6`,
+          { method: 'GET' },
+        );
+        setResults((res.data.hits ?? []).map(hitToSelection));
+      } catch {
+        setResults([]);
+      } finally {
+        setSearching(false);
+      }
+    }, 350);
+
+    return () => {
+      if (debounceRef.current) clearTimeout(debounceRef.current);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [query, active, visible]);
+
+  const handleSelect = (loc: LocationSelection) => {
+    if (active === 'pickup') setPickupText(loc.address);
+    else setDestText(loc.address);
+    onPick(active, loc);
+    // Selecting a destination completes the route — dismiss the sheet so the
+    // rider lands back on the booking flow ready to continue.
+    if (active === 'destination') onClose();
+  };
+
+  const focusField = (field: LocationField) => {
+    setActive(field);
+    setResults([]);
+  };
+
+  const showRecents = active === 'destination' && query.trim().length < 2;
+
+  return (
+    <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
+      <KeyboardAvoidingView
+        className="flex-1"
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      >
+        <View className="flex-1 bg-surface-background pt-3xl">
+          {/* Header */}
+          <View className="flex-row items-center px-lg pb-md">
+            <TouchableOpacity
+              className="w-10 h-10 rounded-full bg-surface-input items-center justify-center"
+              onPress={onClose}
+              activeOpacity={0.7}
+            >
+              <Ionicons name="arrow-back" size={20} color="#0F172A" />
+            </TouchableOpacity>
+            <Text className="flex-1 ml-md text-heading3 text-text-primary">Set locations</Text>
+          </View>
+
+          {/* Inputs */}
+          <View className="px-lg pb-md">
+            <View className="bg-surface-card rounded-lg border border-border p-md">
+              <View className="flex-row items-center py-sm">
+                <View className="w-6 items-center mr-md">
+                  <View className="w-2.5 h-2.5 rounded-full bg-brand-primary" />
+                </View>
+                <TextInput
+                  className="flex-1 text-body text-text-primary"
+                  placeholder="Pickup location"
+                  placeholderTextColor="#94A3B8"
+                  value={pickupText}
+                  onChangeText={setPickupText}
+                  onFocus={() => focusField('pickup')}
+                />
+              </View>
+
+              <View className="ml-3 border-b border-border" />
+
+              <View className="flex-row items-center py-sm">
+                <View className="w-6 items-center mr-md">
+                  <View className="w-2.5 h-2.5 rounded-sm bg-brand-danger" />
+                </View>
+                <TextInput
+                  className="flex-1 text-body text-text-primary"
+                  placeholder="Where to?"
+                  placeholderTextColor="#94A3B8"
+                  value={destText}
+                  onChangeText={setDestText}
+                  onFocus={() => focusField('destination')}
+                />
+              </View>
+            </View>
+          </View>
+
+          {/* Results */}
+          <View className="flex-1 px-lg">
+            {searching ? (
+              <View className="items-center py-2xl">
+                <ActivityIndicator color="#0EA5E9" />
+                <Text className="text-caption text-text-tertiary mt-md">Searching places…</Text>
+              </View>
+            ) : showRecents ? (
+              <View>
+                <Text className="text-overline text-text-tertiary mb-sm">RECENT</Text>
+                {RECENT_DESTINATIONS.map((loc) => (
+                  <TouchableOpacity
+                    key={loc.address}
+                    className="flex-row items-center py-md border-b border-border"
+                    onPress={() => handleSelect(loc)}
+                    activeOpacity={0.7}
+                  >
+                    <View className="w-9 h-9 rounded-full bg-surface-input items-center justify-center mr-md">
+                      <Ionicons name="time-outline" size={18} color="#0EA5E9" />
+                    </View>
+                    <Text className="flex-1 text-body text-text-primary" numberOfLines={1}>
+                      {loc.address}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+            ) : results.length > 0 ? (
+              <View>
+                {results.map((loc, i) => (
+                  <TouchableOpacity
+                    key={`${loc.latitude}-${loc.longitude}-${i}`}
+                    className="flex-row items-center py-md border-b border-border"
+                    onPress={() => handleSelect(loc)}
+                    activeOpacity={0.7}
+                  >
+                    <View className="w-9 h-9 rounded-full bg-surface-input items-center justify-center mr-md">
+                      <Ionicons name="location-outline" size={18} color="#0EA5E9" />
+                    </View>
+                    <Text className="flex-1 text-body text-text-primary" numberOfLines={2}>
+                      {loc.address}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+            ) : query.trim().length >= 2 ? (
+              <View className="items-center py-2xl">
+                <Ionicons name="search-outline" size={32} color="#CBD5E1" />
+                <Text className="text-bodySmall text-text-tertiary mt-md">
+                  No places found for “{query.trim()}”
+                </Text>
+              </View>
+            ) : (
+              <View className="items-center py-2xl">
+                <Ionicons name="search-outline" size={32} color="#CBD5E1" />
+                <Text className="text-bodySmall text-text-tertiary mt-md">
+                  Search for an address or place
+                </Text>
+              </View>
+            )}
+          </View>
+        </View>
+      </KeyboardAvoidingView>
+    </Modal>
+  );
+}

@@ -130,9 +130,15 @@ export default function LocationSearchSheet({
     if (active === 'pickup') setPickupText(loc.address);
     else setDestText(loc.address);
     onPick(active, loc);
+    // Picking a PICKUP advances to the destination field so the rider flows
+    // naturally through the sheet (pickup → destination → dismiss).
+    if (active === 'pickup') {
+      focusField('destination');
+      return;
+    }
     // Selecting a destination completes the route — dismiss the sheet so the
     // rider lands back on the booking flow ready to continue.
-    if (active === 'destination') onClose();
+    onClose();
   };
 
   const focusField = (field: LocationField) => {

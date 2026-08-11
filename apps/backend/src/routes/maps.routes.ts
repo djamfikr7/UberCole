@@ -23,6 +23,7 @@ const geocodeQuerySchema = {
     lon: { type: 'number', description: 'Longitude for reverse geocoding' },
     limit: { type: 'integer', minimum: 1, maximum: 20, default: 5 },
     lang: { type: 'string', default: 'en' },
+    countrycode: { type: 'string', maxLength: 10, description: 'ISO country filter (default dz — Algeria-first)' },
     reverse: { type: 'string', enum: ['0', '1', 'false', 'true'], default: '0' },
   },
 };
@@ -48,12 +49,13 @@ export const mapsRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       },
     },
     async (request, reply) => {
-      const { q, lat, lon, limit, lang, reverse } = request.query as {
+      const { q, lat, lon, limit, lang, countrycode, reverse } = request.query as {
         q?: string;
         lat?: number;
         lon?: number;
         limit?: number;
         lang?: string;
+        countrycode?: string;
         reverse?: string;
       };
 
@@ -72,7 +74,7 @@ export const mapsRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
           return reply.status(400).send({ error: 'q (search query) is required for forward geocoding' });
         }
 
-        const result = await forwardGeocode(q, { limit, lang });
+        const result = await forwardGeocode(q, { limit, lang, countrycode });
         return reply.send({
           query: result.query,
           hits: result.hits,

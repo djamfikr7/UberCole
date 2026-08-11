@@ -155,21 +155,36 @@ async function fetchPhotonFeatures(
 
 /**
  * Forward geocode: free-text address → sorted list of GeoFeature hits.
- * Respects `limit` (default 5) and `lang` (default 'en').
+ * Respects `limit` (default 5), `lang` (default 'en') and `countrycode`
+ * (default: 'dz' — Algeria-first, per the market; falls back to a global
+ * search when the filtered query has zero hits, so international lookups
+ * still resolve).
  */
 export async function forwardGeocode(
   query: string,
-  opts: { limit?: number; lang?: string; layer?: string } = {},
+  opts: { limit?: number; lang?: string; layer?: string; countrycode?: string } = {},
 ): Promise<GeocodeResult> {
-  const { limit = 5, lang = 'en', layer } = opts;
-  const params = new URLSearchParams({ q: query, limit: String(limit), lang });
-  if (layer) params.set('layer', layer);
+  const { limit = 5, lang = 'en', layer, countrycode } = opts;
+  const cc = countrycode ?? process.env.GEOCOUNTRY ?? 'dz';
+
+  const fetchHits = (params: URLSearchParams) =>
+    fetchPhotonFeatures((base) =>
+      base === PHOTON_FALLBACK_URL ? `/api?${params}` : `/api/1/lookup?${params}`,
+    );
 
   let features: z.infer<typeof photonResponseSchema>['features'];
   try {
-    features = await fetchPhotonFeatures((base) =>
-      base === PHOTON_FALLBACK_URL ? `/api?${params}` : `/api/1/lookup?${params}`,
-    );
+    const params = new URLSearchParams({ q: query, limit: String(limit), lang });
+    if (layer) params.set('layer', layer);
+    if (cc) params.set('countrycode', cc);
+    features = await fetchHits(params);
+    // Algeria-first: empty country-filtered result → retry without the filter
+    // so non-Algerian addresses still resolve.
+    if (features.length === 0 && cc) {
+      const globalParams = new URLSearchParams({ q: query, limit: String(limit), lang });
+      if (layer) globalParams.set('layer', layer);
+      features = await fetchHits(globalParams);
+    }
   } catch (err) {
     // Both Photon instances down (or circuit open) — degrade to an empty hit
     // list instead of failing the request (ResilienceAudit #18). Reverse

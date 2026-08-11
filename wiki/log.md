@@ -716,3 +716,27 @@ Previously required a manual `psql` step + `read -r` pause. Now:
 - Admin.md — full API table with all endpoints
 - Analytics.md — KPI endpoint docs + frontend reference
 - Roadmap.md — all V1 items checked off (Promotions, Pricing, Admin, Analytics)
+
+---
+
+## 2026-08-11 — Quest: G1 settlement engine + admin capability gaps + resilience hardening + G2–G7
+
+**Summary:** Closed every open gap from the GapAnalysis in priority order, using parallel agentic harnesses (3 agents: backend resilience, client resilience, admin backend gaps) alongside the main critical path (G1). E2E suite grew from 59 → 121 checks, all green.
+
+**G1 Settlement Engine (CRITICAL):**
+- `settlement.service.ts` — idempotent settleDelivery (settledAt claim guard), merchant/courier wallet splits + platform commission, MerchantOrder → DELIVERED
+- `settlement.routes.ts` — merchant ledger, payout lifecycle (request → admin confirm/reject → wallet debit), settlement overview/ledger, COD pay-sender, merchant registry + suspend + commission
+- Migration `20260811110514_settlement_engine`; merchant-mobile Wallet tab (balance/payout/history, AR/EN/FR); admin-web Settlements / Payouts / Merchants pages + Finance sidebar (Payments now reachable — was a dead nav)
+- E2E Part E: 21 checks (split math, idempotency, wallet credits, payout lifecycle, COD obligations)
+
+**Admin capability gaps (backend + UI):** verification revoke + merchant-doc queue; broadcast cityId targeting + 500 fan-out cap; pricing rule DELETE; admin trip detail; driver performance scorecard (earnings/tripStats/recentTrips); user TEMPORARY/PERMANENT suspension + lift + ban/unban UI; audit-log date filters; trips page manual dispatch override (assign modal + cancel). Migration `20260811112157_admin_verification_city_suspension`.
+
+**Resilience hardening (wiki/ResilienceAudit.md top-15):** process-level unhandledRejection/uncaughtException guards; every socket handler try/catch + driver:location throttle; Redis commandTimeout + fail-open idempotency/feature-flags; .catch() on all fire-and-forget notifications; circuit breakers wired into maps (photon/osrm); haversine route fallback + degraded geocode; upstream-safe maps error envelope; Prisma connection_limit=10; client fetch timeouts + GET retry w/ backoff+jitter + single-flight refresh + JSON guards in all 5 apps; driver-store socket dedupe/backoff/cap + logout disconnect; dispatcher poll backoff + socket caps.
+
+**G2 Push:** device-token register/delete + prefs GET/PUT; FCM legacy-HTTP adapter (real send when key present, else SKIPPED trail rows); flag/pref/mutedTypes gating; NotificationDelivery trail; token wiring in all 3 mobile apps; rider settings channel toggles. Part F.
+**G6 Chat:** emitToTripRoom bridge (REST → socket), rider/driver chat screens join trip rooms (poll fallback). Part G.
+**G3 Analytics:** batch ingest + admin events list/counts/filters; server hooks (login_success, trip_requested); admin Events panel. Part H.
+**G4 Parking zones:** CRUD + GeoJSON validation + point-in-polygon unlock enforcement (lenient when no zones). Part I.
+**G7 Rehydration:** trip-store snapshot + server reconcile on app start.
+
+**Verification:** G1 smoke 16/16; live G2/G6/G3 probes; full E2E 121/121 (Parts A–I + stress); backend + all app typechecks clean. Commits `d7cf8f1` (G1+admin+resilience) + `5fdff4d` (G2–G7), pushed to origin.

@@ -71,6 +71,7 @@ function createMockPrisma(overrides: {
       ),
       update: vi.fn().mockResolvedValue({ ...defaultTrip, ...overrides.trip }),
       updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      count: vi.fn().mockResolvedValue(0),
     },
     payment: {
       findUnique: vi.fn().mockImplementation((args: { where: { tripId: string } }) => {
@@ -102,6 +103,11 @@ function createMockPrisma(overrides: {
     driverProfile: {
       findUnique: vi.fn().mockResolvedValue({ id: 'driver-1', userId: 'driver-user-1' }),
       update: vi.fn().mockResolvedValue({}),
+    },
+    // Loyalty tier lookup (P04 driver bonus wiring inside chargeTrip)
+    loyaltyTier: {
+      findMany: vi.fn().mockResolvedValue([]),
+      upsert: vi.fn().mockResolvedValue({}),
     },
     $transaction: vi.fn().mockImplementation(async (fn: any) => {
       // For simple mock, just call the function with the same prisma-like object

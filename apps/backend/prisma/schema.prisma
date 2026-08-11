@@ -662,6 +662,8 @@ model Rating {
   
   score       Int      @db.SmallInt  // 1-5
   comment     String?
+  flagged     Boolean  @default(false) // admin moderation
+  flaggedAt   DateTime?
   
   createdAt   DateTime @default(now())
 
@@ -1210,6 +1212,17 @@ model MerchantOrder {
 
   @@index([merchantId, status])
   @@index([userId, createdAt])
+}
+
+// ─── Platform settings (admin) ──────────────────────────────
+model PlatformSetting {
+  id        String   @id @default(cuid())
+  key       String   @unique
+  value     Json
+  updatedAt DateTime @updatedAt
+  updatedBy String?
+
+  @@index([key])
 }
 
 // ─── Fleet Scooters (ADR-0019) ─────────────────────────────

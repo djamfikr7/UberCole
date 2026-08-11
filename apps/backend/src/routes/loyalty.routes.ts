@@ -100,6 +100,16 @@ export async function computeUserTier(
     if (qualifies && order.indexOf(c.tier) >= order.indexOf(best.tier)) best = c;
   }
 
+  // Defensive: if the config table is empty (seed failure/race) never crash —
+  // fall back to a zero-benefit BRONZE so pricing/payments keep working.
+  if (!best) {
+    return {
+      tier: 'BRONZE',
+      benefits: { feeReductionPct: 0, maxTripDistanceKm: 30, heatmapAccess: false, rewardPct: 0 },
+      stats,
+    };
+  }
+
   return {
     tier: best.tier,
     benefits: {

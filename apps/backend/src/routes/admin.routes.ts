@@ -716,4 +716,143 @@ export const adminRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
       },
     });
   });
-};
+
+  // GET /admin/payments — payment ledger (status filter + pagination)
+  fastify.get('/payments', { preHandler: [authorize(['ADMIN'])] }, async (request, reply) => {
+    const query = request.query as { status?: string; page?: string; limit?: string };
+    const page = Math.max(parseInt(query.page ?? '1', 10) || 1, 1);
+    const limit = Math.min(parseInt(query.limit ?? '20', 10) || 20, 100);
+    const where: Record<string, unknown> = {};
+    if (query.status && query.status !== 'all') where.status = query.status;
+    const [payments, total] = await Promise.all([
+      prisma.payment.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        skip: (page - 1) * limit,
+        take: limit,
+        include: {
+          trip: { select: { id: true, pickupAddress: true, destinationAddress: true, fareFinal: true, status: true, rider: { select: { fullName: true, phone: true } } } },
+        },
+      }),
+      prisma.payment.count({ where }),
+    ]);
+    return reply.send({ payments, pagination: { page, limit, total, pages: Math.ceil(total / limit) } });
+  });
+
+  // POST /admin/payments/:id/refund — refund a payment (wallet credit for WALLET)
+  fastify.post('/payments/:id/refund', { preHandler: [authorize(['ADMIN'])] }, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const payment = await prisma.payment.findUnique({ where: { id } });
+    if (!payment) return reply.status(404).send({ error: 'NOT_FOUND', message: 'Payment not found' });
+    const { refundTrip } = await import('../services/payments.service.js');
+    const result = await refundTrip(prisma, payment.tripId);
+    if (!result.refunded) {
+      return reply.status(409).send({ error: 'REFUND_FAILED', message: result.error ?? 'Refund failed' });
+    }
+    await prisma.auditLog.create({
+      data: {
+        adminId: (request as unknown as { user: { userId: string } }).user.userId,
+        action: 'REFUND_PAYMENT',
+        resource: 'Payment',
+        resourceId: id,
+        changes: { amount: Number(payment.amount) },
+      },
+    });
+    return reply.send({ refunded: true });
+  });
+
+  // GET /admin/ratings — ratings moderation feed (maxStars / flagged filters)
+  fastify.get('/ratings', { preHandler: [authorize(['ADMIN'])] }, async (request, reply) => {
+    const query = request.query as { maxStars?: string; flagged?: string; page?: string; limit?: string };
+    const where: Record<string, unknown> = {};
+    if (query.maxStars) where.score = { lte: parseInt(query.maxStars, 10) };
+    if (query.flagged === 'true') where.flagged = true;
+    const limit = Math.min(parseInt(query.limit ?? '50', 10) || 50, 100);
+    const ratings = await prisma.rating.findMany({
+      where,
+      orderBy: { createdAt: 'desc' },
+      take: limit,
+      include: {
+        fromUser: { select: { fullName: true, role: true } },
+        toUser: { select: { fullName: true } },
+        trip: { select: { pickupAddress: true, destinationAddress: true } },
+      },
+    });
+    return reply.send({
+      ratings: ratings.map((r) => ({
+        id: r.id,
+        stars: r.score,
+        comment: r.comment,
+        flagged: r.flagged,
+        createdAt: r.createdAt,
+        fromUser: r.fromUser,
+        toUser: r.toUser,
+        trip: r.trip,
+      })),
+    });
+  });
+
+  // POST /admin/ratings/:id/flag — flag an inappropriate review
+  fastify.post('/ratings/:id/flag', { preHandler: [authorize(['ADMIN'])] }, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const rating = await prisma.rating.findUnique({ where: { id } });
+    if (!rating) return reply.status(404).send({ error: 'NOT_FOUND', message: 'Rating not found' });
+    const updated = await prisma.rating.update({ where: { id }, data: { flagged: true, flaggedAt: new Date() } });
+    return reply.send({ rating: updated });
+  });
+
+  // DELETE /admin/ratings/:id — remove an inappropriate review
+  fastify.delete('/ratings/:id', { preHandler: [authorize(['ADMIN'])] }, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    await prisma.rating.delete({ where: { id } }).catch(() => {
+      throw new (require('../utils/app-error.js').AppError)('NOT_FOUND', 'Rating not found', 404);
+    });
+    return reply.send({ deleted: true });
+  });
+
+  // GET /admin/settings — platform settings (defaults merged with stored overrides)
+  fastify.get('/settings', { preHandler: [authorize(['ADMIN'])] }, async (_request, reply) => {
+    const DEFAULTS: Record<string, unknown> = {
+      commissionRate: 20,
+      maxCancellationPerDay: 3,
+      driverPayoutDay: 'THURSDAY',
+      maintenanceMode: false,
+      supportEmail: 'support@ubercole.dz',
+      supportPhone: '+213-555-000-000',
+      currency: 'DZD',
+      timezone: 'Africa/Algiers',
+    };
+    const rows = await prisma.platformSetting.findMany();
+    const stored: Record<string, unknown> = {};
+    for (const r of rows) stored[r.key] = r.value;
+    return reply.send({ settings: { ...DEFAULTS, ...stored } });
+  });
+
+  // PUT /admin/settings — persist platform settings (upsert per key)
+  fastify.put('/settings', { preHandler: [authorize(['ADMIN'])] }, async (request, reply) => {
+    const body = (request.body ?? {}) as Record<string, unknown>;
+    const { userId } = (request as unknown as { user: { userId: string } }).user;
+    const keys = Object.keys(body);
+    if (keys.length === 0) return reply.status(400).send({ error: 'VALIDATION_ERROR', message: 'Empty settings payload' });
+    await Promise.all(
+      keys.map((k) =>
+        prisma.platformSetting.upsert({
+          where: { key: k },
+          update: { value: body[k] as object, updatedBy: userId },
+          create: { key: k, value: body[k] as object, updatedBy: userId },
+        }),
+      ),
+    );
+    await prisma.auditLog.create({
+      data: {
+        adminId: userId,
+        action: 'UPDATE_SETTINGS',
+        resource: 'PlatformSetting',
+        resourceId: 'settings',
+        changes: { keys },
+      },
+    });
+    return reply.send({ saved: true, keys });
+  });
+}
+

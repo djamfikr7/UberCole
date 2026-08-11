@@ -208,6 +208,9 @@ export function MapView(props: MapViewProps) {
     }
 
     setMap(m);
+    // Debug affordance: expose the instance on the container so browser probes
+    // can inspect source/layer state without touching the bundle.
+    (containerRef.current as unknown as { __maplibreMap?: maplibregl.Map }).__maplibreMap = m;
 
     // Keep the canvas sized to the container (tab switches / layout shifts).
     let ro: ResizeObserver | undefined;
@@ -378,24 +381,25 @@ export function Polyline(props: PolylineProps) {
     const coords: [number, number][] = (coordinates ?? []).map((c) => [c.longitude, c.latitude]);
 
     let cancelled = false;
+    let poll: ReturnType<typeof setInterval> | undefined;
+    let bail: ReturnType<typeof setTimeout> | undefined;
 
+    // Idempotent draw: drop any previous layer/source, then add fresh ones so
+    // the LATEST coordinates always end up rendered. Safe across effect
+    // re-runs, style reloads and map remounts.
     const apply = () => {
-      if (cancelled) return;
-      const data: GeoJSON.Feature | GeoJSON.FeatureCollection =
-        coords.length >= 2
-          ? {
-              type: 'Feature',
-              properties: {},
-              geometry: { type: 'LineString', coordinates: coords },
-            }
-          : { type: 'FeatureCollection', features: [] };
-
-      const existing = map.getSource(sourceId) as maplibregl.GeoJSONSource | undefined;
-      if (existing) {
-        existing.setData(data);
-        map.setPaintProperty(layerId, 'line-color', color);
-        map.setPaintProperty(layerId, 'line-width', width);
-      } else {
+      if (cancelled || !map.isStyleLoaded()) return false;
+      try {
+        if (map.getLayer(layerId)) map.removeLayer(layerId);
+        if (map.getSource(sourceId)) map.removeSource(sourceId);
+        const data: GeoJSON.Feature | GeoJSON.FeatureCollection =
+          coords.length >= 2
+            ? {
+                type: 'Feature',
+                properties: {},
+                geometry: { type: 'LineString', coordinates: coords },
+              }
+            : { type: 'FeatureCollection', features: [] };
         map.addSource(sourceId, { type: 'geojson', data });
         map.addLayer({
           id: layerId,
@@ -404,14 +408,47 @@ export function Polyline(props: PolylineProps) {
           layout: { 'line-join': 'round', 'line-cap': 'round' },
           paint: { 'line-color': color, 'line-width': width, 'line-opacity': 0.9 },
         });
+        return true;
+      } catch {
+        return false;
       }
     };
 
-    if (map.isStyleLoaded()) apply();
-    else map.once('load', apply);
+    const stopPolling = () => {
+      if (poll) {
+        clearInterval(poll);
+        poll = undefined;
+      }
+      if (bail) {
+        clearTimeout(bail);
+        bail = undefined;
+      }
+    };
+
+    const tryApply = () => {
+      if (apply()) {
+        stopPolling();
+        return true;
+      }
+      return false;
+    };
+
+    if (!tryApply()) {
+      // Style still loading. Wait for 'load' AND poll as a fallback: a re-run
+      // that lands after 'load' already fired (or on a re-created map whose
+      // style failed mid-flight) would otherwise never draw the line.
+      map.once('load', () => {
+        if (!cancelled) tryApply();
+      });
+      poll = setInterval(() => {
+        if (!cancelled) tryApply();
+      }, 300);
+      bail = setTimeout(stopPolling, 15000);
+    }
 
     return () => {
       cancelled = true;
+      stopPolling();
       // When the parent MapView unmounts it calls map.remove(), which tears
       // down the style (_style becomes undefined) before this child cleanup
       // runs. getLayer() would then throw — guard it. Nothing to clean up in

@@ -182,7 +182,20 @@ export function DispatchMap({ trips, selectedTripId }: DispatchMapProps) {
 
     const drawLine = (coords: LngLat[], lineColor: string) => {
       if (!map.isStyleLoaded()) {
+        // Style still loading — wait for 'load' AND poll as a fallback: a call
+        // that lands after 'load' already fired would otherwise never draw.
         map.once('load', () => drawLine(coords, lineColor));
+        let attempts = 0;
+        const poll = setInterval(() => {
+          if (attempts++ > 50) {
+            clearInterval(poll);
+            return;
+          }
+          if (map.isStyleLoaded()) {
+            clearInterval(poll);
+            drawLine(coords, lineColor);
+          }
+        }, 300);
         return;
       }
       ensureRouteLayer(map);

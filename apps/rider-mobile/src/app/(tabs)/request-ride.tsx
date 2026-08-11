@@ -198,6 +198,10 @@ export default function RequestRideScreen() {
 
   // Route geometry for the map polyline (decoded from /maps/route).
   const [routeCoords, setRouteCoords] = useState<LatLng[]>([]);
+  // Signature of the last-committed route — avoids re-setting a new array
+  // identity (and thus re-running the map polyline effect) when a refinement
+  // re-renders the screen with an identical route.
+  const routeSigRef = useRef('');
 
   const hasLocations = pickup !== null && dropoff !== null;
   const selectedEstimate = estimates[vehicleType];
@@ -252,6 +256,7 @@ export default function RequestRideScreen() {
   useEffect(() => {
     let cancelled = false;
     if (!pickup || !dropoff) {
+      routeSigRef.current = '';
       setRouteCoords([]);
       return;
     }
@@ -261,6 +266,12 @@ export default function RequestRideScreen() {
       { latitude: from.latitude, longitude: from.longitude },
       { latitude: to.latitude, longitude: to.longitude },
     ];
+    const commit = (coords: LatLng[]) => {
+      const sig = coords.map((c) => `${c.latitude.toFixed(5)},${c.longitude.toFixed(5)}`).join('|');
+      if (routeSigRef.current === sig) return;
+      routeSigRef.current = sig;
+      setRouteCoords(coords);
+    };
     apiRequest<{ geometry?: string }>('/maps/route', {
       method: 'POST',
       body: {
@@ -274,13 +285,13 @@ export default function RequestRideScreen() {
         if (cancelled) return;
         if (res.ok && res.data.geometry) {
           const decoded = decodePolylineToLatLngs(res.data.geometry);
-          setRouteCoords(decoded.length >= 2 ? decoded : straightLine);
+          commit(decoded.length >= 2 ? decoded : straightLine);
         } else {
-          setRouteCoords(straightLine);
+          commit(straightLine);
         }
       })
       .catch(() => {
-        if (!cancelled) setRouteCoords(straightLine);
+        if (!cancelled) commit(straightLine);
       });
     return () => {
       cancelled = true;

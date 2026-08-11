@@ -15,6 +15,7 @@ import { calculateFareEstimate, haversineDistance } from '../services/pricing.se
 import { validatePromo, lockPromoForUser } from '../services/promotions.service.js';
 import { chargeTrip } from '../services/payments.service.js';
 import { checkAndApplyAutoSuspension } from '../services/driver-suspension.service.js';
+import { trackEvent } from '../services/analytics.service.js';
 import { notifyUser } from '../services/notification.service.js';
 import { registerDemand, removeDemand } from '../services/surge.service.js';
 import { computeUserTier } from './loyalty.routes.js';
@@ -192,6 +193,9 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
 
     // Register in surge demand geo set (removed when matching completes/cancels)
     void registerDemand(redis, trip.id, data.pickupLat, data.pickupLng);
+
+    // G3: server-side analytics
+    trackEvent(prisma, { userId: riderId, eventType: 'trip_requested', eventData: { vehicleType: data.vehicleType, fareEstimate: fareResult.fareEstimate }, platform: 'SERVER' });
 
     return reply.status(201).send({
       trip,

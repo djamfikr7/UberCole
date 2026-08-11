@@ -17,6 +17,7 @@ import argon2 from 'argon2';
 import crypto from 'crypto';
 import { logger } from '../utils/logger.js';
 import { ensureReferralCode, applyReferral } from '../services/referral.service.js';
+import { trackEvent } from '../services/analytics.service.js';
 
 // --- Validation Schemas ---
 
@@ -227,6 +228,9 @@ export const authRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
     });
 
     logger.info({ userId: user.id }, 'User logged in');
+
+    // G3: server-side analytics
+    trackEvent(prisma, { userId: user.id, eventType: 'login_success', eventData: { role: user.role }, platform: 'SERVER' });
 
     return reply.send({
       user: {

@@ -68,7 +68,7 @@ const BASE_URL =
 // Helpers
 // ---------------------------------------------------------------------------
 
-async function getAccessToken(): Promise<string | null> {
+export async function getAccessToken(): Promise<string | null> {
   return secureGet(TOKEN_KEY);
 }
 
@@ -87,6 +87,47 @@ export async function setTokens(
 export async function clearTokens(): Promise<void> {
   await secureDelete(TOKEN_KEY);
   await secureDelete(REFRESH_KEY);
+}
+
+// ---------------------------------------------------------------------------
+// G2: push device-token registration (fire-and-forget, non-fatal)
+// ---------------------------------------------------------------------------
+
+const DEVICE_ID_KEY = 'ubercole_device_id';
+
+async function getOrCreateDeviceId(): Promise<string> {
+  const existing = await secureGet(DEVICE_ID_KEY);
+  if (existing) return existing;
+  const id = `dev-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  await secureSet(DEVICE_ID_KEY, id);
+  return id;
+}
+
+/** Register this install's push token with the backend (G2). Never throws. */
+export async function registerDeviceToken(): Promise<void> {
+  try {
+    const token = await getOrCreateDeviceId();
+    await apiRequest('/notifications/device-token', {
+      method: 'POST',
+      body: { token, platform: Platform.OS === 'web' ? 'WEB' : Platform.OS.toUpperCase() },
+    });
+  } catch {
+    // Non-fatal: offline or backend down — retried on next login/restore.
+  }
+}
+
+/** Remove this install's push token on logout (G2). Never throws. */
+export async function unregisterDeviceToken(): Promise<void> {
+  try {
+    const token = await secureGet(DEVICE_ID_KEY);
+    if (!token) return;
+    await apiRequest('/notifications/device-token', {
+      method: 'DELETE',
+      body: { token },
+    });
+  } catch {
+    // Non-fatal.
+  }
 }
 
 // ---------------------------------------------------------------------------

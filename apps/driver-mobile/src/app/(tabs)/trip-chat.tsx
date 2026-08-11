@@ -23,8 +23,9 @@ import {
 } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
+import { io, type Socket } from 'socket.io-client';
 import { useI18n } from '@ubercole/shared';
-import { api } from '../../lib/api-client';
+import { api, getToken } from '../../lib/api-client';
 
 // ─── Backend shapes ──────────────────────────────────────────
 interface ChatMessage {
@@ -58,6 +59,7 @@ type CallPhase = 'IDLE' | 'RINGING' | 'ACTIVE' | 'ENDED';
 
 const POLL_MS = 4000;
 const CALL_POLL_MS = 2500;
+const SOCKET_URL = (process.env as Record<string, string>).EXPO_PUBLIC_SOCKET_URL || 'http://localhost:3002';
 
 export default function DriverTripChatScreen() {
   const { tripId: paramTripId } = useLocalSearchParams<{ tripId?: string }>();
@@ -131,6 +133,27 @@ export default function DriverTripChatScreen() {
     const timer = setInterval(() => void loadMessages(), POLL_MS);
     return () => clearInterval(timer);
   }, [loadMessages]);
+
+  // G6: realtime bridge — join the trip room, ingest socket messages instantly
+  // (polling above stays as the offline/fallback sync path)
+  useEffect(() => {
+    if (!tripId) return;
+    let socket: Socket | null = null;
+    let cancelled = false;
+    (async () => {
+      const token = await getToken();
+      if (!token || cancelled) return;
+      socket = io(SOCKET_URL, { transports: ['websocket'], auth: { token } });
+      socket.on('connect', () => socket?.emit('trip:join', tripId));
+      socket.on('message:new', (msg: ChatMessage) => {
+        setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
+      });
+    })();
+    return () => {
+      cancelled = true;
+      socket?.disconnect();
+    };
+  }, [tripId]);
 
   // ── Call state (poll while active) ─────────────────────────
   const loadCall = useCallback(async () => {

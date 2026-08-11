@@ -12,6 +12,7 @@
  * Localized AR/EN/FR via @ubercole/shared i18n.
  */
 
+import { useEffect } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
   View,
@@ -88,6 +89,12 @@ export default function HomeScreen() {
   const currentTrip = useTripStore((s) => s.currentTrip);
   const setPickup = useTripStore((s) => s.setPickup);
   const setDropoff = useTripStore((s) => s.setDropoff);
+  const rehydrateTrip = useTripStore((s) => s.rehydrateTrip);
+
+  // G7: restore the active-trip card after an app restart (snapshot + server truth)
+  useEffect(() => {
+    void rehydrateTrip();
+  }, [rehydrateTrip]);
 
   const hasActiveTrip =
     currentTrip &&

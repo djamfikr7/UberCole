@@ -17,6 +17,7 @@ import type { FastifyInstance, FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
 import { FeatureFlagService } from '../services/feature-flags.service.js';
 import { ConflictError } from '../utils/app-error.js';
+import { isPointInZone } from '../utils/geo.js';
 
 const PER_MINUTE_DZD = 25; // fleet pricing (wallet-only)
 const UNLOCK_FEE_DZD = 50;
@@ -28,6 +29,14 @@ const vehicleSchema = z.object({
   lng: z.number().min(-180).max(180).optional(),
   batteryLevel: z.number().int().min(0).max(100).optional(),
   cityId: z.string().optional(),
+});
+
+const parkingZoneSchema = z.object({
+  name: z.string().min(2).max(80),
+  cityId: z.string().optional().nullable(),
+  zoneGeo: z.string().min(10).max(50_000), // GeoJSON polygon
+  capacity: z.number().int().min(1).max(10_000).optional(),
+  isActive: z.boolean().optional(),
 });
 
 export const fleetRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) => {
@@ -91,6 +100,23 @@ export const fleetRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
       return reply.status(409).send({ error: 'VEHICLE_UNAVAILABLE', message: 'Vehicle not available' });
     }
 
+    // G4: parking-zone enforcement — when zones are configured, an available
+    // vehicle must sit inside an active zone to unlock (graceful: no zones ⇒
+    // legacy behavior preserved).
+    if (vehicle.lat != null && vehicle.lng != null) {
+      const zones = await prisma.parkingZone.findMany({ where: { isActive: true }, select: { id: true, zoneGeo: true } });
+      if (zones.length > 0) {
+        const inside = zones.filter((zone) => isPointInZone({ lat: vehicle.lat!, lng: vehicle.lng! }, zone.zoneGeo));
+        if (inside.length === 0) {
+          return reply.status(422).send({ error: 'OUTSIDE_PARKING_ZONE', message: 'Vehicle is outside an active parking zone' });
+        }
+        // Auto-tag the zone for inventory visibility
+        if (vehicle.parkingZoneId !== inside[0].id) {
+          await prisma.fleetVehicle.update({ where: { id }, data: { parkingZoneId: inside[0].id } });
+        }
+      }
+    }
+
     // Wallet-only: unlock fee charged instantly
     const wallet = await prisma.wallet.findUnique({ where: { userId } });
     if (!wallet || Number(wallet.balance) < UNLOCK_FEE_DZD) {
@@ -126,6 +152,61 @@ export const fleetRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
       });
     });
     return reply.status(201).send({ ride, unlockFee: UNLOCK_FEE_DZD, perMinute: PER_MINUTE_DZD });
+  });
+
+  // ── G4: parking zones ─────────────────────────────────────────
+  // GET /fleet/parking-zones — active zones (rider + admin visibility)
+  fastify.get('/fleet/parking-zones', { preHandler: [authenticate] }, async (_request, reply) => {
+    const zones = await prisma.parkingZone.findMany({
+      where: { isActive: true },
+      orderBy: { name: 'asc' },
+      take: 100,
+    });
+    return reply.send({ zones });
+  });
+
+  // POST /fleet/admin/parking-zones — create zone (admin)
+  fastify.post('/fleet/admin/parking-zones', { preHandler: [authorize(['ADMIN'])] }, async (request, reply) => {
+    const parse = parkingZoneSchema.safeParse(request.body);
+    if (!parse.success) {
+      return reply.status(400).send({ error: 'VALIDATION_ERROR', details: parse.error.flatten() });
+    }
+    // Validate the GeoJSON parses as a polygon before persisting
+    const probe = JSON.parse(parse.data.zoneGeo);
+    const geometry = probe?.type === 'Feature' ? probe.geometry : probe;
+    if (geometry?.type !== 'Polygon') {
+      return reply.status(400).send({ error: 'VALIDATION_ERROR', message: 'zoneGeo must be a GeoJSON Polygon' });
+    }
+    const zone = await prisma.parkingZone.create({
+      data: {
+        name: parse.data.name,
+        cityId: parse.data.cityId ?? null,
+        zoneGeo: parse.data.zoneGeo,
+        capacity: parse.data.capacity ?? 10,
+        isActive: parse.data.isActive ?? true,
+      },
+    });
+    return reply.status(201).send({ zone });
+  });
+
+  // PATCH /fleet/admin/parking-zones/:id — update zone (admin)
+  fastify.patch('/fleet/admin/parking-zones/:id', { preHandler: [authorize(['ADMIN'])] }, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const parse = parkingZoneSchema.partial().safeParse(request.body);
+    if (!parse.success) {
+      return reply.status(400).send({ error: 'VALIDATION_ERROR', details: parse.error.flatten() });
+    }
+    const zone = await prisma.parkingZone.update({ where: { id }, data: parse.data });
+    return reply.send({ zone });
+  });
+
+  // DELETE /fleet/admin/parking-zones/:id — remove zone (admin)
+  fastify.delete('/fleet/admin/parking-zones/:id', { preHandler: [authorize(['ADMIN'])] }, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    await prisma.parkingZone.delete({ where: { id } });
+    // Vehicles auto-tagged to the zone lose their tag
+    await prisma.fleetVehicle.updateMany({ where: { parkingZoneId: id }, data: { parkingZoneId: null } });
+    return reply.send({ deleted: true });
   });
 
   // GET /fleet/rides/active — rider's current ride

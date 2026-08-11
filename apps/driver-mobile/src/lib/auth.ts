@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { Platform } from 'react-native';
-import { api, ApiError } from './api-client';
+import { api, ApiError, registerDeviceToken, unregisterDeviceToken } from './api-client';
 import { disconnectDriverSocket } from '../store/driver-store';
 
 // Web-compatible secure storage
@@ -55,6 +55,7 @@ export const useAuth = create<AuthState>((set) => ({
       await secureSet('driver_access_token', res.accessToken);
       await secureSet('driver_refresh_token', res.refreshToken);
       set({ user: res.user, isLoading: false, isAuthenticating: false });
+      void registerDeviceToken(); // G2: push token
     } catch (e) {
       const msg = e instanceof ApiError ? e.message : 'Login failed';
       set({ isLoading: false, isAuthenticating: false, error: msg });
@@ -65,6 +66,7 @@ export const useAuth = create<AuthState>((set) => ({
   async logout() {
     // Call backend to revoke refresh token
     const refreshToken = await secureGet('driver_refresh_token');
+    void unregisterDeviceToken(); // G2: detach this install's push token
     try {
       await api.post('/api/v1/auth/logout', { refreshToken });
     } catch {
@@ -87,6 +89,7 @@ export const useAuth = create<AuthState>((set) => ({
       // Fetch real user profile from backend
       const res = await api.get<{ user: User }>('/api/v1/auth/me');
       set({ user: res.user, isLoading: false });
+      void registerDeviceToken(); // G2: re-attach this install's push token
     } catch {
       // Token invalid/expired — clear and show login
       await secureDelete('driver_access_token');

@@ -45,7 +45,7 @@ function refreshAccessToken(): Promise<string | null> {
   return refreshInFlight;
 }
 
-async function getToken(): Promise<string> {
+export async function getToken(): Promise<string> {
   if (typeof window !== 'undefined' && window.localStorage) {
     return localStorage.getItem('driver_access_token') ?? '';
   }
@@ -165,4 +165,60 @@ export const api = {
   get: <T>(p: string) => request<T>('GET', p),
   post: <T>(p: string, b?: unknown) => request<T>('POST', p, b),
   patch: <T>(p: string, b?: unknown) => request<T>('PATCH', p, b),
+  del: <T>(p: string, b?: unknown) => request<T>('DELETE', p, b),
 };
+
+// ---------------------------------------------------------------------------
+// G2: push device-token registration (fire-and-forget, non-fatal)
+// ---------------------------------------------------------------------------
+
+const DEVICE_ID_KEY = 'driver_device_id';
+
+async function secureRead(key: string): Promise<string | null> {
+  if (typeof window !== 'undefined' && window.localStorage) {
+    return localStorage.getItem(key);
+  }
+  const SecureStore = (await import('expo-secure-store')).default;
+  return SecureStore.getItemAsync(key);
+}
+
+async function secureWrite(key: string, value: string): Promise<void> {
+  if (typeof window !== 'undefined' && window.localStorage) {
+    localStorage.setItem(key, value);
+  } else {
+    const SecureStore = (await import('expo-secure-store')).default;
+    await SecureStore.setItemAsync(key, value);
+  }
+}
+
+async function getOrCreateDeviceId(): Promise<string> {
+  const existing = await secureRead(DEVICE_ID_KEY);
+  if (existing) return existing;
+  const id = `dev-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  await secureWrite(DEVICE_ID_KEY, id);
+  return id;
+}
+
+/** Register this install's push token with the backend (G2). Never throws. */
+export async function registerDeviceToken(): Promise<void> {
+  try {
+    const token = await getOrCreateDeviceId();
+    await api.post('/api/v1/notifications/device-token', {
+      token,
+      platform: typeof window !== 'undefined' && window.document ? 'WEB' : 'ANDROID',
+    });
+  } catch {
+    // Non-fatal: offline or backend down — retried on next login/restore.
+  }
+}
+
+/** Remove this install's push token on logout (G2). Never throws. */
+export async function unregisterDeviceToken(): Promise<void> {
+  try {
+    const token = await secureRead(DEVICE_ID_KEY);
+    if (!token) return;
+    await api.del('/api/v1/notifications/device-token', { token });
+  } catch {
+    // Non-fatal.
+  }
+}

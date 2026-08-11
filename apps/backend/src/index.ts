@@ -54,6 +54,7 @@ import { fleetRoutes } from './routes/fleet.routes.js';
 import { communicationsRoutes } from './routes/communications.routes.js';
 import { loyaltyRoutes } from './routes/loyalty.routes.js';
 import { settlementRoutes } from './routes/settlement.routes.js';
+import { analyticsRoutes } from './routes/analytics.routes.js';
 import { registerIdempotencyHook } from './utils/idempotency.js';
 import { AppError } from './utils/app-error.js';
 import { setupSocketHandlers } from './realtime/socket.handlers.js';
@@ -216,6 +217,7 @@ async function startServer() {
   await fastify.register(communicationsRoutes, { prefix: '/api/v1' });
   await fastify.register(loyaltyRoutes, { prefix: '/api/v1' });
   await fastify.register(settlementRoutes, { prefix: '/api/v1' });
+  await fastify.register(analyticsRoutes, { prefix: '/api/v1' });
 
   // --- Idempotency hook (Redis-backed, spec §26.3) ---
   registerIdempotencyHook(fastify, redis);
@@ -257,7 +259,7 @@ async function startServer() {
     maxHttpBufferSize: 1e6,
   });
   setupSocketHandlers(io, prisma, redis);
-  initNotificationService(io);
+  initNotificationService(io, redis);
   httpServer.listen(SOCKET_IO_PORT, () => {
     fastify.log.info(`🔌 Socket.IO realtime server on http://localhost:${SOCKET_IO_PORT}`);
   });

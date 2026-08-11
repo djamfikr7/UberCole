@@ -8,11 +8,13 @@
  */
 
 import { useState } from 'react';
-import { View, Text, TouchableOpacity, ScrollView } from 'react-native';
+import { View, Text, TouchableOpacity, ScrollView, Switch } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { LOCALE_NAMES, SUPPORTED_LOCALES, useI18n, type Locale } from '@ubercole/shared';
 import { useAuthStore } from '../../lib/auth';
+import { apiRequest } from '../../lib/api-client';
 
 interface Item {
   label: string;
@@ -63,6 +65,28 @@ export default function SettingsScreen() {
   const { t, locale, setLocale } = useI18n();
   const [confirming, setConfirming] = useState(false);
   const [note, setNote] = useState<string | null>(null);
+  const qc = useQueryClient();
+
+  // G2: notification channel preferences (push/sms/email)
+  const { data: prefs } = useQuery({
+    queryKey: ['notif-prefs'],
+    queryFn: async () =>
+      (
+        await apiRequest<{ preferences: { pushEnabled: boolean; smsEnabled: boolean; emailEnabled: boolean } }>(
+          '/notifications/preferences',
+        )
+      ).data.preferences,
+  });
+  const updatePrefs = useMutation({
+    mutationFn: (patch: Partial<Record<'pushEnabled' | 'smsEnabled' | 'emailEnabled', boolean>>) =>
+      apiRequest('/notifications/preferences', { method: 'PUT', body: patch }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['notif-prefs'] }),
+  });
+  const channelRows = [
+    { key: 'pushEnabled' as const, label: t('notif.push'), icon: 'notifications-outline' },
+    { key: 'smsEnabled' as const, label: t('notif.sms'), icon: 'chatbubble-ellipses-outline' },
+    { key: 'emailEnabled' as const, label: t('notif.email'), icon: 'mail-outline' },
+  ];
 
   const onItem = (item: Item) => {
     setNote(null);
@@ -124,6 +148,28 @@ export default function SettingsScreen() {
               </TouchableOpacity>
             ))}
           </View>
+        </View>
+      </View>
+
+      {/* G2: notification channel preferences */}
+      <View className="mb-lg">
+        <Text className="text-caption text-text-tertiary uppercase mb-sm">{t('notif.channels')}</Text>
+        <View className="bg-surface-card rounded-xl border border-border overflow-hidden">
+          {channelRows.map((c, i) => (
+            <View key={c.key} className={`flex-row items-center px-md py-md ${i > 0 ? 'border-t border-border' : ''}`}>
+              <View className="w-8 h-8 rounded-full items-center justify-center bg-surface-input mr-md">
+                <Ionicons name={c.icon as keyof typeof Ionicons.glyphMap} size={16} color="#475569" />
+              </View>
+              <Text className="flex-1 text-body text-text-primary">{c.label}</Text>
+              <Switch
+                value={prefs?.[c.key] ?? true}
+                onValueChange={(v) => updatePrefs.mutate({ [c.key]: v })}
+                trackColor={{ false: '#CBD5E1', true: '#0EA5E9' }}
+                thumbColor="#FFFFFF"
+                ios_backgroundColor="#CBD5E1"
+              />
+            </View>
+          ))}
         </View>
       </View>
 

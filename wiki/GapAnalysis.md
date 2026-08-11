@@ -50,28 +50,55 @@ Wallet tab (balance, revenue, payout request, history, ledger) + admin-web Settl
 Payouts / Merchants pages (sidebar Finance section). E2E Part E: 21 checks, all green
 (split math, wallet credits, idempotency, payout lifecycle, COD obligations).
 
-### G2 — Push notifications & channel preferences (MEDIUM)
+### G2 — Push notifications & channel preferences (MEDIUM) — ✅ IMPLEMENTED 2026-08-11
 `DeviceToken`, `NotificationPreference`, `NotificationDelivery` models exist (adopted from
-drift reconciliation) but are **unused**: no token registration endpoint, no FCM/SMS/email
+drift reconciliation) but were **unused**: no token registration endpoint, no FCM/SMS/email
 delivery. Flags `push/sms/email_notifications` exist. In-app notifications work only.
 
-### G3 — Analytics pipeline (MEDIUM)
-`AnalyticsEvent` model unused; frontend analytics (`packages/shared/analytics.ts`) is
+**Implementation**: `POST/DELETE /notifications/device-token`, `GET/PUT /notifications/preferences`;
+FCM legacy-HTTP adapter (real send when `FCM_SERVER_KEY` set, 5s timeout) + Twilio/SES stubs;
+channel delivery respects feature flags + user prefs + `mutedTypes` and writes `NotificationDelivery`
+rows (SENT/FAILED/SKIPPED + providerError); token registration wired into rider/driver/merchant
+apps (login/register/restore/logout); rider settings channel toggles (AR/EN/FR). E2E Part F (7 checks).
+
+### G3 — Analytics pipeline (MEDIUM) — ✅ IMPLEMENTED 2026-08-11
+`AnalyticsEvent` model was unused; frontend analytics (`packages/shared/analytics.ts`) is
 client-only. No server-side ingestion/dashboards beyond admin stats.
 
-### G4 — Fleet parking zones (MEDIUM)
+**Implementation**: `POST /analytics/events` (batch ingest ≤50, zod envelope) +
+`GET /admin/analytics/events` (list + type counts + filters); `analytics.service.ts`
+fire-and-forget recorder with server-side hooks (login_success, trip_requested); admin
+analytics page Events-by-type panel + recent-events card. E2E Part H (5 checks).
+
+### G4 — Fleet parking zones (MEDIUM) — ✅ IMPLEMENTED 2026-08-11
 `ParkingZone` model unused — no zone enforcement or QR hardware flow in `fleet.routes`.
+
+**Implementation**: zone CRUD (`GET /fleet/parking-zones`, `POST/PATCH/DELETE
+/fleet/admin/parking-zones`, GeoJSON Polygon validation) + unlock-time enforcement:
+ray-cast point-in-polygon (`utils/geo.ts`); when active zones exist an available vehicle
+must be inside one to unlock (422 OUTSIDE_PARKING_ZONE), otherwise legacy lenient mode;
+vehicles auto-tagged with `parkingZoneId`. E2E Part I (6 checks incl. enforcement).
 
 ### G5 — Gamification / driver quests (LOW)
 `DriverQuest`/`DriverQuestProgress`/`DriverSubscription` adopted but unimplemented (V2).
 
-### G6 — Chat is polling, not realtime (LOW-MEDIUM)
+### G6 — Chat is polling, not realtime (LOW-MEDIUM) — ✅ IMPLEMENTED 2026-08-11
 Trip chat polls `/messages/conversation/:tripId` every 4 s. Socket bridge (message events
 via Socket.IO) is the V1 enhancement; call UI is API-ready but has no mic-capture UI.
 
-### G7 — Rider active-trip restoration (LOW)
+**Implementation**: `emitToTripRoom()` bridge — REST-sent messages now emit `message:new`
+to `trip:{id}` rooms; rider + driver chat screens join the room and ingest messages
+instantly (polling kept as fallback). E2E Part G (5 checks incl. socket echo + bridge).
+Call mic-capture remains V2.
+
+### G7 — Rider active-trip restoration (LOW) — ✅ IMPLEMENTED 2026-08-11
 `trip-store` is in-memory: after app restart the active trip card doesn't reappear
 (backend has the MATCHED trip). Persist current trip or rehydrate from `/trips?status=active`.
+
+**Implementation**: trip-store persists a snapshot (web/native storage) on set/status
+changes and clears it on terminal states; `rehydrateTrip()` restores the snapshot instantly
+then reconciles against `GET /trips?status=active` (server = source of truth, status
+mapping REQUESTED/MATCHING→searching, MATCHED→driver_matched, …); called on home mount.
 
 ### G8 — Dead/legacy model (LOW)
 `AdminProfile` never referenced; role checks use `User.role`. Safe to remove or keep as schema
@@ -96,12 +123,12 @@ scaffold (decision needed).
 3. ~~**Resilience hardening**~~ ✅ DONE 2026-08-11 — process guards, socket try/catch +
    location throttle, Redis commandTimeout + fail-open fallbacks, circuit breakers wired,
    maps degradation, client timeouts/retry/single-flight refresh (see `wiki/ResilienceAudit.md`)
-4. **G2 push notifications** — device-token registration (rider/driver/merchant apps),
-   FCM adapter behind the existing flags, notification preferences UI
-5. **G6 chat realtime** — Socket.IO message events to `user:{id}` rooms (reuse negotiation bridge)
-6. **G3 analytics ingestion** — POST /analytics events + admin analytics page wiring
-7. **G4 parking zones** — zone CRUD + unlock-time validation
-8. **G7 trip rehydration** — restore active trip on app start
+4. ~~**G2 push notifications**~~ ✅ DONE — device tokens + prefs endpoints, FCM adapter,
+   delivery trail, rider prefs UI; E2E Part F
+5. ~~**G6 chat realtime**~~ ✅ DONE — REST→socket bridge + client room joins; E2E Part G
+6. ~~**G3 analytics ingestion**~~ ✅ DONE — ingest endpoint + server hooks + admin panel; E2E Part H
+7. ~~**G4 parking zones**~~ ✅ DONE — CRUD + unlock enforcement; E2E Part I
+8. ~~**G7 trip rehydration**~~ ✅ DONE — snapshot + server reconcile on app start
 9. **G8** — drop `AdminProfile` or document as scaffold
 10. **ADR-0020 maps** — Phase A rendering unification (largest UX win per cost)
 

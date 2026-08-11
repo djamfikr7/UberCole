@@ -9,6 +9,7 @@
 
 import { FastifyInstance, FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
+import { emitToTripRoom } from '../realtime/socket.handlers.js';
 
 export const messagingRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) => {
   const { prisma } = fastify as any;
@@ -102,6 +103,15 @@ export const messagingRoutes: FastifyPluginAsync = async (fastify: FastifyInstan
 
     const message = await prisma.message.create({
       data: { conversationId: conversation.id, senderId: userId, content: parsed.data.content, type: parsed.data.type },
+    });
+
+    // G6: realtime bridge — REST-sent messages reach socket clients in the trip room
+    emitToTripRoom(tripId, 'message:new', {
+      id: message.id,
+      senderId: userId,
+      content: parsed.data.content,
+      type: parsed.data.type,
+      createdAt: message.createdAt,
     });
 
     return reply.status(201).send({ message });

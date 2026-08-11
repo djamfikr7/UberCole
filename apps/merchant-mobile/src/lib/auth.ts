@@ -8,7 +8,7 @@
 
 import { create } from 'zustand';
 import { Platform } from 'react-native';
-import { apiRequest, setTokens, clearTokens } from './api-client';
+import { apiRequest, setTokens, clearTokens, registerDeviceToken, unregisterDeviceToken } from './api-client';
 
 // Web-compatible secure storage (mirrors the rider app helper).
 const secureGet = async (key: string): Promise<string | null> => {
@@ -62,6 +62,7 @@ export const useAuthStore = create<AuthState>()((set) => ({
       const { ok, data } = await apiRequest<{ user: User }>('/auth/me');
       if (ok && data.user) {
         set({ user: data.user, isLoading: false });
+        void registerDeviceToken(); // G2: re-attach this install's push token
       } else {
         await clearTokens();
         set({ user: null, isLoading: false });
@@ -82,6 +83,7 @@ export const useAuthStore = create<AuthState>()((set) => ({
       if (ok) {
         await setTokens(data.accessToken, data.refreshToken);
         set({ user: data.user, isAuthenticating: false });
+        void registerDeviceToken(); // G2: push token
         return true;
       }
       set({ error: error || 'Login failed', isAuthenticating: false });
@@ -107,6 +109,7 @@ export const useAuthStore = create<AuthState>()((set) => ({
       if (ok) {
         await setTokens(data.accessToken, data.refreshToken);
         set({ user: data.user, isAuthenticating: false });
+        void registerDeviceToken(); // G2: push token
         return true;
       }
       set({ error: error || 'Registration failed', isAuthenticating: false });
@@ -119,6 +122,7 @@ export const useAuthStore = create<AuthState>()((set) => ({
 
   logout: async () => {
     const refreshToken = await secureGet('ubercole_refresh_token');
+    void unregisterDeviceToken(); // G2: detach this install's push token
     try {
       await apiRequest('/auth/logout', {
         method: 'POST',

@@ -16,7 +16,18 @@ import { logger } from '../utils/logger.js';
 
 const JWT_SECRET = process.env.JWT_SECRET || 'ubercole-dev-jwt-secret-change-me';
 
+// ─── Module-level Socket.IO holder (G6 bridge) ──────────────
+// REST routes (messaging) emit realtime events through this without holding
+// an io reference — same pattern as notification.service.ts.
+let _io: SocketIOServer | null = null;
+
+/** Emit an event to a trip room from outside the socket layer (G6). */
+export function emitToTripRoom(tripId: string, event: string, payload: unknown): void {
+  _io?.to(`trip:${tripId}`).emit(event, payload);
+}
+
 export function setupSocketHandlers(io: SocketIOServer, prisma: PrismaClient, redis: Redis) {
+  _io = io;
   // --- Authentication middleware ---
   io.use(async (socket: Socket, next) => {
     const token = socket.handshake.auth?.token as string;

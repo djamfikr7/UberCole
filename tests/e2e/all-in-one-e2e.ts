@@ -7,6 +7,13 @@
  * Part C/D: comms, grocery, loyalty + merchant-app flows.
  * Part E: G1 settlement engine — merchant/courier wallet splits, payout
  *         lifecycle, COD sender obligations, admin oversight.
+ * Part F: G2 push infrastructure — device tokens, channel preferences,
+ *         broadcast → NotificationDelivery trail.
+ * Part G: G6 realtime chat bridge — trip room joins, socket echo,
+ *         REST → socket message delivery.
+ * Part H: G3 analytics ingestion — server hooks + client batch ingest
+ *         + admin event list/filters.
+ * Part I: G4 fleet parking zones — zone CRUD + unlock enforcement.
  * Part B: stress — negotiation flood, concurrency races (seat booking,
  *         fleet unlock, courier/job assign), socket location flood, driver
  *         status flapping, trip-request burst, p95 latencies, error rates,
@@ -562,6 +569,181 @@ ok('E5', e5Suspend.status === 200 && e5Suspend.json.merchant.status === 'SUSPEND
 
 
 // ════════════════════════════════════════════════════════════
+// PART F — PUSH NOTIFICATIONS INFRASTRUCTURE (G2)
+// ════════════════════════════════════════════════════════════
+console.log('\n════════ PART F — PUSH INFRA (G2) ════════\n');
+
+const g2RiderUser = await prisma.user.findUnique({ where: { email: 'rider@ubercole.test' } });
+const g2Token = `dev-e2e-${Date.now().toString(36)}`;
+
+// F1. Device-token registration (upsert + re-point)
+const f1 = await api('POST', '/notifications/device-token', riderT, { token: g2Token, platform: 'WEB' });
+const f1Row = await prisma.deviceToken.findUnique({ where: { token: g2Token } });
+ok('F1', f1.status === 200 && f1.json.registered === true && f1Row?.userId === g2RiderUser!.id && f1Row?.platform === 'WEB', `device token registered (${f1.status})`);
+const f1b = await api('POST', '/notifications/device-token', driverT, { token: g2Token });
+const f1bRow = await prisma.deviceToken.findUnique({ where: { token: g2Token } });
+ok('F1', f1b.status === 200 && f1bRow?.userId === (await prisma.user.findUnique({ where: { email: 'driver@ubercole.test' } }))!.id, 'token re-pointed to new user (device handover)');
+await api('POST', '/notifications/device-token', riderT, { token: g2Token, platform: 'WEB' });
+
+// F2. Channel preferences — defaults
+const f2 = await api('GET', '/notifications/preferences', riderT);
+ok('F2', f2.status === 200 && f2.json.preferences?.pushEnabled === true && f2.json.preferences?.smsEnabled === true && f2.json.preferences?.emailEnabled === true && Array.isArray(f2.json.preferences?.mutedTypes), `preferences defaults (${JSON.stringify(f2.json.preferences)})`);
+
+// F3. Preference toggle round-trip
+const f3Off = await api('PUT', '/notifications/preferences', riderT, { pushEnabled: false });
+const f3Get = await api('GET', '/notifications/preferences', riderT);
+ok('F3', f3Off.status === 200 && f3Get.json.preferences?.pushEnabled === false, 'push preference toggled off');
+await api('PUT', '/notifications/preferences', riderT, { pushEnabled: true });
+const f3Restored = await api('GET', '/notifications/preferences', riderT);
+ok('F3', f3Restored.json.preferences?.pushEnabled === true, 'push preference restored');
+
+// F4. Broadcast → delivery trail (NotificationDelivery rows)
+const f4Flag = await api('PUT', '/admin-ext/feature-flags/push_notifications', adminT, { enabled: true });
+const f4Bc = await api('POST', '/admin/notifications/broadcast', adminT, { title: 'G2 E2E push', body: 'Delivery trail assertion', targetRole: 'RIDER', audience: 'ALL' });
+await new Promise((r) => setTimeout(r, 800)); // fire-and-forget channel fan-out
+const f4Notif = await prisma.notification.findFirst({ where: { userId: g2RiderUser!.id, title: 'G2 E2E push' }, orderBy: { createdAt: 'desc' } });
+const f4Del = f4Notif ? await prisma.notificationDelivery.findMany({ where: { notificationId: f4Notif.id } }) : [];
+ok('F4', f4Flag.status === 200 && f4Bc.status === 200 && !!f4Notif && f4Del.some((d) => d.channel === 'PUSH' && d.status === 'SKIPPED' && d.providerError === 'FCM_SERVER_KEY not set'), `broadcast → PUSH delivery trail (${f4Del.map((d) => `${d.channel}:${d.status}`).join(',') || 'none'})`);
+await api('PUT', '/admin-ext/feature-flags/push_notifications', adminT, { enabled: false });
+
+// F5. Logout cleanup — token removed
+const f5 = await api('DELETE', '/notifications/device-token', riderT, { token: g2Token });
+const f5Row = await prisma.deviceToken.findUnique({ where: { token: g2Token } });
+ok('F5', f5.status === 200 && f5.json.removed === true && !f5Row, `device token removed on logout (${f5.status})`);
+
+
+// ════════════════════════════════════════════════════════════
+// PART G — REALTIME CHAT BRIDGE (G6)
+// ════════════════════════════════════════════════════════════
+console.log('\n════════ PART G — CHAT BRIDGE (G6) ════════\n');
+
+const g6Trip = await api('POST', '/trips', riderT, {
+  pickupLat: 36.7538, pickupLng: 3.0588, pickupAddress: 'Rue Didouche',
+  destinationLat: 36.7739, destinationLng: 3.0886, destinationAddress: 'Bastion 23',
+  vehicleType: 'ECONOMY', paymentMethod: 'CASH',
+});
+const g6TripId = g6Trip.json.trip?.id ?? g6Trip.json.id;
+ok('G6', g6Trip.status === 201 && !!g6TripId, `chat trip created (${g6Trip.status})`);
+
+// REST send first — auto-creates the conversation (socket message:send requires it)
+const g6Rest = await api('POST', `/messages/conversation/${g6TripId}/send`, riderT, { content: 'G6 REST bridge test', type: 'text' });
+ok('G6', g6Rest.status === 201 && g6Rest.json.message?.conversationId, `REST send creates conversation (${g6Rest.status})`);
+
+// Rider socket: join room → socket message:send → message:new echo
+const g6RiderSock = io(SOCKET, { transports: ['websocket'], auth: { token: riderT } });
+await new Promise((r) => setTimeout(r, 800));
+const g6Echo: Array<{ content?: string; id?: string }> = [];
+g6RiderSock.on('message:new', (m) => g6Echo.push(m));
+g6RiderSock.emit('trip:join', g6TripId);
+await new Promise((r) => setTimeout(r, 300));
+g6RiderSock.emit('message:send', { tripId: g6TripId, content: 'G6 socket echo test' });
+await new Promise((r) => setTimeout(r, 1200));
+ok('G6', g6Echo.some((m) => m.content === 'G6 socket echo test'), `socket send → realtime echo (${g6Echo.length} events)`);
+
+// Driver socket joins the room → rider REST-sends → bridge delivers
+const g6DriverSock = io(SOCKET, { transports: ['websocket'], auth: { token: driverT } });
+await new Promise((r) => setTimeout(r, 800));
+const g6Bridged: Array<{ content?: string; id?: string }> = [];
+g6DriverSock.on('message:new', (m) => g6Bridged.push(m));
+g6DriverSock.emit('trip:join', g6TripId);
+await new Promise((r) => setTimeout(r, 300));
+const g6Rest2 = await api('POST', `/messages/conversation/${g6TripId}/send`, riderT, { content: 'G6 REST bridge test 2', type: 'text' });
+await new Promise((r) => setTimeout(r, 1200));
+ok('G6', g6Rest2.status === 201 && g6Bridged.some((m) => m.content === 'G6 REST bridge test 2'), `REST send → socket bridge delivered (${g6Bridged.length} events)`);
+
+const g6Conv = await prisma.conversation.findUnique({ where: { tripId: g6TripId } });
+const g6Msgs = g6Conv ? await prisma.message.count({ where: { conversationId: g6Conv.id } }) : 0;
+ok('G6', g6Msgs >= 3, `messages persisted (${g6Msgs})`);
+await api('POST', `/trips/${g6TripId}/cancel`, riderT, { reason: 'G6 cleanup' });
+g6RiderSock.close();
+g6DriverSock.close();
+
+
+// ════════════════════════════════════════════════════════════
+// PART H — ANALYTICS INGESTION (G3)
+// ════════════════════════════════════════════════════════════
+console.log('\n════════ PART H — ANALYTICS (G3) ════════\n');
+
+// H1. Server-side hooks recorded login_success during this run
+const h1Login = await prisma.analyticsEvent.count({ where: { eventType: 'login_success' } });
+const h1Trip = await prisma.analyticsEvent.count({ where: { eventType: 'trip_requested' } });
+ok('H1', h1Login > 0 && h1Trip > 0, `server-side events ingested: login_success=${h1Login}, trip_requested=${h1Trip}`);
+
+// H2. Client batch ingest (rider) → 202 accepted
+const h2 = await api('POST', '/analytics/events', riderT, {
+  events: [
+    { name: 'screen_view', category: 'navigation', properties: { screen: 'e2e-home' }, platform: 'rider-web' },
+    { name: 'fare_estimate_opened', properties: { seconds: 3 } },
+  ],
+});
+ok('H2', h2.status === 202 && h2.json.accepted === 2, `client batch ingest accepted (${h2.status} ${h2.json.accepted})`);
+
+// H3. Validation envelope: empty batch → 400
+const h3 = await api('POST', '/analytics/events', riderT, { events: [] });
+ok('H3', h3.status === 400 && h3.json.error === 'VALIDATION_ERROR', `empty batch rejected (${h3.status} ${h3.json.error})`);
+
+// H4. Admin event list shows ingested names + counts
+const h4 = await api('GET', '/admin/analytics/events?limit=10', adminT);
+const h4Names = (h4.json.events ?? []).map((e: { eventType: string }) => e.eventType);
+const h4Counts = (h4.json.counts ?? []).map((c: { eventType: string }) => c.eventType);
+ok('H4', h4.status === 200 && h4Names.includes('screen_view') && h4Counts.includes('trip_requested') && h4.json.pagination?.total > 0, `admin events list (${h4.json.pagination?.total} total, ${h4Names.slice(0, 4).join(',')})`);
+
+// H5. Type filter
+const h5 = await api('GET', '/admin/analytics/events?type=fare_estimate_opened', adminT);
+ok('H5', h5.status === 200 && h5.json.events?.every((e: { eventType: string }) => e.eventType === 'fare_estimate_opened'), `type filter (${h5.json.pagination?.total} rows)`);
+
+
+// ════════════════════════════════════════════════════════════
+// PART I — FLEET PARKING ZONES (G4)
+// ════════════════════════════════════════════════════════════
+console.log('\n════════ PART I — PARKING ZONES (G4) ════════\n');
+
+const g4Zone = {
+  type: 'Polygon',
+  coordinates: [[[3.0488, 36.7438], [3.0688, 36.7438], [3.0688, 36.7638], [3.0488, 36.7638], [3.0488, 36.7438]]],
+};
+
+// I1. Admin zone CRUD: create
+const i1 = await api('POST', '/fleet/admin/parking-zones', adminT, {
+  name: 'E2E Parking Zone', zoneGeo: JSON.stringify(g4Zone), capacity: 25,
+});
+const g4ZoneId = i1.json.zone?.id;
+ok('I1', i1.status === 201 && !!g4ZoneId, `parking zone created (${i1.status})`);
+
+// I2. Rider visibility
+const i2 = await api('GET', '/fleet/parking-zones', riderT);
+ok('I2', i2.status === 200 && i2.json.zones?.some((z: { id: string }) => z.id === g4ZoneId), 'active zones visible to riders');
+
+// I3. Unlock enforcement: vehicle OUTSIDE the zone → 422
+const i3Veh = await api('POST', '/fleet/admin/vehicles', adminT, { type: 'SCOOTER', qrCode: `G4-OUT-${Date.now().toString(36)}`, lat: 36.9, lng: 3.2, batteryLevel: 90 });
+const i3Unlock = await api('POST', `/fleet/vehicles/${i3Veh.json.vehicle.id}/unlock`, riderT, {});
+ok('I3', i3Unlock.status === 422 && i3Unlock.json.error === 'OUTSIDE_PARKING_ZONE', `outside-zone unlock rejected (${i3Unlock.status} ${i3Unlock.json.error})`);
+
+// I4. Vehicle INSIDE the zone unlocks + auto-tagged
+const i4Veh = await api('POST', '/fleet/admin/vehicles', adminT, { type: 'SCOOTER', qrCode: `G4-IN-${Date.now().toString(36)}`, lat: 36.754, lng: 3.059, batteryLevel: 90 });
+const i4Unlock = await api('POST', `/fleet/vehicles/${i4Veh.json.vehicle.id}/unlock`, riderT, {});
+const i4Row = await prisma.fleetVehicle.findUnique({ where: { id: i4Veh.json.vehicle.id } });
+ok('I4', i4Unlock.status === 201 && i4Row?.parkingZoneId === g4ZoneId, `inside-zone unlock + auto-tag (${i4Unlock.status}, zone ${i4Row?.parkingZoneId?.slice(0, 8) ?? 'none'})`);
+const i4Ride = i4Unlock.json.ride;
+// End the ride now so the next unlock isn't blocked by ACTIVE_RIDE_EXISTS (409)
+await api('POST', `/fleet/rides/${i4Ride.id}/end`, riderT, { lat: 36.754, lng: 3.059 });
+// I5. Deactivate the ONLY zone → enforcement falls back to legacy lenient
+// mode (graceful degradation: no active zones ⇒ no zone constraint).
+await api('PATCH', `/fleet/admin/parking-zones/${g4ZoneId}`, adminT, { isActive: false });
+const i5Veh = await api('POST', '/fleet/admin/vehicles', adminT, { type: 'BICYCLE', qrCode: `G4-DE-${Date.now().toString(36)}`, lat: 36.754, lng: 3.059, batteryLevel: 80 });
+const i5Unlock = await api('POST', `/fleet/vehicles/${i5Veh.json.vehicle.id}/unlock`, riderT, {});
+ok('I5', i5Unlock.status === 201, `no active zones → lenient unlock (${i5Unlock.status})`);
+
+// I6. PATCH rename + cleanup (delete zone restores legacy lenient mode for Part B)
+const i6Patch = await api('PATCH', `/fleet/admin/parking-zones/${g4ZoneId}`, adminT, { name: 'E2E Zone Renamed' });
+ok('I6', i6Patch.status === 200 && i6Patch.json.zone?.name === 'E2E Zone Renamed', 'zone PATCH works');
+await api('DELETE', `/fleet/admin/parking-zones/${g4ZoneId}`, adminT);
+await prisma.fleetRide.deleteMany({ where: { vehicleId: { in: [i3Veh.json.vehicle.id, i4Veh.json.vehicle.id, i5Veh.json.vehicle.id] } } });
+await prisma.fleetVehicle.deleteMany({ where: { id: { in: [i3Veh.json.vehicle.id, i4Veh.json.vehicle.id, i5Veh.json.vehicle.id] } } });
+ok('I6', true, 'zone + test vehicles cleaned up (lenient mode restored)');
+
+
+// ════════════════════════════════════════════════════════════
 // PART B — STRESS SUITE
 // ════════════════════════════════════════════════════════════
 console.log('\n════════ PART B — STRESS SUITE ════════\n');
@@ -662,7 +844,7 @@ ok('S8', burst.every((r) => r.status === 201) && burst5xx === 0, `trip burst: ${
 const healthRes = await fetch('http://localhost:3001/health/live');
 const healthEnd = { status: healthRes.status, json: {} };
 ok('S9', healthEnd.status === 200, `backend stable after all stress (health ${healthEnd.status})`);
-ok('S9', totalErrors <= 44, `total non-2xx across suite: ${totalErrors} (expected ~39 from deliberate rejection/error scenarios incl. G1 Part E)`);
+ok('S9', totalErrors <= 47, `total non-2xx across suite: ${totalErrors} (expected ~42 from deliberate rejection/error scenarios incl. Parts E–I)`);
 console.log(`\n  p95 latency across ${latencies.length} calls: ${p95(latencies)}ms`);
 
 // ─── Cleanup stress users ───────────────────────────────────

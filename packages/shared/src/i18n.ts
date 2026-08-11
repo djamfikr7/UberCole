@@ -337,6 +337,10 @@ const fr: TranslationTable = {
 
   // ── Notifications / misc ──────────────────────────────────
   'notif.title': 'Notifications',
+  'theme.title': 'Apparence',
+  'theme.light': 'Clair',
+  'theme.dark': 'Sombre',
+  'theme.system': 'Système',
   'notif.channels': 'Canaux de notification',
   'notif.push': 'Notifications push',
   'notif.sms': 'Alertes SMS',
@@ -883,6 +887,10 @@ const ar: TranslationTable = {
   'wallet.cashback': 'استرداد الولاء',
 
   'notif.title': 'الإشعارات',
+  'theme.title': 'المظهر',
+  'theme.light': 'فاتح',
+  'theme.dark': 'داكن',
+  'theme.system': 'النظام',
   'notif.channels': 'قنوات الإشعارات',
   'notif.push': 'إشعارات الدفع',
   'notif.sms': 'تنبيهات SMS',
@@ -1429,6 +1437,10 @@ const en: TranslationTable = {
   'wallet.cashback': 'Loyalty cashback',
 
   'notif.title': 'Notifications',
+  'theme.title': 'Appearance',
+  'theme.light': 'Light',
+  'theme.dark': 'Dark',
+  'theme.system': 'System',
   'notif.channels': 'Notification channels',
   'notif.push': 'Push notifications',
   'notif.sms': 'SMS alerts',

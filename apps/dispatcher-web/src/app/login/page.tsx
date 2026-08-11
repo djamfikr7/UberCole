@@ -34,18 +34,18 @@ export default function DispatcherLoginPage() {
   }
 
   return (
-    <main className="min-h-screen flex items-center justify-center bg-slate-900">
-      <form onSubmit={handleSubmit} className="w-96 bg-slate-800 p-8 rounded-lg space-y-4">
-        <h1 className="text-xl font-bold text-white">UberCole Dispatcher</h1>
+    <main className="min-h-screen flex items-center justify-center bg-surface-background">
+      <form onSubmit={handleSubmit} className="w-96 bg-surface-card p-8 rounded-lg space-y-4">
+        <h1 className="text-xl font-bold text-text-primary">UberCole Dispatcher</h1>
         <div>
-          <label className="text-sm block mb-1 text-slate-300">Email</label>
+          <label className="text-sm block mb-1 text-text-secondary">Email</label>
           <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required
-            className="w-full h-10 px-3 rounded bg-slate-700 border border-slate-600 text-white" />
+            className="w-full h-10 px-3 rounded bg-surface-input border border-border text-text-primary" />
         </div>
         <div>
-          <label className="text-sm block mb-1 text-slate-300">Password</label>
+          <label className="text-sm block mb-1 text-text-secondary">Password</label>
           <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required
-            className="w-full h-10 px-3 rounded bg-slate-700 border border-slate-600 text-white" />
+            className="w-full h-10 px-3 rounded bg-surface-input border border-border text-text-primary" />
         </div>
         {error && <p className="text-sm text-red-400">{error}</p>}
         <button type="submit" disabled={loading} className="w-full h-10 bg-sky-500 hover:bg-sky-600 rounded font-semibold text-white disabled:opacity-50">

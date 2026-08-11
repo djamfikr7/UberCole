@@ -92,22 +92,22 @@ export default function MerchantsPage() {
     }
   };
 
-  if (loading) return <div className="p-8 text-gray-500">Loading...</div>;
+  if (loading) return <div className="p-8 text-gray-500 dark:text-slate-400 dark:text-slate-500">Loading...</div>;
 
   return (
     <div className="p-8">
       <h1 className="text-2xl font-bold mb-1">Merchants</h1>
-      <p className="text-sm text-gray-500 mb-6">Food/grocery merchant registry — activation, commission and settlement revenue</p>
+      <p className="text-sm text-gray-500 dark:text-slate-400 dark:text-slate-500 mb-6">Food/grocery merchant registry — activation, commission and settlement revenue</p>
 
-      {msg && <p className="mb-4 text-sm text-sky-700 bg-sky-50 border border-sky-200 rounded px-3 py-2">{msg}</p>}
+      {msg && <p className="mb-4 text-sm text-sky-700 dark:text-sky-300 bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 rounded px-3 py-2">{msg}</p>}
 
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
         {merchants.map(m => (
-          <div key={m.id} className="bg-white rounded-lg border p-4">
+          <div key={m.id} className="bg-white dark:bg-slate-800 rounded-lg border p-4">
             <div className="flex items-start justify-between">
               <div>
-                <p className="font-semibold text-slate-800">{m.name}</p>
-                <p className="text-xs text-gray-500 mt-0.5">
+                <p className="font-semibold text-slate-800 dark:text-slate-100">{m.name}</p>
+                <p className="text-xs text-gray-500 dark:text-slate-400 dark:text-slate-500 mt-0.5">
                   {m.kind} · {m.user?.email ?? 'no account'}
                 </p>
               </div>
@@ -115,17 +115,17 @@ export default function MerchantsPage() {
             </div>
 
             <div className="grid grid-cols-3 gap-2 mt-4 text-center">
-              <div className="bg-slate-50 rounded-lg py-2">
-                <p className="text-lg font-bold text-slate-800">{m.orderCount}</p>
-                <p className="text-[10px] text-gray-500 uppercase">Orders</p>
+              <div className="bg-slate-50 dark:bg-slate-800/40 rounded-lg py-2">
+                <p className="text-lg font-bold text-slate-800 dark:text-slate-100">{m.orderCount}</p>
+                <p className="text-[10px] text-gray-500 dark:text-slate-400 dark:text-slate-500 uppercase">Orders</p>
               </div>
-              <div className="bg-slate-50 rounded-lg py-2">
-                <p className="text-lg font-bold text-slate-800">{m.revenue.toLocaleString()} DZD</p>
-                <p className="text-[10px] text-gray-500 uppercase">Revenue</p>
+              <div className="bg-slate-50 dark:bg-slate-800/40 rounded-lg py-2">
+                <p className="text-lg font-bold text-slate-800 dark:text-slate-100">{m.revenue.toLocaleString()} DZD</p>
+                <p className="text-[10px] text-gray-500 dark:text-slate-400 dark:text-slate-500 uppercase">Revenue</p>
               </div>
-              <div className="bg-slate-50 rounded-lg py-2">
-                <p className="text-lg font-bold text-slate-800">{Number(m.commissionRate) * 100}%</p>
-                <p className="text-[10px] text-gray-500 uppercase">Commission</p>
+              <div className="bg-slate-50 dark:bg-slate-800/40 rounded-lg py-2">
+                <p className="text-lg font-bold text-slate-800 dark:text-slate-100">{Number(m.commissionRate) * 100}%</p>
+                <p className="text-[10px] text-gray-500 dark:text-slate-400 dark:text-slate-500 uppercase">Commission</p>
               </div>
             </div>
 
@@ -148,7 +148,7 @@ export default function MerchantsPage() {
           </div>
         ))}
         {merchants.length === 0 && (
-          <div className="col-span-full p-6 text-center text-gray-400 bg-white rounded-lg border">No merchants registered yet</div>
+          <div className="col-span-full p-6 text-center text-gray-400 dark:text-slate-500 dark:text-slate-400 dark:text-slate-500 bg-white dark:bg-slate-800 rounded-lg border">No merchants registered yet</div>
         )}
       </div>
     </div>

@@ -71,7 +71,7 @@ export default function SettlementsPage() {
     }
   };
 
-  if (loading) return <div className="p-8 text-gray-500">Loading...</div>;
+  if (loading) return <div className="p-8 text-gray-500 dark:text-slate-400 dark:text-slate-500">Loading...</div>;
 
   const kpis = overview
     ? [
@@ -87,28 +87,28 @@ export default function SettlementsPage() {
   return (
     <div className="p-8">
       <h1 className="text-2xl font-bold mb-1">Settlement Oversight</h1>
-      <p className="text-sm text-gray-500 mb-6">Merchant/courier splits, platform commission and COD obligations — G1 engine</p>
+      <p className="text-sm text-gray-500 dark:text-slate-400 dark:text-slate-500 mb-6">Merchant/courier splits, platform commission and COD obligations — G1 engine</p>
 
-      {actionMsg && <p className="mb-4 text-sm text-sky-700 bg-sky-50 border border-sky-200 rounded px-3 py-2">{actionMsg}</p>}
+      {actionMsg && <p className="mb-4 text-sm text-sky-700 dark:text-sky-300 bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 rounded px-3 py-2">{actionMsg}</p>}
 
       {/* KPI cards */}
       <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-4 mb-8">
         {kpis.map(k => (
-          <div key={k.label} className="bg-white rounded-lg border p-4">
-            <p className="text-xs text-gray-500 uppercase tracking-wide">{k.label}</p>
+          <div key={k.label} className="bg-white dark:bg-slate-800 rounded-lg border p-4">
+            <p className="text-xs text-gray-500 dark:text-slate-400 dark:text-slate-500 uppercase tracking-wide">{k.label}</p>
             <p className={`text-xl font-bold mt-1 ${k.accent}`}>{k.value}</p>
           </div>
         ))}
       </div>
 
       {/* Settled ledger */}
-      <div className="bg-white rounded-lg border">
-        <div className="px-4 py-3 border-b flex items-center justify-between">
+      <div className="bg-white dark:bg-slate-800 rounded-lg border">
+        <div className="px-4 py-3 border-b dark:border-slate-700 flex items-center justify-between">
           <h2 className="font-semibold">Settled Deliveries</h2>
-          <span className="text-xs text-gray-500">{total} total</span>
+          <span className="text-xs text-gray-500 dark:text-slate-400 dark:text-slate-500">{total} total</span>
         </div>
         <table className="w-full text-left text-sm">
-          <thead className="bg-gray-50 text-gray-600">
+          <thead className="bg-gray-50 dark:bg-slate-700/50 text-gray-600 dark:text-slate-300">
             <tr>
               <th className="p-3">Delivery</th>
               <th className="p-3">Type</th>
@@ -122,13 +122,13 @@ export default function SettlementsPage() {
           </thead>
           <tbody>
             {rows.map(r => (
-              <tr key={r.id} className="border-t hover:bg-gray-50">
+              <tr key={r.id} className="border-t dark:border-slate-700 hover:bg-gray-50 dark:bg-slate-700/50 dark:hover:bg-slate-700/50">
                 <td className="p-3 font-mono text-xs">{r.id.slice(0, 12)}</td>
                 <td className="p-3">
                   {r.merchantOrderId ? (
-                    <span className="px-2 py-0.5 rounded-full text-xs bg-sky-100 text-sky-700">Merchant order</span>
+                    <span className="px-2 py-0.5 rounded-full text-xs bg-sky-100 text-sky-700 dark:text-sky-300">Merchant order</span>
                   ) : (
-                    <span className="px-2 py-0.5 rounded-full text-xs bg-slate-100 text-slate-600">Courier</span>
+                    <span className="px-2 py-0.5 rounded-full text-xs bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300">Courier</span>
                   )}
                 </td>
                 <td className="p-3">{num(r.merchantPayout) ? `${num(r.merchantPayout).toLocaleString()} DZD` : '—'}</td>
@@ -144,7 +144,7 @@ export default function SettlementsPage() {
                     '—'
                   )}
                 </td>
-                <td className="p-3 text-gray-500">{new Date(r.settledAt).toLocaleDateString()}</td>
+                <td className="p-3 text-gray-500 dark:text-slate-400 dark:text-slate-500">{new Date(r.settledAt).toLocaleDateString()}</td>
                 <td className="p-3">
                   {r.codOwedToSender && !r.senderPaidAt && (
                     <button onClick={() => paySender(r.id)} className="text-green-600 text-xs underline">
@@ -155,12 +155,12 @@ export default function SettlementsPage() {
               </tr>
             ))}
             {rows.length === 0 && (
-              <tr><td colSpan={8} className="p-6 text-center text-gray-400">No settled deliveries yet</td></tr>
+              <tr><td colSpan={8} className="p-6 text-center text-gray-400 dark:text-slate-500 dark:text-slate-400 dark:text-slate-500">No settled deliveries yet</td></tr>
             )}
           </tbody>
         </table>
         {pages > 1 && (
-          <div className="px-4 py-3 border-t flex items-center gap-2 justify-end">
+          <div className="px-4 py-3 border-t dark:border-slate-700 flex items-center gap-2 justify-end">
             <button
               disabled={page <= 1}
               onClick={() => setPage(p => p - 1)}
@@ -168,7 +168,7 @@ export default function SettlementsPage() {
             >
               Prev
             </button>
-            <span className="text-sm text-gray-600">Page {page} / {pages}</span>
+            <span className="text-sm text-gray-600 dark:text-slate-300">Page {page} / {pages}</span>
             <button
               disabled={page >= pages}
               onClick={() => setPage(p => p + 1)}

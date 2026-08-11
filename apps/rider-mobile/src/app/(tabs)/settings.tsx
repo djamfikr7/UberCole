@@ -15,6 +15,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { LOCALE_NAMES, SUPPORTED_LOCALES, useI18n, type Locale } from '@ubercole/shared';
 import { useAuthStore } from '../../lib/auth';
 import { apiRequest } from '../../lib/api-client';
+import { useTheme } from '@ubercole/ui';
 
 interface Item {
   label: string;
@@ -66,6 +67,8 @@ export default function SettingsScreen() {
   const [confirming, setConfirming] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const qc = useQueryClient();
+  // Design System v2 — appearance mode (light/dark/system)
+  const { mode, setMode } = useTheme();
 
   // G2: notification channel preferences (push/sms/email)
   const { data: prefs } = useQuery({
@@ -144,6 +147,29 @@ export default function SettingsScreen() {
               >
                 <Text className={`text-button ${locale === l ? 'text-text-inverse' : 'text-text-primary'}`}>
                   {LOCALE_NAMES[l]}
+                </Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+        </View>
+      </View>
+
+      {/* Design System v2: appearance — light / dark / system */}
+      <View className="mb-lg">
+        <Text className="text-caption text-text-tertiary uppercase mb-sm">{t('theme.title')}</Text>
+        <View className="bg-surface-card rounded-xl border border-border p-md">
+          <View className="flex-row gap-sm">
+            {(['light', 'dark', 'system'] as const).map((m) => (
+              <TouchableOpacity
+                key={m}
+                activeOpacity={0.7}
+                onPress={() => setMode(m)}
+                className={`flex-1 rounded-lg py-sm items-center border ${
+                  mode === m ? 'bg-brand-primary border-brand-primary' : 'bg-surface-input border-border'
+                }`}
+              >
+                <Text className={`text-button text-xs ${mode === m ? 'text-text-inverse' : 'text-text-primary'}`}>
+                  {t(`theme.${m}`)}
                 </Text>
               </TouchableOpacity>
             ))}

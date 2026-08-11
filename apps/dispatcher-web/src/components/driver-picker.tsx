@@ -69,37 +69,37 @@ export function DriverPicker({ tripId, pickupLat, pickupLng, vehicleType, mode, 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60" onClick={onClose}>
       <div
-        className="w-96 max-h-[80vh] overflow-y-auto bg-slate-800 rounded-xl border border-slate-600 shadow-2xl p-4"
+        className="w-96 max-h-[80vh] overflow-y-auto bg-surface-card rounded-xl border border-border shadow-2xl p-4"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between mb-3">
-          <h3 className="text-sm font-semibold text-slate-200">
+          <h3 className="text-sm font-semibold text-text-secondary">
             {mode === 'assign' ? 'Assign Driver' : 'Reassign Driver'}
           </h3>
-          <button onClick={onClose} className="text-slate-400 hover:text-slate-200 text-lg leading-none">&times;</button>
+          <button onClick={onClose} className="text-text-tertiary hover:text-text-primary text-lg leading-none">&times;</button>
         </div>
 
-        {loading && <p className="text-sm text-slate-400 py-4 text-center">Searching nearby drivers…</p>}
+        {loading && <p className="text-sm text-text-tertiary py-4 text-center">Searching nearby drivers…</p>}
 
         {error && (
           <p className="text-xs text-red-400 bg-red-400/10 rounded px-2 py-1 mb-2">{error}</p>
         )}
 
         {!loading && drivers.length === 0 && !error && (
-          <p className="text-sm text-slate-500 py-4 text-center">No available drivers within 20 km</p>
+          <p className="text-sm text-text-tertiary py-4 text-center">No available drivers within 20 km</p>
         )}
 
         <ul className="space-y-2">
           {drivers.map((d) => (
-            <li key={d.id} className="flex items-center justify-between p-2 rounded-lg bg-slate-900 border border-slate-700">
+            <li key={d.id} className="flex items-center justify-between p-2 rounded-lg bg-surface-background border border-border">
               <div className="min-w-0">
-                <p className="text-sm text-slate-200 truncate">{d.fullName ?? 'Unknown'}</p>
-                <p className="text-xs text-slate-500">
+                <p className="text-sm text-text-secondary truncate">{d.fullName ?? 'Unknown'}</p>
+                <p className="text-xs text-text-tertiary">
                   ⭐ {d.ratingAvg.toFixed(1)} · {d.totalTrips} trips
                   {d.distanceKm != null && ` · ${d.distanceKm.toFixed(1)} km`}
                 </p>
                 {d.vehicle && (
-                  <p className="text-xs text-slate-500 truncate">
+                  <p className="text-xs text-text-tertiary truncate">
                     {d.vehicle.color ?? ''} {d.vehicle.make ?? ''} {d.vehicle.model ?? ''} ({d.vehicle.plateNumber ?? ''})
                   </p>
                 )}

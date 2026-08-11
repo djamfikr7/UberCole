@@ -8,7 +8,7 @@ import { type ActiveTrip } from '@/lib/types';
 
 const DispatchMap = dynamic(() => import('@/components/dispatch-map').then((m) => m.DispatchMap), {
   ssr: false,
-  loading: () => <div className="flex items-center justify-center h-screen text-slate-400">Loading map…</div>,
+  loading: () => <div className="flex items-center justify-center h-screen text-text-tertiary">Loading map…</div>,
 });
 
 const ActiveRides = dynamic(() => import('@/components/active-rides-panel').then((m) => m.ActiveRidesPanel), {
@@ -104,38 +104,38 @@ export default function DispatchDashboard() {
 
       {/* Real-time metrics bar */}
       <header className="absolute top-4 left-4 right-[22rem] z-10 flex items-center gap-3">
-        <div className="px-4 py-2 bg-slate-900/95 backdrop-blur rounded-lg border border-slate-700 shadow-lg">
-          <h1 className="font-bold text-sm text-white">UberCole Dispatcher</h1>
-          <p className="text-[10px] text-slate-400">Live fleet console</p>
+        <div className="px-4 py-2 bg-surface-card/95 backdrop-blur rounded-lg border border-border shadow-lg">
+          <h1 className="font-bold text-sm text-text-primary">UberCole Dispatcher</h1>
+          <p className="text-[10px] text-text-tertiary">Live fleet console</p>
         </div>
         {metrics && (
           <div className="flex items-center gap-2">
-            <div className="px-3 py-2 bg-slate-900/95 backdrop-blur rounded-lg border border-slate-700 text-center">
+            <div className="px-3 py-2 bg-surface-card/95 backdrop-blur rounded-lg border border-border text-center">
               <p className="text-lg font-bold text-emerald-400 leading-none">{metrics.activeTrips}</p>
-              <p className="text-[9px] text-slate-400 mt-0.5">Active Trips</p>
+              <p className="text-[9px] text-text-tertiary mt-0.5">Active Trips</p>
             </div>
-            <div className="px-3 py-2 bg-slate-900/95 backdrop-blur rounded-lg border border-slate-700 text-center">
+            <div className="px-3 py-2 bg-surface-card/95 backdrop-blur rounded-lg border border-border text-center">
               <p className="text-lg font-bold text-sky-400 leading-none">{fmtWait(metrics.avgWaitSeconds)}</p>
-              <p className="text-[9px] text-slate-400 mt-0.5">Avg Wait</p>
+              <p className="text-[9px] text-text-tertiary mt-0.5">Avg Wait</p>
             </div>
-            <div className="px-3 py-2 bg-slate-900/95 backdrop-blur rounded-lg border border-slate-700 text-center">
+            <div className="px-3 py-2 bg-surface-card/95 backdrop-blur rounded-lg border border-border text-center">
               <p className="text-lg font-bold text-amber-400 leading-none">{metrics.waitingRequests}</p>
-              <p className="text-[9px] text-slate-400 mt-0.5">Queue</p>
+              <p className="text-[9px] text-text-tertiary mt-0.5">Queue</p>
             </div>
-            <div className="px-3 py-2 bg-slate-900/95 backdrop-blur rounded-lg border border-slate-700 text-center">
+            <div className="px-3 py-2 bg-surface-card/95 backdrop-blur rounded-lg border border-border text-center">
               <p className="text-lg font-bold text-green-400 leading-none">{metrics.onlineDrivers}</p>
-              <p className="text-[9px] text-slate-400 mt-0.5">Online</p>
+              <p className="text-[9px] text-text-tertiary mt-0.5">Online</p>
             </div>
-            <div className="px-3 py-2 bg-slate-900/95 backdrop-blur rounded-lg border border-slate-700 text-center">
+            <div className="px-3 py-2 bg-surface-card/95 backdrop-blur rounded-lg border border-border text-center">
               <p className={`text-lg font-bold leading-none ${metrics.supplyDemandRatio >= 100 ? 'text-green-400' : 'text-red-400'}`}>{metrics.supplyDemandRatio}%</p>
-              <p className="text-[9px] text-slate-400 mt-0.5">Supply/Demand</p>
+              <p className="text-[9px] text-text-tertiary mt-0.5">Supply/Demand</p>
             </div>
           </div>
         )}
       </header>
 
       {/* Active rides panel */}
-      <aside className="absolute top-4 right-4 w-80 bg-slate-900/95 backdrop-blur rounded-lg border border-slate-700 shadow-xl">
+      <aside className="absolute top-4 right-4 w-80 bg-surface-card/95 backdrop-blur rounded-lg border border-border shadow-xl">
         <ActiveRides
           trips={trips}
           isLoading={isLoading}

@@ -59,14 +59,14 @@ export default function TripDetailPage() {
     fetchTrip();
   };
 
-  if (!tripId) return <div className="flex items-center justify-center h-screen text-slate-400">No trip selected.</div>;
-  if (loading) return <div className="flex items-center justify-center h-screen text-slate-400">Loading trip...</div>;
-  if (!trip) return <div className="flex items-center justify-center h-screen text-slate-400">Trip not found.</div>;
+  if (!tripId) return <div className="flex items-center justify-center h-screen text-text-tertiary">No trip selected.</div>;
+  if (loading) return <div className="flex items-center justify-center h-screen text-text-tertiary">Loading trip...</div>;
+  if (!trip) return <div className="flex items-center justify-center h-screen text-text-tertiary">Trip not found.</div>;
 
   return (
-    <div className="min-h-screen bg-slate-900 text-white p-6">
+    <div className="min-h-screen bg-surface-background text-text-primary p-6">
       <header className="mb-6">
-        <a href="/" className="text-blue-400 text-sm hover:underline">← Back to dashboard</a>
+        <a href="/" className="text-blue-600 dark:text-blue-400 text-sm hover:underline">← Back to dashboard</a>
         <h1 className="text-2xl font-bold mt-2">Trip {trip.id.slice(0, 8)}</h1>
         <span className="inline-block mt-1 px-2 py-0.5 rounded text-xs font-bold" style={{ backgroundColor: statusColor(trip.status) + '33', color: statusColor(trip.status) }}>
           {trip.status}
@@ -75,39 +75,39 @@ export default function TripDetailPage() {
 
       <div className="grid grid-cols-2 gap-8">
         {/* Trip info */}
-        <div className="bg-slate-800 rounded-lg border border-slate-700 p-6">
+        <div className="bg-surface-card rounded-lg border border-border p-6">
           <h2 className="font-semibold mb-4">Trip Details</h2>
           <dl className="space-y-3 text-sm">
-            <div><dt className="text-slate-400">Rider</dt><dd>{trip.rider?.fullName ?? 'Unknown'}</dd></div>
-            <div><dt className="text-slate-400">Driver</dt><dd>{trip.driver?.user?.fullName ?? 'Unassigned'}</dd></div>
-            <div><dt className="text-slate-400">Pickup</dt><dd>{trip.pickupAddress}</dd></div>
-            <div><dt className="text-slate-400">Destination</dt><dd>{trip.destinationAddress}</dd></div>
-            <div><dt className="text-slate-400">Vehicle Type</dt><dd>{trip.vehicleType}</dd></div>
-            <div><dt className="text-slate-400">Fare Estimate</dt><dd>{formatFare(trip.fareEstimate)}</dd></div>
+            <div><dt className="text-text-tertiary">Rider</dt><dd>{trip.rider?.fullName ?? 'Unknown'}</dd></div>
+            <div><dt className="text-text-tertiary">Driver</dt><dd>{trip.driver?.user?.fullName ?? 'Unassigned'}</dd></div>
+            <div><dt className="text-text-tertiary">Pickup</dt><dd>{trip.pickupAddress}</dd></div>
+            <div><dt className="text-text-tertiary">Destination</dt><dd>{trip.destinationAddress}</dd></div>
+            <div><dt className="text-text-tertiary">Vehicle Type</dt><dd>{trip.vehicleType}</dd></div>
+            <div><dt className="text-text-tertiary">Fare Estimate</dt><dd>{formatFare(trip.fareEstimate)}</dd></div>
           </dl>
-          <button onClick={cancelTrip} className="mt-6 px-4 py-2 bg-red-600 rounded text-sm hover:bg-red-700">Cancel Trip</button>
+          <button onClick={cancelTrip} className="mt-6 px-4 py-2 bg-red-600 text-white rounded text-sm hover:bg-red-700">Cancel Trip</button>
         </div>
 
         {/* Manual assignment */}
-        <div className="bg-slate-800 rounded-lg border border-slate-700 p-6">
+        <div className="bg-surface-card rounded-lg border border-border p-6">
           <h2 className="font-semibold mb-4">Assign Driver</h2>
           {trip.driverId ? (
-            <p className="text-green-400 text-sm">Driver already assigned: {trip.driver?.user?.fullName}</p>
+            <p className="text-green-600 dark:text-green-400 text-sm">Driver already assigned: {trip.driver?.user?.fullName}</p>
           ) : (
             <div className="space-y-2 max-h-80 overflow-y-auto">
               {drivers.map(d => (
-                <div key={d.id} className="flex items-center justify-between bg-slate-700 rounded p-3">
+                <div key={d.id} className="flex items-center justify-between bg-surface-input rounded p-3">
                   <div>
                     <p className="text-sm font-medium">{d.user.fullName}</p>
-                    {d.distanceKm !== undefined && <p className="text-xs text-slate-400">{d.distanceKm.toFixed(1)} km away</p>}
+                    {d.distanceKm !== undefined && <p className="text-xs text-text-tertiary">{d.distanceKm.toFixed(1)} km away</p>}
                   </div>
                   <button onClick={() => assign(d.id)} disabled={assigning}
-                    className="px-3 py-1.5 bg-blue-600 rounded text-xs hover:bg-blue-700 disabled:opacity-50">
+                    className="px-3 py-1.5 bg-blue-600 text-white rounded text-xs hover:bg-blue-700 disabled:opacity-50">
                     Assign
                   </button>
                 </div>
               ))}
-              {drivers.length === 0 && <p className="text-slate-500 text-sm">No online drivers available.</p>}
+              {drivers.length === 0 && <p className="text-text-tertiary text-sm">No online drivers available.</p>}
             </div>
           )}
         </div>

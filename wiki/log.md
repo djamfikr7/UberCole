@@ -758,3 +758,21 @@ Previously required a manual `psql` step + `read -r` pause. Now:
 **ADR-0020 Phase A (rendering unification):** moved the proven MapLibre web surface into ONE shared file `packages/ui/src/react-native-maps-web-stub.tsx`; both apps' metro configs alias `react-native-maps` to it on web; per-app duplicates deleted. Pitfall caught: `apps/*/metro.config.js` inside a block comment contains `*/` → terminates the comment → SyntaxError at bundle time (fixed). Verified: `expo export --platform web` bundles cleanly for BOTH apps; all 6 map screens typecheck. Phases B–D (Valhalla/instructions, navigation/animations, self-hosted tiles) remain.
 
 **Verification:** G5 live 8/8; adapter skip-path probe; Part K upload; final full E2E **132/132**; backend + all app typechecks clean; both web exports green.
+
+---
+
+## 2026-08-11 (round 3) — Design System v2: unified light/dark theming across all 5 apps
+
+**Goal:** one common design language + working dark/light mode everywhere.
+
+**Shared core (`packages/ui`):** canonical `tokens.css` (single source of truth — brand/surface/text/border/status/map tokens, hex values, `:root` light + `.dark` overrides), `ThemeProvider`/`useTheme` (light/dark/system modes, matchMedia live-follow, persistence via localStorage/SecureStore, toggles `dark` class on documentElement web / root View native), `ThemeToggle` (sun/moon for web topbars).
+
+**Per-app wiring:**
+- Mobile (rider/driver/merchant): tailwind configs + global.css converted from hardcoded hex to `var(--token)` (with dark text/border/status tokens that previously didn't exist — fixes also make `status-success/danger` classes real); root layouts wrap in ThemeProvider + themed root View + status-bar sync; Settings screens get an Appearance control (Clair/Sombre/Système, AR/EN/FR).
+- Admin-web: canonical globals.css (all 21 config-referenced vars + legacy aliases + color-scheme; previously the vars were undefined → token classes emitted invalid CSS), ThemeProvider in providers, ThemeToggle in topbar; G1 pages (settlements/payouts/merchants) got dark: variants for full dark contrast.
+- Dispatcher-web: converted from fixed-dark to full theming (token sweep of all screens + components, dual-mode status colors, new tailwind.config.ts, ThemeProvider + nav toggle). Note: the shared machine's :4001 was a foreign/un-killable process — dispatcher now runs on :4002 (CORS added).
+- tsconfigs: workspace packages added to admin/dispatcher include lists (composite TS6307).
+
+**Verification (Playwright + browser harness):** admin dashboard + settlements (light 207 / dark 30 brightness), dispatcher (225/115), rider home (223/111) + settings (244/55), merchant wallet (30 dark cards after toggle) — all toggles work, persist, and survive reload. Fixed along the way: stale Expo dev-server CSS (needed --clear), missing rider node_modules/expo-router workspace link, admin dark contrast on G1 pages.
+
+**Notes:** mobile `var()` tokens compile cleanly through NativeWind (verified in exported CSS + runtime). Native status-bar sync included. Known minor: a handful of raw-slate classes remain in some older admin pages (they already carry dark: variants where needed).

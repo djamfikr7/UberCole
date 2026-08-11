@@ -121,6 +121,7 @@ async function startServer() {
       'http://localhost:3010',  // dispatcher-web (default dev port)
       'http://localhost:4000',  // admin-web (current session port)
       'http://localhost:4001',  // dispatcher-web (current session port)
+      'http://localhost:4002',  // dispatcher-web (design-session port)
       'http://localhost:3030',  // rider-mobile (expo web)
       'http://localhost:3031',  // driver-mobile (expo web)
       'http://localhost:8081',  // rider-mobile (expo go)

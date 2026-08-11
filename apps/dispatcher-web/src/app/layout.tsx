@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import './globals.css';
 import { DispatcherNav } from '@/components/dispatcher-nav';
+import { Providers } from './providers';
 
 export const metadata: Metadata = {
   title: 'UberCole Dispatcher',
@@ -9,10 +10,12 @@ export const metadata: Metadata = {
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en">
-      <body className="bg-slate-900 text-slate-100">
-        <DispatcherNav />
-        <main className="lg:pt-12">{children}</main>
+    <html lang="en" suppressHydrationWarning>
+      <body className="bg-surface-background text-text-primary">
+        <Providers>
+          <DispatcherNav />
+          <main className="lg:pt-12">{children}</main>
+        </Providers>
       </body>
     </html>
   );

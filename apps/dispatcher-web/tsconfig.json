@@ -62,7 +62,14 @@
     "next-env.d.ts",
     "**/*.ts",
     "**/*.tsx",
-    ".next/types/**/*.ts"
+    ".next/types/**/*.ts",
+    "../../packages/shared/src/**/*.ts",
+    "../../packages/shared/src/**/*.tsx",
+    "../../packages/ui/src/**/*.ts",
+    "../../packages/ui/src/**/*.tsx",
+    "../../packages/types/src/**/*.ts",
+    "../../packages/utils/src/**/*.ts",
+    "../../packages/api/src/**/*.ts"
   ],
   "exclude": [
     "node_modules",

@@ -4,6 +4,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { useAuth } from '@/hooks/use-auth';
 import { logout } from '@/lib/session';
+import { ThemeToggle } from '@ubercole/ui';
 import { Banknote, Bell, Car, CreditCard, DollarSign, Flag, FileText, Gift, HandCoins, MapPin, Route, ShieldCheck, Siren, Store, Trophy, UserCog, Users, Wallet, Zap, BarChart3 } from 'lucide-react';
 import { cn } from '@/lib/cn';
 
@@ -109,7 +110,10 @@ export function Topbar({ title }: { title: string }) {
   return (
     <header className="bg-white dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700 px-6 py-3 flex items-center justify-between">
       <h2 className="text-lg font-semibold">{title}</h2>
-      <div className="text-sm text-slate-500">{user?.email ?? 'admin@ubercole.test'}</div>
+      <div className="flex items-center gap-3">
+        <ThemeToggle className="border-slate-300 text-slate-600 hover:bg-slate-100 dark:border-slate-600 dark:text-slate-300 dark:hover:bg-slate-700" />
+        <div className="text-sm text-slate-500">{user?.email ?? 'admin@ubercole.test'}</div>
+      </div>
     </header>
   );
 }

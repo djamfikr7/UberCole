@@ -232,7 +232,7 @@ export function DispatchMap({ trips, selectedTripId }: DispatchMapProps) {
 
   if (webglFailed) {
     return (
-      <div className="absolute inset-0 flex items-center justify-center bg-slate-800 text-slate-400">
+      <div className="absolute inset-0 flex items-center justify-center bg-surface-card text-text-tertiary">
         <div className="text-center">
           <p className="text-lg font-semibold">Map unavailable</p>
           <p className="text-sm mt-1">WebGL is not enabled in this browser.</p>
@@ -246,7 +246,7 @@ export function DispatchMap({ trips, selectedTripId }: DispatchMapProps) {
     <>
       <div ref={containerRef} className="absolute inset-0" />
       {selectedTrip && (
-        <div className="absolute bottom-4 left-4 z-10 w-72 rounded-lg border border-slate-700 bg-slate-900/95 p-3 text-sm shadow-xl backdrop-blur">
+        <div className="absolute bottom-4 left-4 z-10 w-72 rounded-lg border border-border bg-surface-card/95 p-3 text-sm shadow-xl backdrop-blur">
           <div className="mb-2 flex items-center justify-between">
             <span
               className="rounded px-2 py-0.5 text-xs font-semibold text-slate-900"
@@ -254,11 +254,11 @@ export function DispatchMap({ trips, selectedTripId }: DispatchMapProps) {
             >
               {selectedTrip.status.replace(/_/g, ' ')}
             </span>
-            <span className="text-xs text-slate-400">{selectedTrip.vehicleType}</span>
+            <span className="text-xs text-text-tertiary">{selectedTrip.vehicleType}</span>
           </div>
-          <p className="truncate text-slate-300">▲ {selectedTrip.pickupAddress}</p>
-          <p className="truncate text-slate-300">▼ {selectedTrip.destinationAddress}</p>
-          <div className="mt-2 flex items-center justify-between border-t border-slate-800 pt-2 text-xs text-slate-400">
+          <p className="truncate text-text-secondary">▲ {selectedTrip.pickupAddress}</p>
+          <p className="truncate text-text-secondary">▼ {selectedTrip.destinationAddress}</p>
+          <div className="mt-2 flex items-center justify-between border-t border-border pt-2 text-xs text-text-tertiary">
             <span>
               {selectedTrip.driver?.user?.fullName
                 ? `Driver: ${selectedTrip.driver.user.fullName}`

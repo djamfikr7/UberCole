@@ -2,6 +2,73 @@
 @tailwind components;
 @tailwind utilities;
 
+/*
+ * Design System v2 — canonical token values (mirrors
+ * packages/ui/src/theme/tokens.css, converted to RGB triplets because the
+ * Tailwind config references them via hsl(var(--token))).
+ * The `.dark` class (toggled by @ubercole/ui ThemeProvider) flips everything.
+ */
+
+:root {
+  color-scheme: light;
+
+  /* Brand */
+  --primary: 14 165 233;          /* #0EA5E9 */
+  --primary-dark: 2 132 199;      /* #0284C7 */
+  --primary-foreground: 255 255 255;
+  --secondary: 16 185 129;        /* #10B981 */
+  --secondary-foreground: 255 255 255;
+  --accent: 245 158 11;           /* #F59E0B */
+  --accent-foreground: 255 255 255;
+  --danger: 239 68 68;            /* #EF4444 */
+  --danger-foreground: 255 255 255;
+  --purple: 139 92 246;           /* #8B5CF6 */
+  --purple-foreground: 255 255 255;
+
+  /* Surfaces */
+  --background: 248 250 252;      /* #F8FAFC */
+  --foreground: 15 23 42;         /* #0F172A */
+  --card: 255 255 255;            /* #FFFFFF */
+  --card-foreground: 15 23 42;
+  --elevated: 255 255 255;        /* #FFFFFF */
+  --elevated-foreground: 15 23 42;
+  --muted: 241 245 249;           /* #F1F5F9 */
+  --muted-foreground: 100 116 139;/* #64748B */
+
+  /* Borders / inputs / focus */
+  --border: 226 232 240;          /* #E2E8F0 */
+  --input: 226 232 240;           /* #E2E8F0 */
+  --ring: 14 165 233;             /* #0EA5E9 */
+}
+
+.dark {
+  color-scheme: dark;
+
+  /* Brand unchanged — sky works on dark */
+  --primary: 14 165 233;
+  --primary-dark: 2 132 199;
+  --secondary: 16 185 129;
+  --accent: 245 158 11;
+  --danger: 239 68 68;
+  --purple: 139 92 246;
+
+  /* Surfaces (slate ramp) */
+  --background: 15 23 42;         /* #0F172A */
+  --foreground: 241 245 249;      /* #F1F5F9 */
+  --card: 30 41 59;               /* #1E293B */
+  --card-foreground: 241 245 249;
+  --elevated: 51 65 85;           /* #334155 */
+  --elevated-foreground: 241 245 249;
+  --muted: 30 41 59;              /* #1E293B */
+  --muted-foreground: 148 163 184;/* #94A3B8 */
+
+  /* Borders / inputs / focus */
+  --border: 51 65 85;             /* #334155 */
+  --input: 51 65 85;
+  --ring: 56 189 248;             /* #38BDF8 */
+}
+
+/* Legacy --color-* aliases (older pages) — same canonical values */
 :root {
   --color-brand-primary: 14 165 233;
   --color-brand-secondary: 16 185 129;
@@ -12,7 +79,6 @@
   --color-text-secondary: 71 85 105;
   --color-border-default: 226 232 240;
 }
-
 .dark {
   --color-brand-primary: 14 165 233;
   --color-surface-bg: 15 23 42;

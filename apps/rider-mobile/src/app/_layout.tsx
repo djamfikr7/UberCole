@@ -12,11 +12,13 @@
 import '../global.css';
 
 import { useEffect, useState } from 'react';
+import type { ReactNode } from 'react';
 import { ActivityIndicator, I18nManager, View } from 'react-native';
 import { Slot, SplashScreen } from 'expo-router';
 import * as SystemUI from 'expo-status-bar';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { I18nProvider } from '@ubercole/shared';
+import { ThemeProvider, useTheme } from '@ubercole/ui';
 import { useAuthStore } from '../lib/auth';
 import { hasOnboarded } from '../lib/onboarding';
 import OnboardingFlow from '../components/onboarding/OnboardingFlow';
@@ -52,29 +54,49 @@ export default function RootLayout() {
 
   if (!appReady) {
     return (
-      <View className="flex-1 items-center justify-center bg-brand-primary">
-        <ActivityIndicator size="large" color="#FFFFFF" />
-      </View>
+      <ThemeProvider>
+        <View className="flex-1 items-center justify-center bg-brand-primary">
+          <ActivityIndicator size="large" color="#FFFFFF" />
+        </View>
+      </ThemeProvider>
     );
   }
 
   return (
-    <I18nProvider
-      onLocaleChange={(locale) => {
-        // RTL for Arabic (best-effort; full effect on native after reload)
-        if (I18nManager.isRTL !== (locale === 'ar')) {
-          I18nManager.forceRTL(locale === 'ar');
-        }
-      }}
-    >
-      <QueryClientProvider client={queryClient}>
-        <SystemUI.StatusBar style="auto" />
-        {onboarded === false ? (
-          <OnboardingFlow onComplete={() => setOnboarded(true)} />
-        ) : (
-          <Slot />
-        )}
-      </QueryClientProvider>
-    </I18nProvider>
+    <ThemeProvider>
+      <I18nProvider
+        onLocaleChange={(locale) => {
+          // RTL for Arabic (best-effort; full effect on native after reload)
+          if (I18nManager.isRTL !== (locale === 'ar')) {
+            I18nManager.forceRTL(locale === 'ar');
+          }
+        }}
+      >
+        <QueryClientProvider client={queryClient}>
+          <ThemedRoot>
+            {onboarded === false ? (
+              <OnboardingFlow onComplete={() => setOnboarded(true)} />
+            ) : (
+              <Slot />
+            )}
+          </ThemedRoot>
+        </QueryClientProvider>
+      </I18nProvider>
+    </ThemeProvider>
+  );
+}
+
+/**
+ * Design System v2 — applies the `dark` class on the native root so the CSS
+ * variable tokens flip; syncs the status bar. On web the ThemeProvider toggles
+ * documentElement directly (NativeWind web runtime observes the class).
+ */
+function ThemedRoot({ children }: { children: ReactNode }) {
+  const { isDark } = useTheme();
+  return (
+    <View className={isDark ? 'dark flex-1' : 'flex-1'} style={{ flex: 1 }}>
+      <SystemUI.StatusBar style={isDark ? 'light' : 'dark'} />
+      {children}
+    </View>
   );
 }

@@ -38,22 +38,22 @@ export default function BroadcastPage() {
   const audienceLabel = targetRole === 'DRIVER' ? 'all drivers' : targetRole === 'RIDER' ? 'all riders' : 'all users';
 
   return (
-    <div className="min-h-screen bg-slate-900 text-white p-6">
+    <div className="min-h-screen bg-surface-background text-text-primary p-6">
       <header className="mb-8">
         <h1 className="text-2xl font-bold">Broadcast Composer</h1>
-        <p className="text-sm text-slate-400 mt-1">Send push/in-app notifications to users</p>
+        <p className="text-sm text-text-tertiary mt-1">Send push/in-app notifications to users</p>
       </header>
 
       <div className="max-w-2xl">
         {/* Target selector */}
         <div className="mb-6">
-          <label className="block text-sm text-slate-300 mb-2">Audience</label>
+          <label className="block text-sm text-text-secondary mb-2">Audience</label>
           <div className="flex gap-2">
             {(['DRIVER', 'RIDER', 'ALL'] as const).map(role => (
               <button
                 key={role}
                 onClick={() => setTargetRole(role)}
-                className={`px-4 py-2 rounded-lg text-sm font-medium transition-colors ${targetRole === role ? 'bg-blue-600 text-white' : 'bg-slate-800 text-slate-300 hover:bg-slate-700'}`}
+                className={`px-4 py-2 rounded-lg text-sm font-medium transition-colors ${targetRole === role ? 'bg-blue-600 text-white' : 'bg-surface-card text-text-secondary hover:bg-surface-input'}`}
               >
                 {role === 'DRIVER' ? 'Drivers' : role === 'RIDER' ? 'Riders' : 'All Users'}
               </button>
@@ -62,11 +62,11 @@ export default function BroadcastPage() {
         </div>
 
         {/* Message form */}
-        <div className="bg-slate-800 rounded-xl border border-slate-700 p-6 mb-6">
+        <div className="bg-surface-card rounded-xl border border-border p-6 mb-6">
           <div className="mb-4">
-            <label className="block text-sm text-slate-300 mb-1">Title</label>
+            <label className="block text-sm text-text-secondary mb-1">Title</label>
             <input
-              className="w-full bg-slate-700 border border-slate-600 rounded-lg px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:border-blue-500 focus:outline-none"
+              className="w-full bg-surface-input border border-border rounded-lg px-4 py-2.5 text-sm text-text-primary placeholder-text-tertiary focus:border-blue-500 focus:outline-none"
               placeholder="e.g. High demand downtown"
               value={title}
               onChange={e => setTitle(e.target.value)}
@@ -74,30 +74,30 @@ export default function BroadcastPage() {
             />
           </div>
           <div className="mb-4">
-            <label className="block text-sm text-slate-300 mb-1">Message</label>
+            <label className="block text-sm text-text-secondary mb-1">Message</label>
             <textarea
-              className="w-full bg-slate-700 border border-slate-600 rounded-lg px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:border-blue-500 focus:outline-none resize-none h-28"
+              className="w-full bg-surface-input border border-border rounded-lg px-4 py-2.5 text-sm text-text-primary placeholder-text-tertiary focus:border-blue-500 focus:outline-none resize-none h-28"
               placeholder="Message to all drivers in zone..."
               value={body}
               onChange={e => setBody(e.target.value)}
               maxLength={1000}
             />
-            <p className="text-xs text-slate-500 mt-1">{body.length}/1000</p>
+            <p className="text-xs text-text-tertiary mt-1">{body.length}/1000</p>
           </div>
 
           {/* Preview */}
           {title.trim() && body.trim() && (
-            <div className="mb-4 p-3 bg-slate-900 rounded-lg border border-slate-600">
-              <p className="text-xs text-slate-500 mb-1">Preview — sending to {audienceLabel}:</p>
-              <p className="text-sm font-medium text-white">{title}</p>
-              <p className="text-sm text-slate-300 mt-0.5">{body}</p>
+            <div className="mb-4 p-3 bg-surface-background rounded-lg border border-border">
+              <p className="text-xs text-text-tertiary mb-1">Preview — sending to {audienceLabel}:</p>
+              <p className="text-sm font-medium text-text-primary">{title}</p>
+              <p className="text-sm text-text-secondary mt-0.5">{body}</p>
             </div>
           )}
 
           <button
             onClick={send}
             disabled={sending || !title.trim() || !body.trim()}
-            className="px-8 py-2.5 bg-emerald-600 rounded-lg text-sm font-semibold hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+            className="px-8 py-2.5 bg-emerald-600 text-white rounded-lg text-sm font-semibold hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
           >
             {sending ? 'Sending...' : 'Send Broadcast'}
           </button>
@@ -105,7 +105,7 @@ export default function BroadcastPage() {
 
         {/* Result */}
         {result && (
-          <div className={`rounded-lg p-4 text-sm ${result.ok ? 'bg-emerald-900/30 border border-emerald-700 text-emerald-400' : 'bg-red-900/30 border border-red-700 text-red-400'}`}>
+          <div className={`rounded-lg p-4 text-sm ${result.ok ? 'bg-emerald-100/70 dark:bg-emerald-900/30 border border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-400' : 'bg-red-100/70 dark:bg-red-900/30 border border-red-300 dark:border-red-700 text-red-700 dark:text-red-400'}`}>
             {result.ok ? '✓ ' : '✗ '}{result.message}
           </div>
         )}

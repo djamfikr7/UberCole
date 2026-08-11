@@ -1,11 +1,8 @@
 /** @type {import('tailwindcss').Config} */
 
 /**
- * NativeWind (Tailwind for React Native) config for UberCole Driver Mobile.
- * Design tokens match /design/DesignTokens.md and mirror the rider app's
- * palette so both mobile apps share one visual language. The driver app
- * additionally uses semantic `status.*` colors (success/warning/error/info)
- * across the trip lifecycle and verification screens.
+ * NativeWind (Tailwind for React Native) config for UberCole Rider Mobile.
+ * Design tokens match /design/DesignTokens.md — brand palette, spacing, radius.
  */
 
 module.exports = {
@@ -26,53 +23,50 @@ module.exports = {
   theme: {
     extend: {
       colors: {
+        // Design System v2 — every token resolves via CSS variables defined in
+        // src/global.css (canonical copy of packages/ui/src/theme/tokens.css).
+        // Toggling the `dark` class on the root flips light ↔ dark everywhere.
         brand: {
-          primary: '#0EA5E9',
-          primaryDark: '#0284C7',
-          secondary: '#10B981',
-          accent: '#F59E0B',
-          danger: '#EF4444',
-          purple: '#8B5CF6',
+          primary: 'var(--brand-primary)',
+          primaryDark: 'var(--brand-primary-dark)',
+          secondary: 'var(--brand-secondary)',
+          accent: 'var(--brand-accent)',
+          danger: 'var(--brand-danger)',
+          purple: 'var(--brand-purple)',
         },
         surface: {
-          background: '#F8FAFC',
-          card: '#FFFFFF',
-          elevated: '#FFFFFF',
-          input: '#F1F5F9',
-          overlay: 'rgba(0,0,0,0.5)',
-          dark: {
-            background: '#0F172A',
-            card: '#1E293B',
-            elevated: '#334155',
-            input: '#1E293B',
-            overlay: 'rgba(0,0,0,0.7)',
-          },
+          background: 'var(--surface-background)',
+          card: 'var(--surface-card)',
+          elevated: 'var(--surface-elevated)',
+          input: 'var(--surface-input)',
+          overlay: 'var(--surface-overlay)',
         },
         text: {
-          primary: '#0F172A',
-          secondary: '#475569',
-          tertiary: '#94A3B8',
-          inverse: '#FFFFFF',
-          disabled: '#CBD5E1',
+          primary: 'var(--text-primary)',
+          secondary: 'var(--text-secondary)',
+          tertiary: 'var(--text-tertiary)',
+          inverse: 'var(--text-inverse)',
+          disabled: 'var(--text-disabled)',
         },
         border: {
-          DEFAULT: '#E2E8F0',
-          focus: '#0EA5E9',
-          error: '#EF4444',
+          DEFAULT: 'var(--border-default)',
+          focus: 'var(--border-focus)',
+          error: 'var(--border-error)',
         },
         map: {
-          bg: '#E8EAEC',
-          route: '#0EA5E9',
-          routeCompleted: '#CBD5E1',
-          driverPin: '#10B981',
-          riderPin: '#0EA5E9',
-          destinationPin: '#EF4444',
+          bg: 'var(--map-bg)',
+          route: 'var(--map-route)',
+          routeCompleted: 'var(--map-route-completed)',
+          driverPin: 'var(--map-driver-pin)',
+          riderPin: 'var(--map-rider-pin)',
+          destinationPin: 'var(--map-destination-pin)',
         },
         status: {
-          success: '#10B981',
-          warning: '#F59E0B',
-          error: '#EF4444',
-          info: '#0EA5E9',
+          success: 'var(--status-success)',
+          warning: 'var(--status-warning)',
+          error: 'var(--status-danger)',
+          danger: 'var(--status-danger)',
+          info: 'var(--status-info)',
         },
       },
       fontFamily: {

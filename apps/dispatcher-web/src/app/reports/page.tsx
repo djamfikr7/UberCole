@@ -42,15 +42,15 @@ export default function ReportsPage() {
     revenue: acc.revenue + r.totalRevenue,
   }), { trips: 0, completed: 0, cancelled: 0, revenue: 0 });
 
-  if (loading) return <div className="flex items-center justify-center h-screen text-slate-400">Loading reports...</div>;
+  if (loading) return <div className="flex items-center justify-center h-screen text-text-tertiary">Loading reports...</div>;
 
   return (
-    <div className="min-h-screen bg-slate-900 text-white p-6">
+    <div className="min-h-screen bg-surface-background text-text-primary p-6">
       <div className="flex justify-between items-center mb-6">
         <h1 className="text-2xl font-bold">Shift Reports</h1>
         <div className="flex gap-2">
           {(['7d', '30d'] as const).map(r => (
-            <button key={r} onClick={() => setRange(r)} className={`px-3 py-1.5 rounded text-sm ${range === r ? 'bg-blue-600' : 'bg-slate-800 text-slate-300'}`}>
+            <button key={r} onClick={() => setRange(r)} className={`px-3 py-1.5 rounded text-sm ${range === r ? 'bg-blue-600 text-white' : 'bg-surface-card text-text-secondary'}`}>
               {r === '7d' ? 'Last 7 days' : 'Last 30 days'}
             </button>
           ))}
@@ -59,27 +59,27 @@ export default function ReportsPage() {
 
       {/* Summary cards */}
       <div className="grid grid-cols-4 gap-4 mb-8">
-        <div className="bg-slate-800 rounded-lg p-4 border border-slate-700">
-          <p className="text-slate-400 text-sm">Total Trips</p>
+        <div className="bg-surface-card rounded-lg p-4 border border-border">
+          <p className="text-text-tertiary text-sm">Total Trips</p>
           <p className="text-2xl font-bold mt-1">{totals.trips}</p>
         </div>
-        <div className="bg-slate-800 rounded-lg p-4 border border-slate-700">
-          <p className="text-slate-400 text-sm">Completion Rate</p>
-          <p className="text-2xl font-bold mt-1 text-green-400">{totals.trips > 0 ? ((totals.completed / totals.trips) * 100).toFixed(0) : 0}%</p>
+        <div className="bg-surface-card rounded-lg p-4 border border-border">
+          <p className="text-text-tertiary text-sm">Completion Rate</p>
+          <p className="text-2xl font-bold mt-1 text-green-600 dark:text-green-400">{totals.trips > 0 ? ((totals.completed / totals.trips) * 100).toFixed(0) : 0}%</p>
         </div>
-        <div className="bg-slate-800 rounded-lg p-4 border border-slate-700">
-          <p className="text-slate-400 text-sm">Cancellations</p>
-          <p className="text-2xl font-bold mt-1 text-red-400">{totals.cancelled}</p>
+        <div className="bg-surface-card rounded-lg p-4 border border-border">
+          <p className="text-text-tertiary text-sm">Cancellations</p>
+          <p className="text-2xl font-bold mt-1 text-red-600 dark:text-red-400">{totals.cancelled}</p>
         </div>
-        <div className="bg-slate-800 rounded-lg p-4 border border-slate-700">
-          <p className="text-slate-400 text-sm">Revenue</p>
-          <p className="text-2xl font-bold mt-1 text-blue-400">${totals.revenue.toFixed(0)}</p>
+        <div className="bg-surface-card rounded-lg p-4 border border-border">
+          <p className="text-text-tertiary text-sm">Revenue</p>
+          <p className="text-2xl font-bold mt-1 text-blue-600 dark:text-blue-400">${totals.revenue.toFixed(0)}</p>
         </div>
       </div>
 
       {/* Daily breakdown */}
       <table className="w-full text-sm">
-        <thead className="text-left text-slate-400 border-b border-slate-700">
+        <thead className="text-left text-text-tertiary border-b border-border">
           <tr>
             <th className="p-3">Date</th><th className="p-3">Trips</th><th className="p-3">Completed</th>
             <th className="p-3">Cancelled</th><th className="p-3">Avg Wait</th><th className="p-3">Avg Fare</th>
@@ -88,21 +88,21 @@ export default function ReportsPage() {
         </thead>
         <tbody>
           {reports.map(r => (
-            <tr key={r.date} className="border-b border-slate-800 hover:bg-slate-800/50">
+            <tr key={r.date} className="border-b border-border hover:bg-surface-card/50">
               <td className="p-3">{new Date(r.date).toLocaleDateString()}</td>
               <td className="p-3">{r.totalTrips}</td>
-              <td className="p-3 text-green-400">{r.completedTrips}</td>
-              <td className="p-3 text-red-400">{r.cancelledTrips}</td>
+              <td className="p-3 text-green-600 dark:text-green-400">{r.completedTrips}</td>
+              <td className="p-3 text-red-600 dark:text-red-400">{r.cancelledTrips}</td>
               <td className="p-3">{Math.round(r.avgWaitSeconds / 60)}m {Math.round(r.avgWaitSeconds % 60)}s</td>
               <td className="p-3">${r.avgFare.toFixed(2)}</td>
               <td className="p-3 font-medium">${r.totalRevenue.toFixed(2)}</td>
               <td className="p-3">{r.activeDrivers}</td>
-              <td className="p-3 text-slate-400">{r.peakHour}</td>
+              <td className="p-3 text-text-tertiary">{r.peakHour}</td>
             </tr>
           ))}
         </tbody>
       </table>
-      {reports.length === 0 && <p className="text-slate-500 text-center mt-8">No report data available.</p>}
+      {reports.length === 0 && <p className="text-text-tertiary text-center mt-8">No report data available.</p>}
     </div>
   );
 }

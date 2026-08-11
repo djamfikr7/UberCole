@@ -7,19 +7,17 @@ import { api } from '@/lib/api-client';
 import { type ActiveTrip, decodePolyline, statusColor, formatFare } from '@/lib/types';
 import 'maplibre-gl/dist/maplibre-gl.css';
 
-// MVP OSM raster style — no API key needed
-const OSM_STYLE = {
-  version: 8 as const,
-  sources: {
-    osm: {
-      type: 'raster' as const,
-      tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],
-      tileSize: 256,
-      attribution: '© OpenStreetMap contributors',
-    },
-  },
-  layers: [{ id: 'osm', type: 'raster' as const, source: 'osm' }],
-};
+// OpenFreeMap VECTOR styles — no API key needed (ADR-0020 rendering upgrade).
+// Liberty (light, Google-like) / Dark Matter (dark mode), picked at map init.
+const OPENFREEMAP_LIGHT_STYLE = 'https://tiles.openfreemap.org/styles/liberty';
+const OPENFREEMAP_DARK_STYLE = 'https://tiles.openfreemap.org/styles/dark-matter';
+
+function resolveBaseStyle(): string {
+  if (typeof document !== 'undefined' && document.documentElement.classList.contains('dark')) {
+    return OPENFREEMAP_DARK_STYLE;
+  }
+  return OPENFREEMAP_LIGHT_STYLE;
+}
 
 const ROUTE_SOURCE = 'selected-route';
 const ROUTE_LAYER = 'selected-route-line';
@@ -66,7 +64,7 @@ export function DispatchMap({ trips, selectedTripId }: DispatchMapProps) {
     try {
       map = new maplibregl.Map({
         container: containerRef.current,
-        style: OSM_STYLE as unknown as maplibregl.StyleSpecification,
+        style: resolveBaseStyle() as unknown as maplibregl.StyleSpecification,
         center: [3.0588, 36.7538], // Algiers
         zoom: 11,
       });

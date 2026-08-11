@@ -49,23 +49,24 @@ export interface LatLng {
 }
 
 // ---------------------------------------------------------------------------
-// maplibre setup (OSM raster — no API key required)
+// maplibre setup — OpenFreeMap VECTOR styles (no API key required, ADR-0020
+// rendering upgrade). "Liberty" is the classic Google-like light style;
+// "Dark Matter" for dark mode. Both are MapLibre-native vector styles with
+// labels, road casing and zoom-independent crispness.
 // ---------------------------------------------------------------------------
 
-const OSM_STYLE = {
-  version: 8 as const,
-  sources: {
-    osm: {
-      type: 'raster' as const,
-      tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],
-      tileSize: 256,
-      attribution: '© OpenStreetMap contributors',
-    },
-  },
-  layers: [{ id: 'osm', type: 'raster' as const, source: 'osm' }],
-};
+const OPENFREEMAP_LIGHT_STYLE = 'https://tiles.openfreemap.org/styles/liberty';
+const OPENFREEMAP_DARK_STYLE = 'https://tiles.openfreemap.org/styles/dark-matter';
 
-const DEFAULT_CENTER: [number, number] = [-74.006, 40.7128]; // [lng, lat]
+/** Pick the base style for the CURRENT theme (checked once at map init). */
+function resolveBaseStyle(): string {
+  if (typeof document !== 'undefined' && document.documentElement.classList.contains('dark')) {
+    return OPENFREEMAP_DARK_STYLE;
+  }
+  return OPENFREEMAP_LIGHT_STYLE;
+}
+
+const DEFAULT_CENTER: [number, number] = [3.0588, 36.7538]; // [lng, lat] — Algiers
 const DEFAULT_ZOOM = 12;
 
 /**
@@ -183,7 +184,7 @@ export function MapView(props: MapViewProps) {
     try {
       m = new maplibregl.Map({
         container: containerRef.current,
-        style: OSM_STYLE as unknown as maplibregl.StyleSpecification,
+        style: resolveBaseStyle() as unknown as maplibregl.StyleSpecification,
         // Rough seed camera; the precise frame for `initial` is applied right
         // below via cameraForBounds so the first paint is already correct.
         center: initial ? [initial.longitude, initial.latitude] : DEFAULT_CENTER,

@@ -36,17 +36,25 @@ export default function AlertsPage() {
   // Live SOS queue (P02) — direct from /admin/sos, dispatcher-scoped.
   const [sosEvents, setSosEvents] = useState<{ id: string; type: string; status: string; lat: number; lng: number; tripId: string | null; note: string | null; createdAt: string }[]>([]);
 
-  const fetchSos = useCallback(async () => {
+  const fetchSos = useCallback(async (): Promise<boolean> => {
     try {
       const res = await api.get<{ events: Array<{ id: string; type: string; status: string; lat: number; lng: number; tripId: string | null; note: string | null; createdAt: string }> }>('/api/v1/admin/sos');
       setSosEvents(res.events ?? []);
-    } catch { /* keep last */ }
+      return true;
+    } catch { /* keep last */ return false; }
   }, []);
 
   useEffect(() => {
-    fetchSos();
-    const timer = setInterval(fetchSos, 6000);
-    return () => clearInterval(timer);
+    // Exponential poll backoff: 2s on success, double per consecutive failure up to 30s.
+    let pollDelay = 2000;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const tick = async () => {
+      const ok = await fetchSos();
+      pollDelay = ok ? 2000 : Math.min(pollDelay * 2, 30000);
+      timer = setTimeout(tick, pollDelay);
+    };
+    void tick();
+    return () => { if (timer) clearTimeout(timer); };
   }, [fetchSos]);
 
   const acknowledgeSos = async (id: string) => {
@@ -56,18 +64,26 @@ export default function AlertsPage() {
     } catch { /* ignore */ }
   };
 
-  const fetchAlerts = useCallback(async () => {
+  const fetchAlerts = useCallback(async (): Promise<boolean> => {
     try {
       const res = await api.get<{ alerts: Alert[] }>('/api/v1/dispatch/alerts');
       setAlerts(res.alerts ?? []);
-    } catch { /* keep last */ } finally {
+      return true;
+    } catch { /* keep last */ return false; } finally {
       setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    fetchAlerts();
-    const interval = setInterval(fetchAlerts, 5000);
+    // Exponential poll backoff: 2s on success, double per consecutive failure up to 30s.
+    let pollDelay = 2000;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const tick = async () => {
+      const ok = await fetchAlerts();
+      pollDelay = ok ? 2000 : Math.min(pollDelay * 2, 30000);
+      timer = setTimeout(tick, pollDelay);
+    };
+    void tick();
 
     const socket = getSocket();
     const onAlert = (alert: Alert) => {
@@ -75,7 +91,7 @@ export default function AlertsPage() {
     };
     socket.on('dispatch:alert', onAlert);
 
-    return () => { clearInterval(interval); socket.off('dispatch:alert', onAlert); };
+    return () => { if (timer) clearTimeout(timer); socket.off('dispatch:alert', onAlert); };
   }, [fetchAlerts]);
 
   const acknowledge = async (id: string) => {

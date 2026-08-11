@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { Bell, Loader2, Send } from 'lucide-react';
+import { Bell, Send } from 'lucide-react';
 import { api } from '@/lib/api-client';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -21,9 +21,15 @@ interface BroadcastForm {
   body: string;
   targetRole: 'RIDER' | 'DRIVER' | 'ALL';
   audience: 'ACTIVE' | 'ALL';
+  cityId: string;
 }
 
-const EMPTY: BroadcastForm = { title: '', body: '', targetRole: 'ALL', audience: 'ACTIVE' };
+interface City {
+  id: string;
+  name: string;
+}
+
+const EMPTY: BroadcastForm = { title: '', body: '', targetRole: 'ALL', audience: 'ACTIVE', cityId: '' };
 
 interface HistoryEntry {
   id: string;
@@ -41,6 +47,12 @@ export default function NotificationsPage() {
     queryKey: ['broadcast-history'],
     queryFn: () =>
       api.get<{ logs: HistoryEntry[] }>('/api/v1/admin-ext/audit-logs?action=SEND_BROADCAST&limit=10'),
+  });
+
+  // City targeting (GapAnalysis: broadcast lacked city filter)
+  const { data: cities } = useQuery({
+    queryKey: ['cities'],
+    queryFn: () => api.get<{ cities: City[] }>('/api/v1/cities'),
   });
 
   const send = useMutation({
@@ -137,6 +149,20 @@ export default function NotificationsPage() {
               </div>
             </div>
 
+            <div>
+              <label className="mb-1 block text-sm font-medium">City (optional)</label>
+              <select
+                className="h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm dark:border-slate-600 dark:bg-slate-800"
+                value={form.cityId}
+                onChange={(e) => setForm({ ...form, cityId: e.target.value })}
+              >
+                <option value="">All cities</option>
+                {(cities?.cities ?? []).map((c) => (
+                  <option key={c.id} value={c.id}>{c.name}</option>
+                ))}
+              </select>
+            </div>
+
             <Button className="w-full" disabled={!canSend} onClick={() => setConfirming(true)}>
               <Send size={14} /> Send Broadcast
             </Button>
@@ -202,7 +228,7 @@ export default function NotificationsPage() {
           await send.mutateAsync(form);
         }}
         title="Send this broadcast?"
-        description={`"${form.title}" will be delivered to ${roleLabel.toLowerCase()} (${form.audience === 'ACTIVE' ? 'active accounts' : 'all accounts'}). This cannot be recalled.`}
+        description={`"${form.title}" will be delivered to ${roleLabel.toLowerCase()} (${form.audience === 'ACTIVE' ? 'active accounts' : 'all accounts'})${form.cityId ? ' in the selected city' : ' in all cities'}. This cannot be recalled.`}
         confirmLabel={send.isPending ? 'Sending…' : 'Send'}
       />
     </div>

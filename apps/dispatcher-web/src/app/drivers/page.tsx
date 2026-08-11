@@ -30,18 +30,26 @@ export default function DriversPage() {
   const [filter, setFilter] = useState<'all' | 'ONLINE' | 'BUSY' | 'OFFLINE'>('all');
   const [search, setSearch] = useState('');
 
-  const fetchDrivers = useCallback(async () => {
+  const fetchDrivers = useCallback(async (): Promise<boolean> => {
     try {
       const res = await api.get<{ drivers: DriverInfo[] }>('/api/v1/dispatch/drivers');
       setDrivers(res.drivers ?? []);
-    } catch { /* keep last known */ } finally {
+      return true;
+    } catch { /* keep last known */ return false; } finally {
       setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    fetchDrivers();
-    const interval = setInterval(fetchDrivers, 5000);
+    // Exponential poll backoff: 2s on success, double per consecutive failure up to 30s.
+    let pollDelay = 2000;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const tick = async () => {
+      const ok = await fetchDrivers();
+      pollDelay = ok ? 2000 : Math.min(pollDelay * 2, 30000);
+      timer = setTimeout(tick, pollDelay);
+    };
+    void tick();
 
     const socket = getSocket();
     const onStatus = (data: { driverId: string; status: string }) => {
@@ -49,7 +57,7 @@ export default function DriversPage() {
     };
     socket.on('driver:status', onStatus);
 
-    return () => { clearInterval(interval); socket.off('driver:status', onStatus); };
+    return () => { if (timer) clearTimeout(timer); socket.off('driver:status', onStatus); };
   }, [fetchDrivers]);
 
   const filtered = drivers.filter(d => {

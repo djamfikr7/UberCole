@@ -72,9 +72,18 @@ export async function notifyUser(
     }
 
     // 3. External delivery channels (fire-and-forget, graceful skip)
-    void deliverPush(userId, payload);
-    void deliverSms(userId, payload, prisma);
-    void deliverEmail(userId, payload, prisma);
+    // Each channel can reject (e.g. a prisma lookup) — always attach .catch()
+    // so a failed delivery can never surface as an unhandled rejection and
+    // crash the process (ResilienceAudit #4).
+    void deliverPush(userId, payload).catch((err) => {
+      logger.warn({ err, userId, type: payload.type }, 'Push delivery failed (fire-and-forget)');
+    });
+    void deliverSms(userId, payload, prisma).catch((err) => {
+      logger.warn({ err, userId, type: payload.type }, 'SMS delivery failed (fire-and-forget)');
+    });
+    void deliverEmail(userId, payload, prisma).catch((err) => {
+      logger.warn({ err, userId, type: payload.type }, 'Email delivery failed (fire-and-forget)');
+    });
 
     logger.debug({ userId, type: payload.type, notificationId: notification.id }, 'Notification dispatched');
   } catch (err) {

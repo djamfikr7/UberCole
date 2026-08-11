@@ -4,6 +4,9 @@
  * Part A: cross-server journey across every vertical with real users and a
  *         live driver socket (negotiation → trip → cash → admin/dispatcher
  *         visibility → shared rides → courier → food → roadside → fleet).
+ * Part C/D: comms, grocery, loyalty + merchant-app flows.
+ * Part E: G1 settlement engine — merchant/courier wallet splits, payout
+ *         lifecycle, COD sender obligations, admin oversight.
  * Part B: stress — negotiation flood, concurrency races (seat booking,
  *         fleet unlock, courier/job assign), socket location flood, driver
  *         status flapping, trip-request burst, p95 latencies, error rates,
@@ -465,6 +468,100 @@ ok('D6', true, 'merchant e2e user cleaned up');
 
 
 // ════════════════════════════════════════════════════════════
+// PART E — SETTLEMENT ENGINE (G1)
+// ════════════════════════════════════════════════════════════
+console.log('\n════════ PART E — SETTLEMENT (G1) ════════\n');
+
+// Seeded, stable merchant — balances/ledger grow across runs (idempotent engine).
+const seedMerchUser = await prisma.user.findUnique({ where: { email: 'merchant@ubercole.test' } });
+const seedMerchant = await prisma.merchant.findUnique({ where: { userId: seedMerchUser!.id } });
+const seedItem = await prisma.merchantItem.findFirst({ where: { merchantId: seedMerchant!.id } });
+const seedMerchT = await login('merchant@ubercole.test', 'merchant12345');
+const seedDriverProfile = await prisma.driverProfile.findUnique({ where: { userId: (await prisma.user.findUnique({ where: { email: 'driver@ubercole.test' } }))!.id } });
+
+// E1. Merchant settlement ledger (endpoint from the wallet tab)
+const e1 = await api('GET', '/merchants/me/settlements', seedMerchT);
+ok('E1', e1.status === 200 && Array.isArray(e1.json.orders) && typeof e1.json.totals?.subtotal === 'number' && typeof e1.json.totals?.deliveryFees === 'number', `merchant settlement ledger: ${e1.json.orders?.length} settled orders, subtotal ${e1.json.totals?.subtotal}`);
+
+// E2. Full money loop: merchant order (COD) → courier delivers → wallets credited
+const e2Order = await api('POST', `/merchants/${seedMerchant!.id}/orders`, riderT, {
+  items: [{ itemId: seedItem!.id, qty: 2 }],
+  dropoffLat: 36.7538, dropoffLng: 3.0588, dropoffAddress: 'Rue Didouche Mourad',
+});
+ok('E2', e2Order.status === 201 && e2Order.json.deliveryId, `G1 merchant order created (${e2Order.status})`);
+const e2DeliveryId = e2Order.json.deliveryId;
+await api('POST', `/deliveries/${e2DeliveryId}/assign`, driverT, {});
+await api('POST', `/deliveries/${e2DeliveryId}/pickup`, driverT, {});
+const e2BeforeM = Number((await prisma.wallet.findUnique({ where: { userId: seedMerchUser!.id } }))?.balance ?? 0);
+const e2BeforeC = Number((await prisma.wallet.findUnique({ where: { userId: seedDriverProfile!.userId } }))?.balance ?? 0);
+const e2Deliver = await api('POST', `/deliveries/${e2DeliveryId}/deliver`, driverT, {});
+ok('E2', e2Deliver.status === 200 && e2Deliver.json.settlement?.status === 'SETTLED', `deliver settles (${e2Deliver.json.settlement?.status})`);
+const e2Row = await prisma.delivery.findUnique({ where: { id: e2DeliveryId } });
+const e2Subtotal = Number(e2Order.json.order.subtotal);
+const e2Rate = Number(seedMerchant!.commissionRate);
+const e2ExpectedM = Math.round(e2Subtotal * (1 - e2Rate) * 100) / 100;
+const e2ExpectedC = Number(e2Order.json.order.deliveryFee);
+const e2AfterM = Number((await prisma.wallet.findUnique({ where: { userId: seedMerchUser!.id } }))!.balance);
+const e2AfterC = Number((await prisma.wallet.findUnique({ where: { userId: seedDriverProfile!.userId } }))!.balance);
+ok('E2', e2Row!.settledAt != null && Number(e2Row!.merchantPayout) === e2ExpectedM && Number(e2Row!.platformFee) === Math.round(e2Subtotal * e2Rate * 100) / 100, `split recorded: M ${e2Row!.merchantPayout} / C ${e2Row!.courierEarning} / P ${e2Row!.platformFee}`);
+ok('E2', e2AfterM - e2BeforeM === e2ExpectedM && e2AfterC - e2BeforeC === e2ExpectedC, `wallets credited: merchant +${e2AfterM - e2BeforeM}, courier +${e2AfterC - e2BeforeC}`);
+const e2Ledger = await prisma.walletTransaction.findFirst({ where: { walletId: (await prisma.wallet.findUnique({ where: { userId: seedMerchUser!.id } }))!.id, type: 'MERCHANT_EARNING' }, orderBy: { createdAt: 'desc' } });
+ok('E2', !!e2Ledger && Number(e2Ledger.amount) === e2ExpectedM, `MERCHANT_EARNING ledger row (${e2Ledger?.amount})`);
+const e2Double = await api('POST', `/deliveries/${e2DeliveryId}/deliver`, driverT, {});
+ok('E2', e2Double.status === 409 && e2Double.json.error === 'INVALID_STATE', `double-deliver blocked (${e2Double.status} ${e2Double.json.error})`);
+const e2OrderRow = await prisma.merchantOrder.findUnique({ where: { id: e2Order.json.order.id } });
+ok('E2', e2OrderRow!.status === 'DELIVERED', 'merchant order lifecycle → DELIVERED');
+
+// E3. Payout lifecycle: request → admin queue → confirm (debit) / over-balance rejected
+const e3Payout = await api('POST', '/payouts', seedMerchT, { amount: e2ExpectedM, method: 'CASH' });
+ok('E3', e3Payout.status === 201 && e3Payout.json.payout.status === 'PENDING', `payout requested (${e3Payout.status})`);
+const e3Queue = await api('GET', '/admin/payouts?status=PENDING', adminT);
+ok('E3', e3Queue.status === 200 && e3Queue.json.payouts?.some((p: { id: string }) => p.id === e3Payout.json.payout.id), 'payout visible in admin queue');
+const e3BalBefore = Number((await prisma.wallet.findUnique({ where: { userId: seedMerchUser!.id } }))!.balance);
+const e3Confirm = await api('POST', `/admin/payouts/${e3Payout.json.payout.id}/confirm`, adminT, {});
+const e3BalAfter = Number((await prisma.wallet.findUnique({ where: { userId: seedMerchUser!.id } }))!.balance);
+ok('E3', e3Confirm.status === 200 && e3BalAfter === Math.round((e3BalBefore - e2ExpectedM) * 100) / 100, `admin confirm debits wallet (${e3BalBefore} → ${e3BalAfter})`);
+const e3Over = await api('POST', '/payouts', seedMerchT, { amount: 9_999_999, method: 'BANK' });
+ok('E3', e3Over.status === 422 && e3Over.json.error === 'INSUFFICIENT_FUNDS', `over-balance payout rejected (${e3Over.status})`);
+const e3ReConfirm = await api('POST', `/admin/payouts/${e3Payout.json.payout.id}/confirm`, adminT, {});
+ok('E3', e3ReConfirm.status === 409, `double-confirm blocked (${e3ReConfirm.status})`);
+
+// E4. Pure-courier COD: cash collected from recipient is OWED to the sender
+const e4Cod = await api('POST', '/deliveries', riderT, {
+  parcelWeightKg: 1, codAmount: 800,
+  pickupLat: 36.7538, pickupLng: 3.0588, pickupAddress: 'Rue Didouche',
+  dropoffLat: 36.7739, dropoffLng: 3.0886, dropoffAddress: 'Bastion 23',
+});
+await api('POST', `/deliveries/${e4Cod.json.delivery.id}/assign`, driverT, {});
+await api('POST', `/deliveries/${e4Cod.json.delivery.id}/pickup`, driverT, {});
+await api('POST', `/deliveries/${e4Cod.json.delivery.id}/deliver`, driverT, {});
+const e4Row = await prisma.delivery.findUnique({ where: { id: e4Cod.json.delivery.id } });
+const riderUser = await prisma.user.findUnique({ where: { email: 'rider@ubercole.test' } });
+ok('E4', e4Row!.codOwedToSender != null && Number(e4Row!.codOwedToSender) === 800 && e4Row!.senderPaidAt == null, 'COD obligation recorded (800 DA owed to sender)');
+const e4BalBefore = Number((await prisma.wallet.findUnique({ where: { userId: riderUser!.id } }))?.balance ?? 0);
+const e4Pay = await api('POST', `/admin/deliveries/${e4Cod.json.delivery.id}/pay-sender`, adminT, {});
+const e4BalAfter = Number((await prisma.wallet.findUnique({ where: { userId: riderUser!.id } }))!.balance);
+ok('E4', e4Pay.status === 200 && e4BalAfter === e4BalBefore + 800, `sender paid collected COD (${e4BalBefore} → ${e4BalAfter})`);
+const e4DoublePay = await api('POST', `/admin/deliveries/${e4Cod.json.delivery.id}/pay-sender`, adminT, {});
+ok('E4', e4DoublePay.status === 409, `double pay-sender blocked (${e4DoublePay.status})`);
+
+// E5. Admin settlement oversight: KPIs, ledger, merchant registry, commission
+const e5Ov = await api('GET', '/admin/settlement/overview', adminT);
+ok('E5', e5Ov.status === 200 && typeof e5Ov.json.overview?.settledDeliveries === 'number' && typeof e5Ov.json.overview?.merchantPayouts === 'number' && typeof e5Ov.json.overview?.pendingPayouts === 'number', `settlement overview KPIs (${e5Ov.json.overview?.settledDeliveries} settled)`);
+const e5Ledger = await api('GET', '/admin/settlements?page=1&limit=5', adminT);
+ok('E5', e5Ledger.status === 200 && e5Ledger.json.deliveries?.length >= 1 && e5Ledger.json.pagination?.pages >= 1, `settled ledger paginated (${e5Ledger.json.pagination?.total} total)`);
+const e5Merchants = await api('GET', '/admin/merchants', adminT);
+const e5Seed = e5Merchants.json.merchants?.find((m: { id: string }) => m.id === seedMerchant!.id);
+ok('E5', e5Merchants.status === 200 && e5Seed && typeof e5Seed.revenue === 'number' && e5Seed.user?.email, `merchant registry w/ revenue+owner (${e5Seed?.revenue} DZD)`);
+const e5Comm = await api('PATCH', `/admin/merchants/${seedMerchant!.id}/commission`, adminT, { commissionRate: 0.2 });
+ok('E5', e5Comm.status === 200 && Number(e5Comm.json.merchant.commissionRate) === 0.2, 'commission override → 0.2');
+await api('PATCH', `/admin/merchants/${seedMerchant!.id}/commission`, adminT, { commissionRate: e2Rate });
+const e5Suspend = await api('POST', `/admin/merchants/${seedMerchant!.id}/suspend`, adminT, { suspended: true });
+const e5Reopen = await api('POST', `/admin/merchants/${seedMerchant!.id}/suspend`, adminT, { suspended: false });
+ok('E5', e5Suspend.status === 200 && e5Suspend.json.merchant.status === 'SUSPENDED' && e5Reopen.json.merchant.status === 'ACTIVE', 'merchant suspend/reactivate round-trip');
+
+
+// ════════════════════════════════════════════════════════════
 // PART B — STRESS SUITE
 // ════════════════════════════════════════════════════════════
 console.log('\n════════ PART B — STRESS SUITE ════════\n');
@@ -565,7 +662,7 @@ ok('S8', burst.every((r) => r.status === 201) && burst5xx === 0, `trip burst: ${
 const healthRes = await fetch('http://localhost:3001/health/live');
 const healthEnd = { status: healthRes.status, json: {} };
 ok('S9', healthEnd.status === 200, `backend stable after all stress (health ${healthEnd.status})`);
-ok('S9', totalErrors <= 40, `total non-2xx across suite: ${totalErrors} (expected ~35 from deliberate rejection/error scenarios)`);
+ok('S9', totalErrors <= 44, `total non-2xx across suite: ${totalErrors} (expected ~39 from deliberate rejection/error scenarios incl. G1 Part E)`);
 console.log(`\n  p95 latency across ${latencies.length} calls: ${p95(latencies)}ms`);
 
 // ─── Cleanup stress users ───────────────────────────────────

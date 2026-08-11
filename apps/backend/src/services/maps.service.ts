@@ -7,6 +7,8 @@
  */
 
 import { z } from 'zod';
+import { logger } from '../utils/logger.js';
+import { photonBreaker, osrmBreaker } from '../utils/circuit-breaker.js';
 
 const PHOTON_URL = process.env.PHOTON_URL ?? 'http://localhost:2322';
 // Public Photon instance used as a dev fallback when the local Photon container
@@ -35,6 +37,8 @@ export interface GeoFeature {
 export interface GeocodeResult {
   query: string;
   hits: GeoFeature[];
+  /** True when the geocoder is unavailable and the response is empty (degraded). */
+  degraded?: boolean;
 }
 
 export interface ReverseGeocodeResult {
@@ -49,6 +53,12 @@ export interface RouteResult {
   distanceMeters: number;
   durationSeconds: number;
   geometry?: string; // encoded polyline
+  /** True when this is a straight-line haversine estimate (OSRM unavailable). */
+  approximate?: boolean;
+  /** Straight-line distance in km (present when approximate). */
+  distanceKm?: number;
+  /** Estimated duration in minutes (present when approximate). */
+  durationMin?: number;
 }
 
 // ─── Schemas (for Zod parsing) ─────────────────────────────────────────────────
@@ -108,37 +118,39 @@ export class MapsServiceError extends Error {
 async function fetchPhotonFeatures(
   buildPath: (base: string) => string,
 ): Promise<z.infer<typeof photonResponseSchema>['features']> {
-  const bases = [PHOTON_URL];
-  if (PHOTON_FALLBACK_URL.toLowerCase() !== 'none') bases.push(PHOTON_FALLBACK_URL);
+  return photonBreaker.exec(async () => {
+    const bases = [PHOTON_URL];
+    if (PHOTON_FALLBACK_URL.toLowerCase() !== 'none') bases.push(PHOTON_FALLBACK_URL);
 
-  let lastErr: unknown;
-  for (const base of bases) {
-    try {
-      const res = await fetch(`${base}${buildPath(base)}`, {
-        signal: AbortSignal.timeout(5_000),
-      });
-      if (!res.ok) {
-        lastErr = new MapsServiceError(`Photon returned ${res.status}`, 'photon', res.status);
-        continue;
+    let lastErr: unknown;
+    for (const base of bases) {
+      try {
+        const res = await fetch(`${base}${buildPath(base)}`, {
+          signal: AbortSignal.timeout(5_000),
+        });
+        if (!res.ok) {
+          lastErr = new MapsServiceError(`Photon returned ${res.status}`, 'photon', res.status);
+          continue;
+        }
+        const data: unknown = await res.json();
+        const parsed = photonResponseSchema.safeParse(data);
+        if (!parsed.success) {
+          lastErr = new MapsServiceError('Photon response shape unexpected', 'photon');
+          continue;
+        }
+        return parsed.data.features;
+      } catch (err) {
+        if (err instanceof MapsServiceError) {
+          lastErr = err;
+          continue;
+        }
+        lastErr = new MapsServiceError(`Photon unreachable: ${String(err)}`, 'photon');
       }
-      const data: unknown = await res.json();
-      const parsed = photonResponseSchema.safeParse(data);
-      if (!parsed.success) {
-        lastErr = new MapsServiceError('Photon response shape unexpected', 'photon');
-        continue;
-      }
-      return parsed.data.features;
-    } catch (err) {
-      if (err instanceof MapsServiceError) {
-        lastErr = err;
-        continue;
-      }
-      lastErr = new MapsServiceError(`Photon unreachable: ${String(err)}`, 'photon');
     }
-  }
-  throw lastErr instanceof MapsServiceError
-    ? lastErr
-    : new MapsServiceError('Photon unreachable', 'photon');
+    throw lastErr instanceof MapsServiceError
+      ? lastErr
+      : new MapsServiceError('Photon unreachable', 'photon');
+  });
 }
 
 /**
@@ -153,9 +165,23 @@ export async function forwardGeocode(
   const params = new URLSearchParams({ q: query, limit: String(limit), lang });
   if (layer) params.set('layer', layer);
 
-  const features = await fetchPhotonFeatures((base) =>
-    base === PHOTON_FALLBACK_URL ? `/api?${params}` : `/api/1/lookup?${params}`,
-  );
+  let features: z.infer<typeof photonResponseSchema>['features'];
+  try {
+    features = await fetchPhotonFeatures((base) =>
+      base === PHOTON_FALLBACK_URL ? `/api?${params}` : `/api/1/lookup?${params}`,
+    );
+  } catch (err) {
+    // Both Photon instances down (or circuit open) — degrade to an empty hit
+    // list instead of failing the request (ResilienceAudit #18). Reverse
+    // geocode already degrades to a coordinate label; this makes forward
+    // geocode degrade consistently.
+    logger.warn({ err, query }, 'Geocoding unavailable — returning empty hits');
+    return { query, hits: [], degraded: true };
+  }
+
+  if (features.length === 0) {
+    return { query, hits: [], degraded: true };
+  }
 
   return {
     query,
@@ -232,37 +258,39 @@ async function fetchOsrmRoute(
   toLat: number,
   toLon: number,
 ): Promise<RouteResult> {
-  const url =
-    `${baseUrl}/route/v1/driving/${fromLon},${fromLat};${toLon},${toLat}` +
-    `?overview=simplified&geometries=polyline`;
+  return osrmBreaker.exec(async () => {
+    const url =
+      `${baseUrl}/route/v1/driving/${fromLon},${fromLat};${toLon},${toLat}` +
+      `?overview=simplified&geometries=polyline`;
 
-  let data: unknown;
-  try {
-    const res = await fetch(url, { signal: AbortSignal.timeout(5_000) });
-    if (!res.ok) {
-      throw new MapsServiceError(`OSRM returned ${res.status}`, 'osrm', res.status);
+    let data: unknown;
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(5_000) });
+      if (!res.ok) {
+        throw new MapsServiceError(`OSRM returned ${res.status}`, 'osrm', res.status);
+      }
+      data = await res.json();
+    } catch (err) {
+      if (err instanceof MapsServiceError) throw err;
+      throw new MapsServiceError(`OSRM unreachable: ${String(err)}`, 'osrm');
     }
-    data = await res.json();
-  } catch (err) {
-    if (err instanceof MapsServiceError) throw err;
-    throw new MapsServiceError(`OSRM unreachable: ${String(err)}`, 'osrm');
-  }
 
-  const parsed = osrmResponseSchema.safeParse(data);
-  if (!parsed.success || parsed.data.routes.length === 0) {
-    const code = (data as { code?: string })?.code;
-    throw new MapsServiceError(
-      code === 'NoRoute' ? 'No route found between the two points' : 'OSRM response unexpected',
-      'osrm',
-    );
-  }
+    const parsed = osrmResponseSchema.safeParse(data);
+    if (!parsed.success || parsed.data.routes.length === 0) {
+      const code = (data as { code?: string })?.code;
+      throw new MapsServiceError(
+        code === 'NoRoute' ? 'No route found between the two points' : 'OSRM response unexpected',
+        'osrm',
+      );
+    }
 
-  const route = parsed.data.routes[0];
-  return {
-    distanceMeters: route.distance,
-    durationSeconds: route.duration,
-    geometry: route.geometry,
-  };
+    const route = parsed.data.routes[0];
+    return {
+      distanceMeters: route.distance,
+      durationSeconds: route.duration,
+      geometry: route.geometry,
+    };
+  });
 }
 
 /**
@@ -282,10 +310,42 @@ export async function getRoute(
   try {
     return await fetchOsrmRoute(OSRM_URL, fromLat, fromLon, toLat, toLon);
   } catch (primaryErr) {
-    if (OSRM_FALLBACK_URL.toLowerCase() === 'none') throw primaryErr;
-    // Local OSRM unavailable — retry against the public demo (dev convenience).
-    return fetchOsrmRoute(OSRM_FALLBACK_URL, fromLat, fromLon, toLat, toLon);
+    if (OSRM_FALLBACK_URL.toLowerCase() === 'none') {
+      // No fallback configured — degrade to a straight-line estimate once the
+      // breaker is open; otherwise surface the error for the route layer.
+      if (osrmBreaker.getState() === 'OPEN') return haversineRoute(fromLat, fromLon, toLat, toLon);
+      throw primaryErr;
+    }
+    try {
+      // Local OSRM unavailable — retry against the public demo (dev convenience).
+      return await fetchOsrmRoute(OSRM_FALLBACK_URL, fromLat, fromLon, toLat, toLon);
+    } catch (fallbackErr) {
+      // Both instances down AND the breaker has opened (repeated failures) —
+      // degrade to a straight-line haversine estimate instead of 502ing
+      // clients (ResilienceAudit #7).
+      if (osrmBreaker.getState() === 'OPEN') return haversineRoute(fromLat, fromLon, toLat, toLon);
+      throw fallbackErr;
+    }
   }
+}
+
+/**
+ * Straight-line route estimate used when OSRM is unavailable and the circuit
+ * breaker is open. Assumes ~25 km/h average urban driving speed for the
+ * duration estimate; flagged `approximate: true` so clients can distinguish
+ * it from a real drivable route (ResilienceAudit #7).
+ */
+function haversineRoute(fromLat: number, fromLon: number, toLat: number, toLon: number): RouteResult {
+  const distanceKm = haversineDistance(fromLat, fromLon, toLat, toLon) / 1000;
+  const durationMin = (distanceKm / 25) * 60;
+  return {
+    distanceMeters: Math.round(distanceKm * 1000),
+    durationSeconds: Math.round(durationMin * 60),
+    geometry: undefined,
+    approximate: true,
+    distanceKm: Math.round(distanceKm * 100) / 100,
+    durationMin: Math.round(durationMin * 100) / 100,
+  };
 }
 
 /**

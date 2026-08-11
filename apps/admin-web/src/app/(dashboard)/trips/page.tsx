@@ -1,13 +1,16 @@
 'use client';
 
 import { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { MapPin } from 'lucide-react';
 import { api } from '@/lib/api-client';
 import { Table, THead, TBody, TR, TH, TD } from '@/components/ui/table';
 import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Modal } from '@/components/ui/overlay';
 import { Pagination } from '@/components/ui/pagination';
 import { EmptyState, ErrorState, TableSkeleton } from '@/components/ui/state-views';
+import { useToast } from '@/components/ui/toast';
 import { TripDetailDrawer, type TripDetail } from '@/components/trip-detail-drawer';
 
 /**
@@ -21,6 +24,20 @@ interface TripsListResponse {
 
 const LIMIT = 20;
 
+/** Statuses where an admin may force-assign a driver (manual dispatch override). */
+const ASSIGNABLE = ['REQUESTED', 'MATCHING', 'NO_DRIVER_FOUND'];
+/** Statuses where an admin may force-cancel. */
+const CANCELLABLE = ['REQUESTED', 'MATCHING', 'MATCHED', 'DRIVER_ARRIVING', 'ARRIVED', 'IN_PROGRESS'];
+
+interface DispatchDriver {
+  id: string;
+  status: string;
+  user: { fullName: string; phone: string | null };
+  vehicle: { make: string; model: string; plate: string } | null;
+  rating: number;
+  totalTrips: number;
+}
+
 function statusVariant(status: string): 'neutral' | 'success' | 'danger' | 'warning' | 'info' {
   if (status === 'COMPLETED') return 'success';
   if (['MATCHING', 'MATCHED', 'DRIVER_ARRIVING', 'ARRIVED', 'IN_PROGRESS'].includes(status)) return 'info';
@@ -30,9 +47,12 @@ function statusVariant(status: string): 'neutral' | 'success' | 'danger' | 'warn
 }
 
 export default function TripsPage() {
+  const qc = useQueryClient();
+  const { toast } = useToast();
   const [page, setPage] = useState(1);
   const [status, setStatus] = useState<string>('');
   const [selected, setSelected] = useState<TripDetail | null>(null);
+  const [assigning, setAssigning] = useState<TripDetail | null>(null);
 
   const { data, isLoading, error, refetch } = useQuery({
     queryKey: ['trips', page, status],
@@ -43,7 +63,34 @@ export default function TripsPage() {
     },
   });
 
+  // Online fleet for the assign modal (dispatcher console endpoint, ADMIN-allowed)
+  const { data: fleet } = useQuery({
+    queryKey: ['dispatch-drivers'],
+    queryFn: () => api.get<{ drivers: DispatchDriver[] }>('/api/v1/dispatch/drivers'),
+  });
+
+  const assignDriver = useMutation({
+    mutationFn: ({ tripId, driverId }: { tripId: string; driverId: string }) =>
+      api.post(`/api/v1/dispatch/trips/${tripId}/assign`, { driverId }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['trips'] });
+      setAssigning(null);
+      toast('Driver assigned — trip matched');
+    },
+    onError: (e) => toast(e instanceof Error ? e.message : 'Assignment failed', 'error'),
+  });
+
+  const cancelTrip = useMutation({
+    mutationFn: (tripId: string) => api.post(`/api/v1/dispatch/trips/${tripId}/cancel`),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['trips'] });
+      toast('Trip cancelled (dispatch override)');
+    },
+    onError: () => toast('Cancel failed', 'error'),
+  });
+
   const trips = data?.trips ?? [];
+  const onlineDrivers = (fleet?.drivers ?? []).filter((d) => d.status === 'ONLINE');
 
   return (
     <div className="space-y-4 p-6">
@@ -93,6 +140,7 @@ export default function TripsPage() {
                     <TH>Status</TH>
                     <TH>Fare</TH>
                     <TH>Created</TH>
+                    <TH>Actions</TH>
                   </TR>
                 </THead>
                 <TBody>
@@ -108,17 +156,71 @@ export default function TripsPage() {
                       {/* Prisma Decimal serializes to string — wrap in Number() before formatting */}
                       <TD className="font-medium">${Number(trip.fareFinal ?? trip.fareEstimate ?? 0).toFixed(2)}</TD>
                       <TD className="text-xs text-slate-500">{new Date(trip.requestedAt).toLocaleString()}</TD>
+                      <TD>
+                        <div className="flex gap-2" onClick={(e) => e.stopPropagation()}>
+                          {ASSIGNABLE.includes(trip.status) && (
+                            <button onClick={() => setAssigning(trip)} className="text-sky-600 text-xs underline">Assign</button>
+                          )}
+                          {CANCELLABLE.includes(trip.status) && (
+                            <button
+                              onClick={() => { if (confirm('Force-cancel this trip?')) cancelTrip.mutate(trip.id); }}
+                              className="text-red-600 text-xs underline"
+                            >
+                              Cancel
+                            </button>
+                          )}
+                        </div>
+                      </TD>
                     </TR>
                   ))}
                 </TBody>
               </Table>
-              <Pagination page={data!.pagination.page} pages={data!.pagination.pages} onPageChange={setPage} />
+              <Pagination page={data?.pagination.page ?? 1} pages={data?.pagination.pages ?? 1} onPageChange={setPage} />
             </div>
           )}
         </div>
       )}
 
       <TripDetailDrawer trip={selected} onClose={() => setSelected(null)} />
+
+      {/* Manual dispatch override — assign a specific online driver to an unmatched trip */}
+      <Modal
+        open={!!assigning}
+        onClose={() => setAssigning(null)}
+        title={`Assign driver — ${assigning?.rider?.fullName ?? 'trip'}`}
+        footer={
+          <>
+            <Button variant="outline" size="sm" onClick={() => setAssigning(null)}>Cancel</Button>
+            <Button size="sm" disabled={!assigning || assignDriver.isPending} onClick={() => {
+              const sel = document.querySelector<HTMLSelectElement>('#dispatch-driver-select');
+              if (sel?.value && assigning) assignDriver.mutate({ tripId: assigning.id, driverId: sel.value });
+            }}>
+              Assign driver
+            </Button>
+          </>
+        }
+      >
+        {onlineDrivers.length === 0 ? (
+          <p className="py-6 text-center text-sm text-slate-400">No online drivers available right now.</p>
+        ) : (
+          <div className="space-y-3">
+            <p className="text-sm text-slate-500">
+              Pick an online driver to force-match this {assigning?.status.replace(/_/g, ' ').toLowerCase()} trip.
+            </p>
+            <select
+              id="dispatch-driver-select"
+              className="h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm dark:border-slate-600 dark:bg-slate-800"
+              defaultValue={onlineDrivers[0]?.id}
+            >
+              {onlineDrivers.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.user.fullName} · {d.vehicle ? `${d.vehicle.make} ${d.vehicle.model} (${d.vehicle.plate})` : 'no vehicle'} · ★{d.rating.toFixed(1)} · {d.totalTrips} trips
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+      </Modal>
     </div>
   );
 }

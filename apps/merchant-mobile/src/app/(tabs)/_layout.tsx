@@ -1,7 +1,7 @@
 /**
  * (tabs)/_layout.tsx — Tab navigator for UberCole Merchant.
  *
- * Four tabs: Dashboard (orders), Menu (items), Slots (pickup windows), Settings.
+ * Five tabs: Dashboard (orders), Menu (items), Slots (pickup windows), Wallet (G1 settlements), Settings.
  * Localized labels via @ubercole/shared i18n.
  */
 
@@ -22,6 +22,9 @@ function SlotsIcon({ color, size }: TabIconProps) {
 }
 function SettingsIcon({ color, size }: TabIconProps) {
   return <Ionicons name="person-outline" size={size} color={color} />;
+}
+function WalletIcon({ color, size }: TabIconProps) {
+  return <Ionicons name="wallet-outline" size={size} color={color} />;
 }
 
 export default function TabsLayout() {
@@ -55,6 +58,13 @@ export default function TabsLayout() {
         options={{
           title: t('merchant.slots'),
           tabBarIcon: ({ color, size }) => <SlotsIcon color={color} size={size} />,
+        }}
+      />
+      <Tabs.Screen
+        name="wallet"
+        options={{
+          title: t('merchant.wallet'),
+          tabBarIcon: ({ color, size }) => <WalletIcon color={color} size={size} />,
         }}
       />
       <Tabs.Screen

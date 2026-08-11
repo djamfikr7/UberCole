@@ -9,6 +9,7 @@
  */
 
 import Redis from 'ioredis';
+import { logger } from '../utils/logger.js';
 
 const FLAG_PREFIX = 'feature_flag:';
 const FLAGS_SET_KEY = 'feature_flags:index';
@@ -52,20 +53,34 @@ export class FeatureFlagService {
 
   /** Check if a feature is enabled */
   async isEnabled(flag: string): Promise<boolean> {
-    const val = await this.redis.get(`${FLAG_PREFIX}${flag}`);
-    if (val === null) return DEFAULT_FLAGS[flag] ?? false;
-    return val === '1';
+    try {
+      const val = await this.redis.get(`${FLAG_PREFIX}${flag}`);
+      if (val === null) return DEFAULT_FLAGS[flag] ?? false;
+      return val === '1';
+    } catch (err) {
+      // Redis outage — fail back to the shipped defaults so negotiation and
+      // rollout reads never hang or throw (ResilienceAudit #11).
+      logger.warn({ err, flag }, 'Feature flags: Redis read failed — using default');
+      return DEFAULT_FLAGS[flag] ?? false;
+    }
   }
 
   /** Get all flags with their states */
   async getAllFlags(): Promise<Record<string, boolean>> {
-    const flags = await this.redis.smembers(FLAGS_SET_KEY);
-    const result: Record<string, boolean> = {};
-    for (const flag of flags) {
-      const val = await this.redis.get(`${FLAG_PREFIX}${flag}`);
-      result[flag] = val === '1';
+    try {
+      const flags = await this.redis.smembers(FLAGS_SET_KEY);
+      const result: Record<string, boolean> = {};
+      for (const flag of flags) {
+        const val = await this.redis.get(`${FLAG_PREFIX}${flag}`);
+        result[flag] = val === '1';
+      }
+      return result;
+    } catch (err) {
+      // Redis outage — return the shipped defaults instead of failing the
+      // client SDK endpoint (ResilienceAudit #11).
+      logger.warn({ err }, 'Feature flags: Redis read failed — returning defaults');
+      return { ...DEFAULT_FLAGS };
     }
-    return result;
   }
 
   /** Set a flag (admin only) */

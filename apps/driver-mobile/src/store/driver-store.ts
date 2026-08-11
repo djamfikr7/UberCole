@@ -58,9 +58,13 @@ export const useDriverStore = create<DriverState>()((set) => ({
   setStatus: async (next: 'ONLINE' | 'OFFLINE') => {
     set({ status: next });
     const socket = driverSocket();
-    socket.on('connect', () => {
+    // Emit immediately when already connected. The single 'connect' listener
+    // registered in initDriverSocket re-emits the CURRENT status after every
+    // (re)connect — no per-call listener here (avoids listener leaks and
+    // stale status emissions).
+    if (socket.connected) {
       socket.emit('driver:status', { status: next });
-    });
+    }
   },
 
   acceptOffer: () => {
@@ -99,7 +103,7 @@ export const useDriverStore = create<DriverState>()((set) => ({
   },
 }));
 
-// Module-scoped socket — created once on first import.
+// Module-scoped socket — created once on first import (or after logout).
 let _socket: Socket | null = null;
 
 function driverSocket(): Socket {
@@ -108,9 +112,29 @@ function driverSocket(): Socket {
     // has set the JWT (layout effects run AFTER child effects, so a child
     // calling setStatus/acceptOffer first would otherwise create an
     // unauthenticated socket that the backend rejects at the handshake).
-    _socket = io(SOCKET_URL, { transports: ['websocket'], autoConnect: false });
+    _socket = io(SOCKET_URL, {
+      transports: ['websocket'],
+      autoConnect: false,
+      // Exponential reconnect backoff (default delay 1s, ×2 per attempt)
+      // capped at 10s, bounded to 30 attempts instead of infinite 1s retries.
+      reconnectionDelayMax: 10000,
+      reconnectionAttempts: 30,
+    });
   }
   return _socket;
+}
+
+/**
+ * Disconnect the driver socket (call on logout). The socket is a module
+ * singleton — tearing it down prevents stale listeners/emissions after
+ * sign-out. A fresh socket is created on the next initDriverSocket() call.
+ */
+export function disconnectDriverSocket(): void {
+  if (_socket) {
+    _socket.removeAllListeners();
+    _socket.disconnect();
+    _socket = null;
+  }
 }
 
 /** Stream the driver's position to the backend (Redis GEO set for matching). */

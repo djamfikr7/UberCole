@@ -31,6 +31,18 @@ interface DriverDetail {
   suspensions: { id: string; type: string; reason: string; startedAt: string; liftedAt: string | null }[];
 }
 
+interface DriverPerformance {
+  performance?: {
+    ratingAvg?: number;
+    acceptanceRate?: number;
+    cancellationRate?: number;
+    completedTrips?: number;
+  };
+  earnings?: { driverEarningsTotal?: number };
+  tripStats?: { tripCount?: number; completedCount?: number };
+  recentTrips?: Array<{ id: string; status: string; pickupAddress: string; destinationAddress: string; requestedAt: string }>;
+}
+
 function Row({ label, value }: { label: string; value: React.ReactNode }) {
   return (
     <div className="flex items-start justify-between gap-4 py-2 text-sm">
@@ -58,6 +70,13 @@ export function DriverDetailDrawer({ driverId, onClose }: { driverId: string | n
   const { data, isLoading } = useQuery({
     queryKey: ['admin-driver', driverId],
     queryFn: () => api.get<{ driver: DriverDetail }>(`/api/v1/admin/drivers/${driverId}`),
+    enabled: !!driverId,
+  });
+
+  // Performance scorecard (GapAnalysis row 4 — rich endpoint was never consumed)
+  const { data: perf } = useQuery({
+    queryKey: ['admin-driver-performance', driverId],
+    queryFn: () => api.get<DriverPerformance>(`/api/v1/admin/drivers/${driverId}/performance`),
     enabled: !!driverId,
   });
 
@@ -142,6 +161,38 @@ export function DriverDetailDrawer({ driverId, onClose }: { driverId: string | n
               <Row label="Active vehicle" value={d.activeVehicle ? <code className="text-xs">{d.activeVehicle.plateNumber}</code> : '—'} />
               <Row label="Joined" value={new Date(d.user.createdAt).toLocaleDateString()} />
             </div>
+
+            {/* Performance scorecard (GapAnalysis row 4 — rich endpoint now consumed) */}
+            {perf && (
+              <div className="rounded-lg border border-slate-200 p-4 dark:border-slate-700">
+                <h4 className="mb-3 text-xs font-semibold uppercase tracking-wide text-slate-500">Performance Scorecard</h4>
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="rounded-md bg-slate-50 p-3 dark:bg-slate-800">
+                    <p className="text-lg font-bold text-emerald-600">${Number(perf.earnings?.driverEarningsTotal ?? 0).toFixed(2)}</p>
+                    <p className="text-xs text-slate-500">Driver earnings</p>
+                  </div>
+                  <div className="rounded-md bg-slate-50 p-3 dark:bg-slate-800">
+                    <p className="text-lg font-bold">{perf.tripStats?.completedCount ?? 0}<span className="text-sm text-slate-400">/{perf.tripStats?.tripCount ?? 0}</span></p>
+                    <p className="text-xs text-slate-500">Completed / total trips</p>
+                  </div>
+                </div>
+                {perf.recentTrips && perf.recentTrips.length > 0 && (
+                  <div className="mt-3 space-y-1.5">
+                    <p className="text-xs font-medium text-slate-500">Recent trips</p>
+                    {perf.recentTrips.slice(0, 4).map((t) => (
+                      <div key={t.id} className="flex items-center justify-between gap-2 text-xs">
+                        <span className="truncate text-slate-600 dark:text-slate-300">
+                          {t.pickupAddress} → {t.destinationAddress}
+                        </span>
+                        <Badge variant={t.status === 'COMPLETED' ? 'success' : t.status === 'CANCELLED' ? 'danger' : 'info'}>
+                          {t.status.replace(/_/g, ' ')}
+                        </Badge>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Vehicles */}
             <div>

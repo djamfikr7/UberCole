@@ -1,27 +1,8 @@
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
 
-async function refreshToken(): Promise<string | null> {
-  if (typeof window === 'undefined') return null;
-  const rt = localStorage.getItem('dispatcher_refresh_token');
-  if (!rt) return null;
-  try {
-    const res = await fetch(`${API_URL}/api/v1/auth/refresh`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ refreshToken: rt }),
-    });
-    if (!res.ok) return null;
-    const json = await res.json();
-    const newToken = json.accessToken ?? json.data?.accessToken;
-    if (newToken) {
-      localStorage.setItem('dispatcher_access_token', newToken);
-      localStorage.setItem('dispatcher_refresh_token', json.refreshToken ?? rt);
-    }
-    return newToken ?? null;
-  } catch {
-    return null;
-  }
-}
+const REQUEST_TIMEOUT_MS = 10_000;
+const MAX_GET_RETRIES = 2;
+const RETRY_BASE_MS = 300;
 
 export class ApiError extends Error {
   constructor(public code: string, message: string, public status: number) {
@@ -29,35 +10,134 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(method: string, path: string, body?: unknown, _retried = false): Promise<T> {
-  const token = typeof window !== 'undefined' ? localStorage.getItem('dispatcher_access_token') : null;
+/** fetch() with a hard 10s timeout (AbortController + setTimeout, cleared after). */
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit = {},
+  timeoutMs: number = REQUEST_TIMEOUT_MS,
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Exponential backoff (300ms * 2^attempt) plus random jitter. */
+function backoffDelay(attempt: number): number {
+  return RETRY_BASE_MS * 2 ** attempt + Math.floor(Math.random() * 100);
+}
+
+let refreshInFlight: Promise<string | null> | null = null;
+
+/** Single-flight refresh — concurrent 401 callers share one in-flight request. */
+function refreshTokenSingleFlight(): Promise<string | null> {
+  if (!refreshInFlight) {
+    refreshInFlight = refreshToken().finally(() => {
+      refreshInFlight = null;
+    });
+  }
+  return refreshInFlight;
+}
+
+async function refreshToken(): Promise<string | null> {
+  if (typeof window === 'undefined') return null;
+  const rt = localStorage.getItem('dispatcher_refresh_token');
+  if (!rt) return null;
+  try {
+    const res = await fetchWithTimeout(`${API_URL}/api/v1/auth/refresh`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refreshToken: rt }),
+    });
+    if (!res.ok) return null;
+    // Guard the refresh body — a non-JSON response just fails the refresh.
+    const json = await res.json().catch(() => null);
+    const newToken = json?.accessToken ?? json?.data?.accessToken;
+    if (newToken) {
+      localStorage.setItem('dispatcher_access_token', newToken);
+      localStorage.setItem('dispatcher_refresh_token', json?.refreshToken ?? rt);
+    }
+    return newToken ?? null;
+  } catch {
+    return null;
+  }
+}
+
+async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const maxRetries = method === 'GET' ? MAX_GET_RETRIES : 0;
   const bodyPayload: string | null = body !== null ? JSON.stringify(body) : null;
+  let token = typeof window !== 'undefined' ? localStorage.getItem('dispatcher_access_token') : null;
   // Only send Content-Type when there IS a body — Fastify rejects empty JSON bodies
   const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
   if (bodyPayload !== null) headers['Content-Type'] = 'application/json';
-  const res = await fetch(`${API_URL}${path}`, {
-    method,
-    headers,
-    ...(bodyPayload !== null ? { body: bodyPayload } : {}),
-  });
-  // Auto-refresh on 401 (keeps long-lived dispatcher sessions alive)
-  if (res.status === 401 && !_retried && typeof window !== 'undefined') {
-    const newToken = await refreshToken();
-    if (newToken) {
-      return request<T>(method, path, body, true);
+  let refreshed = false;
+
+  for (let attempt = 0; ; attempt++) {
+    let res: Response;
+    try {
+      res = await fetchWithTimeout(`${API_URL}${path}`, {
+        method,
+        headers,
+        ...(bodyPayload !== null ? { body: bodyPayload } : {}),
+      });
+    } catch {
+      // Network error / timeout — retry GETs with backoff, then fail typed.
+      if (attempt < maxRetries) {
+        await sleep(backoffDelay(attempt));
+        continue;
+      }
+      throw new ApiError('NETWORK_ERROR', 'Unable to reach server. Check your connection.', 0);
     }
-    localStorage.removeItem('dispatcher_access_token');
-    localStorage.removeItem('dispatcher_refresh_token');
-    if (window.location.pathname !== '/login') {
-      window.location.href = '/login';
+
+    // Auto-refresh on 401 (single-flight) — retry this request once with the
+    // fresh token; never rotate the refresh token twice in parallel.
+    if (res.status === 401 && !refreshed && typeof window !== 'undefined') {
+      const newToken = await refreshTokenSingleFlight();
+      if (newToken) {
+        token = newToken;
+        headers['Authorization'] = `Bearer ${newToken}`;
+        refreshed = true;
+        continue;
+      }
+      localStorage.removeItem('dispatcher_access_token');
+      localStorage.removeItem('dispatcher_refresh_token');
+      if (window.location.pathname !== '/login') {
+        window.location.href = '/login';
+      }
+      throw new ApiError('UNAUTHORIZED', 'Session expired', 401);
     }
+
+    // Transient HTTP failures — retry GETs only (never 4xx except 429).
+    if (attempt < maxRetries && (res.status === 429 || res.status >= 500)) {
+      await sleep(backoffDelay(attempt));
+      continue;
+    }
+
+    // JSON parse guard — a non-JSON body on a 2xx is a protocol violation;
+    // on an error response fall back to the HTTP error below.
+    let json: any = {};
+    const text = await res.text();
+    if (text) {
+      try {
+        json = JSON.parse(text);
+      } catch {
+        if (res.ok) {
+          throw new ApiError('BAD_RESPONSE', 'Server returned an unreadable response.', res.status);
+        }
+      }
+    }
+    if (!res.ok) {
+      throw new ApiError(json?.error?.code ?? 'UNKNOWN', json?.error?.message ?? res.statusText, res.status);
+    }
+    return (json.data ?? json) as T;
   }
-  const text = await res.text();
-  const json = text ? JSON.parse(text) : {};
-  if (!res.ok) {
-    throw new ApiError(json?.error?.code ?? 'UNKNOWN', json?.error?.message ?? res.statusText, res.status);
-  }
-  return (json.data ?? json) as T;
 }
 
 export const api = {

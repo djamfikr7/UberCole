@@ -205,7 +205,18 @@ export const deliveryRoutes: FastifyPluginAsync = async (fastify: FastifyInstanc
       where: { id },
       data: { status: 'DELIVERED', deliveredAt: new Date(), codCollected: delivery.codAmount != null },
     });
-    return reply.send({ delivery: updated });
+    // G1 settlement: credit merchant (commission split) + courier (fee),
+    // sync MerchantOrder → DELIVERED, record COD obligation. Idempotent.
+    try {
+      const { settleDelivery } = await import('../services/settlement.service.js');
+      await settleDelivery(prisma, id);
+    } catch (settleErr) {
+      // Settlement failure must not break the delivery confirmation — surface
+      // as a warning field; admin overview exposes unsettled deliveries.
+      fastify.log.warn({ err: settleErr, deliveryId: id }, 'Settlement failed for delivery');
+      return reply.send({ delivery: updated, settlement: { error: 'SETTLEMENT_PENDING' } });
+    }
+    return reply.send({ delivery: updated, settlement: { status: 'SETTLED' } });
   });
 
   // POST /deliveries/:id/cancel — sender cancels before assign

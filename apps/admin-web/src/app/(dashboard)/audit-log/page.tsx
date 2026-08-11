@@ -53,12 +53,16 @@ export default function AuditLogPage() {
   const [search, setSearch] = useState('');
   const [expanded, setExpanded] = useState<string | null>(null);
   const limit = 25;
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
 
   const { data, isLoading, error, refetch } = useQuery({
-    queryKey: ['audit-logs', page, resource],
+    queryKey: ['audit-logs', page, resource, dateFrom, dateTo],
     queryFn: () => {
       const params = new URLSearchParams({ page: String(page), limit: String(limit) });
       if (resource) params.set('resource', resource);
+      if (dateFrom) params.set('dateFrom', dateFrom);
+      if (dateTo) params.set('dateTo', dateTo);
       return api.get<AuditResponse>(`/api/v1/admin-ext/audit-logs?${params}`);
     },
   });
@@ -104,6 +108,20 @@ export default function AuditLogPage() {
           <option value="">All resources</option>
           {RESOURCES.map((r) => <option key={r} value={r}>{r}</option>)}
         </select>
+        <Input
+          type="date"
+          aria-label="From date"
+          className="h-10 w-40"
+          value={dateFrom}
+          onChange={(e) => { setDateFrom(e.target.value); setPage(1); }}
+        />
+        <Input
+          type="date"
+          aria-label="To date"
+          className="h-10 w-40"
+          value={dateTo}
+          onChange={(e) => { setDateTo(e.target.value); setPage(1); }}
+        />
         <span className="text-xs text-slate-400">{total} events</span>
       </div>
 

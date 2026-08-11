@@ -27,7 +27,17 @@ export function registerIdempotencyHook(fastify: FastifyInstance, redis: Redis) 
     if (!idempotencyKey) return; // Optional — only enforced when header is present
 
     const redisKey = `${KEY_PREFIX}${idempotencyKey}`;
-    const cached = await redis.get(redisKey);
+
+    // Fail-open on Redis outage (ResilienceAudit #3): an idempotency key is a
+    // best-effort optimization, so a Redis failure must never hang or 500 a
+    // POST/PUT/PATCH. Log the warning and let the request through undeduped.
+    let cached: string | null = null;
+    try {
+      cached = await redis.get(redisKey);
+    } catch (err) {
+      fastify.log.warn({ err, idempotencyKey }, 'Idempotency: Redis read failed — proceeding without dedupe');
+      return;
+    }
 
     if (cached) {
       // Return cached response
@@ -37,8 +47,14 @@ export function registerIdempotencyHook(fastify: FastifyInstance, redis: Redis) 
     }
 
     // Store a pending marker to detect concurrent duplicates
-    const set = await redis.set(redisKey, JSON.stringify({ pending: true }), 'EX', IDEMPOTENCY_TTL_SECONDS, 'NX');
-    if (!set) {
+    let setResult: string | null = null;
+    try {
+      setResult = await redis.set(redisKey, JSON.stringify({ pending: true }), 'EX', IDEMPOTENCY_TTL_SECONDS, 'NX');
+    } catch (err) {
+      fastify.log.warn({ err, idempotencyKey }, 'Idempotency: Redis write failed — proceeding without dedupe');
+      return;
+    }
+    if (!setResult) {
       // Another request with same key is in-flight
       reply.status(409).send({ error: 'CONFLICT', message: 'Duplicate request in progress. Retry shortly.' });
       return;
@@ -58,8 +74,9 @@ export function registerIdempotencyHook(fastify: FastifyInstance, redis: Redis) 
       try {
         const body = JSON.parse(payload);
         await redis.set(redisKey, JSON.stringify({ statusCode, body }), 'EX', IDEMPOTENCY_TTL_SECONDS);
-      } catch {
-        // Non-JSON payload — skip caching
+      } catch (err) {
+        // Non-JSON payload or Redis outage — skip caching (fail-open)
+        fastify.log.warn({ err }, 'Idempotency: failed to cache response');
       }
     } else {
       // Remove pending marker on server error so client can retry

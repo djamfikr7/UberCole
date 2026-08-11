@@ -91,6 +91,27 @@ export const pricingRoutes: FastifyPluginAsync = async (fastify: FastifyInstance
     return reply.send({ rule });
   });
 
+  // DELETE /pricing/rules/:id — admin delete (matrix gap: no delete endpoint)
+  fastify.delete('/rules/:id', { preHandler: [authorize(['ADMIN'])] }, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const existing = await prisma.pricingRule.findUnique({ where: { id } });
+    if (!existing) return reply.status(404).send({ error: 'NOT_FOUND', message: 'Pricing rule not found' });
+
+    await prisma.pricingRule.delete({ where: { id } });
+
+    await prisma.auditLog.create({
+      data: {
+        adminId: (request.user as { userId: string }).userId,
+        action: 'DELETE_PRICING_RULE',
+        resource: 'PricingRule',
+        resourceId: id,
+        changes: { vehicleType: existing.vehicleType, cityId: existing.cityId ?? null },
+      },
+    });
+
+    return reply.send({ deleted: true, id });
+  });
+
   // GET /pricing/surge-zones — list active surge zones
   fastify.get('/surge-zones', async (_request, reply) => {
     const zones = await prisma.surgeZone.findMany({ where: { isActive: true } });

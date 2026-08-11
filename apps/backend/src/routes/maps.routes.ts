@@ -73,10 +73,19 @@ export const mapsRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
         }
 
         const result = await forwardGeocode(q, { limit, lang });
-        return reply.send({ query: result.query, hits: result.hits });
+        return reply.send({
+          query: result.query,
+          hits: result.hits,
+          ...(result.degraded ? { degraded: true } : {}),
+        });
       } catch (err) {
         if (err instanceof MapsServiceError) {
-          return reply.status(502).send({ error: err.message });
+          // Never leak upstream internals to clients (ResilienceAudit #8) —
+          // log the raw cause server-side and return a stable safe envelope.
+          fastify.log.error({ err, requestId: request.id }, 'Geocoding upstream failure');
+          return reply.status(502).send({
+            error: { code: 'UPSTREAM_UNAVAILABLE', message: 'Geocoding/routing temporarily unavailable' },
+          });
         }
         throw err;
       }
@@ -98,10 +107,20 @@ export const mapsRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
           distanceMeters: route.distanceMeters,
           durationSeconds: route.durationSeconds,
           geometry: route.geometry, // Google-encoded polyline of the drivable route
+          // Pass through the degraded/approximate signal when OSRM was
+          // unavailable so clients can price/estimate accordingly.
+          ...(route.approximate
+            ? { approximate: true, distanceKm: route.distanceKm, durationMin: route.durationMin }
+            : {}),
         });
       } catch (err) {
         if (err instanceof MapsServiceError) {
-          return reply.status(502).send({ error: err.message });
+          // Never leak upstream internals to clients (ResilienceAudit #8) —
+          // log the raw cause server-side and return a stable safe envelope.
+          fastify.log.error({ err, requestId: request.id }, 'Routing upstream failure');
+          return reply.status(502).send({
+            error: { code: 'UPSTREAM_UNAVAILABLE', message: 'Geocoding/routing temporarily unavailable' },
+          });
         }
         throw err;
       }

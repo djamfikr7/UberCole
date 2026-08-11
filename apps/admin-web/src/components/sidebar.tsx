@@ -4,7 +4,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { useAuth } from '@/hooks/use-auth';
 import { logout } from '@/lib/session';
-import { Bell, Car, DollarSign, Flag, FileText, Gift, MapPin, Route, ShieldCheck, Siren, Trophy, UserCog, Users, Wallet, Zap, BarChart3 } from 'lucide-react';
+import { Banknote, Bell, Car, CreditCard, DollarSign, Flag, FileText, Gift, HandCoins, MapPin, Route, ShieldCheck, Siren, Store, Trophy, UserCog, Users, Wallet, Zap, BarChart3 } from 'lucide-react';
 import { cn } from '@/lib/cn';
 
 const NAV: { section: string; items: { href: string; label: string; icon: typeof Car }[] }[] = [
@@ -31,8 +31,17 @@ const NAV: { section: string; items: { href: string; label: string; icon: typeof
       { href: '/cities', label: 'Cities', icon: MapPin },
       { href: '/surge-zones', label: 'Surge Zones', icon: Zap },
       { href: '/promotions', label: 'Promotions', icon: Gift },
-      { href: '/wallet-topups', label: 'Wallet Top-Ups', icon: Wallet },
       { href: '/loyalty', label: 'Loyalty & SOS', icon: Trophy },
+    ],
+  },
+  {
+    section: 'Finance',
+    items: [
+      { href: '/payments', label: 'Payments', icon: CreditCard },
+      { href: '/settlements', label: 'Settlements', icon: Banknote },
+      { href: '/payouts', label: 'Payouts', icon: HandCoins },
+      { href: '/merchants', label: 'Merchants', icon: Store },
+      { href: '/wallet-topups', label: 'Wallet Top-Ups', icon: Wallet },
     ],
   },
   {

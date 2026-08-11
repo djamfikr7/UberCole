@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { Platform } from 'react-native';
 import { api, ApiError } from './api-client';
+import { disconnectDriverSocket } from '../store/driver-store';
 
 // Web-compatible secure storage
 export async function secureGet(key: string): Promise<string | null> {
@@ -69,6 +70,8 @@ export const useAuth = create<AuthState>((set) => ({
     } catch {
       // Fire-and-forget — clear local state even if server call fails
     }
+    // Tear down the socket singleton so the next login starts clean
+    disconnectDriverSocket();
     await secureDelete('driver_access_token');
     await secureDelete('driver_refresh_token');
     set({ user: null });

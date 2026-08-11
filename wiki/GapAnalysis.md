@@ -30,7 +30,7 @@ route-path diff backend↔frontend, Prisma model coverage, auth matrix, socket p
 
 ## 3. Critical gaps (highest impact first)
 
-### G1 — Delivery / food / grocery settlement is a money hole (CRITICAL)
+### G1 — Delivery / food / grocery settlement is a money hole (CRITICAL) — ✅ IMPLEMENTED 2026-08-11
 The courier delivery chain (courier, food, grocery) has **no settlement**:
 - Rider pays courier cash; `codCollected: true` is a flag only — **no wallet credit,
   no earnings tracking, no platform commission, no merchant payout**.
@@ -41,6 +41,14 @@ The courier delivery chain (courier, food, grocery) has **no settlement**:
 - **Fix scope**: merchant/courier wallet ledger (reuse `WalletTransaction` types
   `MERCHANT_EARNING`/`COURIER_EARNING`), settlement on `deliver` (commission split per
   `Merchant.commissionRate`, courier fee + COD), and `MerchantOrder.status → DELIVERED` sync.
+
+**Implementation (2026-08-11)**: `settlement.service.ts` (idempotent `settleDelivery` on
+`settledAt` guard), `settlement.routes.ts` (merchant ledger, payout requests + admin
+confirm/reject, settlement overview/ledger, pay-sender COD, merchant registry + suspend +
+commission), schema migration `20260811110514_settlement_engine`. UIs: merchant-mobile
+Wallet tab (balance, revenue, payout request, history, ledger) + admin-web Settlements /
+Payouts / Merchants pages (sidebar Finance section). E2E Part E: 21 checks, all green
+(split math, wallet credits, idempotency, payout lifecycle, COD obligations).
 
 ### G2 — Push notifications & channel preferences (MEDIUM)
 `DeviceToken`, `NotificationPreference`, `NotificationDelivery` models exist (adopted from
@@ -79,15 +87,23 @@ scaffold (decision needed).
 
 ## 5. Recommended next steps (priority order)
 
-1. **G1 settlement engine** — merchant/courier wallets + order-status sync + E2E Part E
-2. **G2 push notifications** — device-token registration (rider/driver/merchant apps),
+1. ~~**G1 settlement engine**~~ ✅ DONE 2026-08-11 — wallets + splits + payout lifecycle +
+   COD obligations + admin oversight (see `wiki/modules/SettlementEngine.md`); E2E Part E green
+2. ~~**Admin capability gaps**~~ ✅ DONE 2026-08-11 — verification revoke + merchant docs,
+   performance scorecard UI, manual dispatch override, broadcast city targeting,
+   user temp/permanent suspension + ban UI, pricing delete, audit date filters,
+   merchant registry (see `wiki/AdminCapabilityMatrix.md` + `wiki/AdminDashboardPatterns.md`)
+3. ~~**Resilience hardening**~~ ✅ DONE 2026-08-11 — process guards, socket try/catch +
+   location throttle, Redis commandTimeout + fail-open fallbacks, circuit breakers wired,
+   maps degradation, client timeouts/retry/single-flight refresh (see `wiki/ResilienceAudit.md`)
+4. **G2 push notifications** — device-token registration (rider/driver/merchant apps),
    FCM adapter behind the existing flags, notification preferences UI
-3. **G6 chat realtime** — Socket.IO message events to `user:{id}` rooms (reuse negotiation bridge)
-4. **G3 analytics ingestion** — POST /analytics events + admin analytics page wiring
-5. **G4 parking zones** — zone CRUD + unlock-time validation
-6. **G7 trip rehydration** — restore active trip on app start
-7. **G8** — drop `AdminProfile` or document as scaffold
-8. **ADR-0020 maps** — Phase A rendering unification (largest UX win per cost)
+5. **G6 chat realtime** — Socket.IO message events to `user:{id}` rooms (reuse negotiation bridge)
+6. **G3 analytics ingestion** — POST /analytics events + admin analytics page wiring
+7. **G4 parking zones** — zone CRUD + unlock-time validation
+8. **G7 trip rehydration** — restore active trip on app start
+9. **G8** — drop `AdminProfile` or document as scaffold
+10. **ADR-0020 maps** — Phase A rendering unification (largest UX win per cost)
 
 ## Related
 

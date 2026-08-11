@@ -53,6 +53,7 @@ import { foodRoutes } from './routes/food.routes.js';
 import { fleetRoutes } from './routes/fleet.routes.js';
 import { communicationsRoutes } from './routes/communications.routes.js';
 import { loyaltyRoutes } from './routes/loyalty.routes.js';
+import { settlementRoutes } from './routes/settlement.routes.js';
 import { registerIdempotencyHook } from './utils/idempotency.js';
 import { AppError } from './utils/app-error.js';
 import { setupSocketHandlers } from './realtime/socket.handlers.js';
@@ -76,8 +77,14 @@ export const prisma = new PrismaClient({
 });
 
 export const redis = new Redis(REDIS_URL, {
+  // Keep maxRetriesPerRequest: null here — this shared client's duplicate()
+  // subscriptions back the BullMQ-style matching worker pub/sub, which needs
+  // unbounded retry. API-facing Redis calls are instead guarded with
+  // commandTimeout + try/catch fail-open fallbacks (idempotency, feature
+  // flags) so a Redis outage can never hang an HTTP request (ResilienceAudit #3).
   maxRetriesPerRequest: null,
   enableReadyCheck: true,
+  commandTimeout: 5000,
 });
 
 // Parse Redis connection for BullMQ (accepts redis://host:port or redis://user:pass@host:port)
@@ -208,6 +215,7 @@ async function startServer() {
   await fastify.register(fleetRoutes, { prefix: '/api/v1' });
   await fastify.register(communicationsRoutes, { prefix: '/api/v1' });
   await fastify.register(loyaltyRoutes, { prefix: '/api/v1' });
+  await fastify.register(settlementRoutes, { prefix: '/api/v1' });
 
   // --- Idempotency hook (Redis-backed, spec §26.3) ---
   registerIdempotencyHook(fastify, redis);
@@ -244,6 +252,9 @@ async function startServer() {
       origin: '*',
       methods: ['GET', 'POST'],
     },
+    // Cap inbound socket payloads (chat messages, location batches) so a
+    // single client cannot flood memory (ResilienceAudit #14).
+    maxHttpBufferSize: 1e6,
   });
   setupSocketHandlers(io, prisma, redis);
   initNotificationService(io);
@@ -276,8 +287,22 @@ async function startServer() {
   void runSuspensionExpiry();
   const suspensionExpiryTimer = setInterval(() => void runSuspensionExpiry(), 60 * 60 * 1000);
 
+  // --- Socket.IO HTTP server error guard (ResilienceAudit #14) ---
+  // Without this, an EADDRINUSE (or any listen error) surfaces as an unhandled
+  // 'error' event and kills the process with no logging or cleanup.
+  httpServer.on('error', (err: Error) => {
+    fastify.log.error({ err }, 'Socket.IO HTTP server error');
+    if ((err as NodeJS.ErrnoException).code === 'EADDRINUSE') {
+      fastify.log.error(
+        { port: SOCKET_IO_PORT },
+        `Socket.IO port ${SOCKET_IO_PORT} already in use — shutting down cleanly`,
+      );
+      void shutdown('SOCKET_EADDRINUSE', 1);
+    }
+  });
+
   // --- Graceful Shutdown ---
-  const shutdown = async (signal: string) => {
+  const shutdown = async (signal: string, exitCode = 0) => {
     // eslint-disable-next-line no-console
     console.log(`${signal} received, shutting down gracefully...`);
     clearInterval(suspensionExpiryTimer);
@@ -285,10 +310,28 @@ async function startServer() {
     await prisma.$disconnect();
     await redis.quit();
     io.close();
-    process.exit(0);
+    process.exit(exitCode);
   };
   process.on('SIGINT', () => shutdown('SIGINT'));
   process.on('SIGTERM', () => shutdown('SIGTERM'));
+
+  // --- Process-level crash guards (ResilienceAudit #1) ---
+  // Unhandled rejections (socket handlers, fire-and-forget promises) used to
+  // crash the whole Node process. Log and keep serving — the rejection is
+  // contained and cannot corrupt shared state.
+  process.on('unhandledRejection', (reason: unknown) => {
+    fastify.log.error({ err: reason }, 'Unhandled promise rejection');
+  });
+
+  // An uncaught exception leaves the process in an undefined state: log it and
+  // shut down gracefully instead of crashing mid-request or hanging forever.
+  process.on('uncaughtException', (err: Error) => {
+    fastify.log.error({ err }, 'Uncaught exception — shutting down');
+    // Safety net: force-exit if graceful shutdown stalls (corrupted state).
+    // Note: no .unref() — this project's DOM lib types setTimeout as number.
+    setTimeout(() => process.exit(1), 5000);
+    void shutdown('UNCAUGHT_EXCEPTION', 1);
+  });
 }
 
 startServer().catch((err) => {

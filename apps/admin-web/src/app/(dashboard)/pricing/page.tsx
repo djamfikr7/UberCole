@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { Loader2, Pencil, Plus } from 'lucide-react';
+import { Loader2, Pencil, Plus, Trash2 } from 'lucide-react';
 import { api } from '@/lib/api-client';
 import { Table, THead, TBody, TR, TH, TD } from '@/components/ui/table';
 import { Badge } from '@/components/ui/badge';
@@ -101,6 +101,12 @@ export default function PricingPage() {
     onError: () => toast('Save failed', 'error'),
   });
 
+  const remove = useMutation({
+    mutationFn: (id: string) => api.delete(`/api/v1/pricing/rules/${id}`),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ['pricing-rules'] }); toast('Pricing rule deleted'); },
+    onError: () => toast('Delete failed', 'error'),
+  });
+
   const rules = data?.rules ?? [];
   const f = editing?.form;
 
@@ -157,6 +163,15 @@ export default function PricingPage() {
                       <TD>
                         <Button size="sm" variant="ghost" onClick={() => setEditing({ id: r.id, form: toForm(r) })} aria-label={`Edit ${r.vehicleType}`}>
                           <Pencil size={14} />
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          aria-label={`Delete ${r.vehicleType}`}
+                          onClick={() => { if (confirm(`Delete the ${r.vehicleType} pricing rule?`)) remove.mutate(r.id); }}
+                          className="text-red-500 hover:text-red-600"
+                        >
+                          <Trash2 size={14} />
                         </Button>
                       </TD>
                     </TR>

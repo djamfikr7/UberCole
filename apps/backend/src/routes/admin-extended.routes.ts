@@ -15,15 +15,26 @@ export const adminExtendedRoutes: FastifyPluginAsync = async (fastify: FastifyIn
   await featureFlags.init();
 
   // ─── GET /api/v1/admin-ext/audit-logs ──────────────────────
-  // Paginated audit log with filters
+  // Paginated audit log with filters (adminId, resource, action, dateFrom/dateTo)
   fastify.get('/audit-logs', {
     preHandler: [(fastify as any).authorize(['ADMIN'])],
   }, async (request: any, reply) => {
-    const { adminId, resource, action, page = '1', limit = '50' } = request.query as Record<string, string>;
+    const { adminId, resource, action, dateFrom, dateTo, page = '1', limit = '50' } = request.query as Record<string, string>;
     const where: any = {};
     if (adminId) where.adminId = adminId;
     if (resource) where.resource = resource;
     if (action) where.action = action;
+    if (dateFrom || dateTo) {
+      where.createdAt = {};
+      if (dateFrom) {
+        const from = new Date(dateFrom);
+        if (!isNaN(from.getTime())) where.createdAt.gte = from;
+      }
+      if (dateTo) {
+        const to = new Date(dateTo);
+        if (!isNaN(to.getTime())) where.createdAt.lte = to;
+      }
+    }
 
     const [logs, total] = await Promise.all([
       prisma.auditLog.findMany({

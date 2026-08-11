@@ -78,6 +78,14 @@ export default function VerificationPage() {
     onError: () => toast('Rejection failed', 'error'),
   });
 
+  // Revoke an APPROVED document → back to PENDING re-review (GapAnalysis: verification revoke)
+  const revoke = useMutation({
+    mutationFn: (id: string) =>
+      api.post(`/api/v1/verification/${id}/revoke`, { target: 'PENDING', reason: 'Revoked by admin — re-review required' }),
+    onSuccess: () => { invalidate(); closeViewer(); toast('Approval revoked — document back to review queue'); },
+    onError: () => toast('Revoke failed', 'error'),
+  });
+
   function openViewer(doc: QueueDoc) {
     setViewing(doc);
     setZoom(1);
@@ -230,6 +238,17 @@ export default function VerificationPage() {
                   <Button size="sm" disabled={approve.isPending || viewing.status === 'APPROVED'} onClick={() => approve.mutate(viewing.id)}>
                     Approve
                   </Button>
+                  {viewing.status === 'APPROVED' && (
+                    <Button
+                      variant="danger"
+                      size="sm"
+                      disabled={revoke.isPending}
+                      onClick={() => revoke.mutate(viewing.id)}
+                      title="Return an approved document to the review queue"
+                    >
+                      Revoke
+                    </Button>
+                  )}
                 </>
               )}
             </div>

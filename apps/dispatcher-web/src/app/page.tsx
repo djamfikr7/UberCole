@@ -46,28 +46,41 @@ export default function DispatchDashboard() {
   const [selectedTripId, setSelectedTripId] = useState<string | null>(null);
   const [metrics, setMetrics] = useState<Metrics | null>(null);
 
-  const fetchActiveTrips = useCallback(async () => {
+  const fetchActiveTrips = useCallback(async (): Promise<boolean> => {
     try {
       const res = await api.get<{ trips: ActiveTrip[] }>('/api/v1/trips?status=active');
       setTrips(res.trips ?? []);
+      return true;
     } catch {
       /* keep the last known list on transient errors */
+      return false;
     } finally {
       setIsLoading(false);
     }
   }, []);
 
-  const fetchMetrics = useCallback(async () => {
+  const fetchMetrics = useCallback(async (): Promise<boolean> => {
     try {
       const res = await api.get<Metrics>('/api/v1/dispatch/metrics');
       setMetrics(res);
-    } catch { /* keep last */ }
+      return true;
+    } catch { /* keep last */ return false; }
   }, []);
 
   useEffect(() => {
-    fetchActiveTrips();
-    fetchMetrics();
-    const interval = setInterval(() => { fetchActiveTrips(); fetchMetrics(); }, 4000);
+    // Exponential poll backoff: 2s on success, double per consecutive failure
+    // up to 30s, reset on success — stops hammering a downed backend.
+    const POLL_MIN_MS = 2000;
+    const POLL_MAX_MS = 30000;
+    let pollDelay = POLL_MIN_MS;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const tick = async () => {
+      const [tripsOk, metricsOk] = await Promise.all([fetchActiveTrips(), fetchMetrics()]);
+      pollDelay = tripsOk && metricsOk ? POLL_MIN_MS : Math.min(pollDelay * 2, POLL_MAX_MS);
+      timer = setTimeout(tick, pollDelay);
+    };
+    void tick();
 
     const socket = getSocket();
     socket.on('trip:status', (data: { tripId: string; status: string }) => {
@@ -80,7 +93,7 @@ export default function DispatchDashboard() {
     });
 
     return () => {
-      clearInterval(interval);
+      if (timer) clearTimeout(timer);
       socket.off('trip:status');
     };
   }, [fetchActiveTrips, fetchMetrics]);

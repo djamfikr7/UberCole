@@ -6,10 +6,11 @@ export default function TabsLayout() {
   const { t } = useI18n();
   return (
     <Tabs screenOptions={{ tabBarActiveTintColor: '#0ea5e9' }}>
-      {/* Primary tabs — a clean 4-tab bar: Dashboard, Earnings, Trips, Settings. */}
+      {/* Primary tabs — a clean 5-tab bar: Dashboard, Earnings, Trips, Quests, Settings. */}
       <Tabs.Screen name="dashboard" options={{ title: t('nav.home'), tabBarIcon: () => null }} />
       <Tabs.Screen name="earnings" options={{ title: t('nav.earnings'), tabBarIcon: () => null }} />
       <Tabs.Screen name="trips" options={{ title: t('nav.trips'), tabBarIcon: () => null }} />
+      <Tabs.Screen name="quests" options={{ title: t('nav.quests'), tabBarIcon: () => null }} />
       <Tabs.Screen name="settings" options={{ title: t('nav.settings'), tabBarIcon: () => null }} />
       {/* Secondary / flow screens — still routable via router.push()/socket flow,
           but hidden from the tab bar (href: null) so navigation stays logical. */}

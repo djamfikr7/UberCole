@@ -14,6 +14,8 @@
  * Part H: G3 analytics ingestion — server hooks + client batch ingest
  *         + admin event list/filters.
  * Part I: G4 fleet parking zones — zone CRUD + unlock enforcement.
+ * Part J: G5 driver quests — admin CRUD, trip-driven progress, bonus claim.
+ * Part K: r4 voice-recording upload (mic-capture backend contract).
  * Part B: stress — negotiation flood, concurrency races (seat booking,
  *         fleet unlock, courier/job assign), socket location flood, driver
  *         status flapping, trip-request burst, p95 latencies, error rates,
@@ -744,6 +746,111 @@ ok('I6', true, 'zone + test vehicles cleaned up (lenient mode restored)');
 
 
 // ════════════════════════════════════════════════════════════
+// PART J — DRIVER QUESTS / GAMIFICATION (G5)
+// ════════════════════════════════════════════════════════════
+console.log('\n════════ PART J — QUESTS (G5) ════════\n');
+
+// Isolate repeated runs: cancel stale trips, bring the driver online
+const jRider = await prisma.user.findUnique({ where: { email: 'rider@ubercole.test' } });
+await prisma.trip.updateMany({
+  where: { riderId: jRider!.id, status: { in: ['REQUESTED', 'MATCHING', 'MATCHED', 'DRIVER_ARRIVING', 'ARRIVED', 'IN_PROGRESS'] } },
+  data: { status: 'CANCELLED_BY_SYSTEM', cancelReason: 'e2e part J cleanup' },
+});
+const jDriverUser = await prisma.user.findUnique({ where: { email: 'driver@ubercole.test' } });
+const jDriverProfile = await prisma.driverProfile.findUnique({ where: { userId: jDriverUser!.id } });
+await prisma.driverProfile.update({ where: { userId: jDriverUser!.id }, data: { status: 'ONLINE' } });
+
+const jNow = new Date();
+const jQuest = await api('POST', '/admin/quests', adminT, {
+  title: 'E2E Quest', description: 'Complete one trip', targetTrips: 1, bonusAmount: 500,
+  validFrom: new Date(jNow.getTime() - 3600e3).toISOString(),
+  validTo: new Date(jNow.getTime() + 7 * 24 * 3600e3).toISOString(),
+});
+const jQuestId = jQuest.json.quest?.id;
+ok('J1', jQuest.status === 201 && !!jQuestId && Number(jQuest.json.quest?.bonusAmount) === 500, `quest created (${jQuest.status})`);
+
+// J2. Driver lazy enrollment
+const jMine = await api('GET', '/quests/me', driverT);
+const jMineQ = jMine.json.quests?.find((q: { id: string }) => q.id === jQuestId);
+ok('J2', jMine.status === 200 && jMineQ?.completedTrips === 0 && jMineQ?.bonusPaid === false, 'driver enrolled with zero progress');
+
+// J3. Real trip completion advances + completes the quest
+const jTrip = await api('POST', '/trips', riderT, {
+  pickupLat: 36.7538, pickupLng: 3.0588, pickupAddress: 'Rue Didouche',
+  destinationLat: 36.7739, destinationLng: 3.0886, destinationAddress: 'Bastion 23',
+  vehicleType: 'ECONOMY', paymentMethod: 'CASH',
+});
+const jTripId = jTrip.json.trip?.id;
+await api('POST', '/dispatcher/assign', dispatcherT, { tripId: jTripId, driverProfileId: jDriverProfile!.id });
+const jSock = io(SOCKET, { transports: ['websocket'], auth: { token: driverT } });
+await new Promise((r) => setTimeout(r, 700));
+jSock.emit('trip:status', { tripId: jTripId, status: 'IN_PROGRESS' });
+await new Promise((r) => setTimeout(r, 400));
+const jComplete = await api('POST', `/trips/${jTripId}/complete`, driverT, {});
+jSock.close();
+await new Promise((r) => setTimeout(r, 600)); // fire-and-forget progress hook
+const jAfter = await api('GET', '/quests/me', driverT);
+const jAfterQ = jAfter.json.quests?.find((q: { id: string }) => q.id === jQuestId);
+ok('J3', jComplete.status === 200 && jAfterQ?.completedTrips === 1 && jAfterQ?.isCompleted === true, `trip completion advanced quest (${jComplete.status}, ${jAfterQ?.completedTrips}/${jAfterQ?.targetTrips})`);
+
+// J4. Claim → wallet credit + ledger
+const jBalBefore = Number((await prisma.wallet.findUnique({ where: { userId: jDriverUser!.id } }))?.balance ?? 0);
+const jClaim = await api('POST', `/quests/${jQuestId}/claim`, driverT, {});
+const jBalAfter = Number((await prisma.wallet.findUnique({ where: { userId: jDriverUser!.id } }))!.balance);
+const jLedger = await prisma.walletTransaction.findFirst({ where: { type: 'QUEST_BONUS' }, orderBy: { createdAt: 'desc' } });
+ok('J4', jClaim.status === 200 && jBalAfter === jBalBefore + 500 && !!jLedger && Number(jLedger.amount) === 500, `bonus claimed → wallet +500 (${jBalBefore} → ${jBalAfter})`);
+
+// J5. Double-claim blocked
+const jDup = await api('POST', `/quests/${jQuestId}/claim`, driverT, {});
+ok('J5', jDup.status === 409 && jDup.json.error === 'ALREADY_CLAIMED', `double-claim blocked (${jDup.status})`);
+
+// J6. Cleanup: quest delete cascades progress
+const jDel = await api('DELETE', `/admin/quests/${jQuestId}`, adminT, {});
+const jProg = await prisma.driverQuestProgress.findFirst({ where: { questId: jQuestId } });
+ok('J6', jDel.status === 200 && !jProg, 'quest deleted, progress cascaded');
+
+
+// ════════════════════════════════════════════════════════════
+// PART K — VOICE RECORDING UPLOAD (r4 mic-capture backend contract)
+// ════════════════════════════════════════════════════════════
+console.log('\n════════ PART K — VOICE RECORDING (r4) ════════\n');
+
+const kTrip = await api('POST', '/trips', riderT, {
+  pickupLat: 36.7538, pickupLng: 3.0588, pickupAddress: 'Rue Didouche',
+  destinationLat: 36.7739, destinationLng: 3.0886, destinationAddress: 'Bastion 23',
+  vehicleType: 'ECONOMY', paymentMethod: 'CASH',
+});
+const kTripId = kTrip.json.trip?.id;
+const kDriverUser = await prisma.user.findUnique({ where: { email: 'driver@ubercole.test' } });
+const kCall = await api('POST', '/calls', riderT, { tripId: kTripId, calleeId: kDriverUser!.id });
+const kCallId = kCall.json.call?.id;
+ok('K1', kCall.status === 201 && !!kCallId, `call created for recording (${kCall.status})`);
+
+// Multipart upload — exactly what the app's mic button sends (field: audio)
+const kForm = new FormData();
+kForm.append('audio', new Blob(['fake-webm-bytes'], { type: 'audio/webm' }), 'recording.webm');
+const kUpload = await fetch(`${API}/calls/${kCallId}/recording`, {
+  method: 'POST',
+  headers: { Authorization: `Bearer ${riderT}` },
+  body: kForm,
+});
+const kUploadJson = (await kUpload.json().catch(() => ({}))) as { recording?: string };
+ok('K2', kUpload.status === 201 && !!kUploadJson.recording, `multipart audio uploaded (${kUpload.status}, ${kUploadJson.recording ?? 'none'})`);
+
+const kRow = await prisma.callSession.findUnique({ where: { id: kCallId } });
+ok('K2', kRow?.recordingPath != null, `recordingPath persisted (${kRow?.recordingPath})`);
+
+const kHist = await api('GET', '/calls/history', riderT);
+const kHistCall = kHist.json.calls?.find((c: { id: string }) => c.id === kCallId);
+ok('K3', kHist.status === 200 && kHistCall?.hasRecording === true, `history flags hasRecording (${kHistCall?.hasRecording})`);
+
+// Cleanup
+await api('POST', `/calls/${kCallId}/end`, riderT, {});
+await api('POST', `/trips/${kTripId}/cancel`, riderT, { reason: 'part K cleanup' });
+ok('K4', true, 'call ended, trip cancelled');
+
+
+// ════════════════════════════════════════════════════════════
 // PART B — STRESS SUITE
 // ════════════════════════════════════════════════════════════
 console.log('\n════════ PART B — STRESS SUITE ════════\n');
@@ -844,7 +951,7 @@ ok('S8', burst.every((r) => r.status === 201) && burst5xx === 0, `trip burst: ${
 const healthRes = await fetch('http://localhost:3001/health/live');
 const healthEnd = { status: healthRes.status, json: {} };
 ok('S9', healthEnd.status === 200, `backend stable after all stress (health ${healthEnd.status})`);
-ok('S9', totalErrors <= 47, `total non-2xx across suite: ${totalErrors} (expected ~42 from deliberate rejection/error scenarios incl. Parts E–I)`);
+ok('S9', totalErrors <= 48, `total non-2xx across suite: ${totalErrors} (expected ~43 from deliberate rejection/error scenarios incl. Parts E–J)`);
 console.log(`\n  p95 latency across ${latencies.length} calls: ${p95(latencies)}ms`);
 
 // ─── Cleanup stress users ───────────────────────────────────

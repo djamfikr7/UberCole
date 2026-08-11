@@ -26,6 +26,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { io, type Socket } from 'socket.io-client';
 import { useI18n } from '@ubercole/shared';
 import { api, getToken } from '../../lib/api-client';
+import { startVoiceRecording, stopVoiceRecordingAndUpload } from '../../lib/voice-recorder';
 
 // ─── Backend shapes ──────────────────────────────────────────
 interface ChatMessage {
@@ -78,6 +79,10 @@ export default function DriverTripChatScreen() {
   const [call, setCall] = useState<CallRecord | null>(null);
   const [callPhase, setCallPhase] = useState<CallPhase>('IDLE');
   const [callBusy, setCallBusy] = useState(false);
+
+  // Mic capture (r4) — voice note during an active call
+  const [recordingVoice, setRecordingVoice] = useState(false);
+  const [voiceMsg, setVoiceMsg] = useState<string | null>(null);
 
   const [assistOpen, setAssistOpen] = useState(false);
   const [assist, setAssist] = useState<AssistResult | null>(null);
@@ -222,6 +227,21 @@ export default function DriverTripChatScreen() {
     }
   };
 
+  const toggleRecording = async () => {
+    if (!call || callPhase !== 'ACTIVE') return;
+    setVoiceMsg(null);
+    if (!recordingVoice) {
+      const started = await startVoiceRecording();
+      if (started) setRecordingVoice(true);
+      else setVoiceMsg('Mic unavailable');
+    } else {
+      setRecordingVoice(false);
+      const res = await stopVoiceRecordingAndUpload(call.id);
+      setVoiceMsg(res.ok ? t('call.saved') : res.error ?? 'Upload failed');
+      if (res.ok) void loadCall(); // refresh hasRecording badge
+    }
+  };
+
   const endCall = async () => {
     if (!call || callBusy) return;
     setCallBusy(true);
@@ -320,11 +340,32 @@ export default function DriverTripChatScreen() {
             </>
           )}
           {callPhase === 'ACTIVE' && (
-            <TouchableOpacity onPress={() => void endCall()} className="bg-brand-danger rounded-full px-md py-xs" disabled={callBusy}>
-              <Text className="text-button text-text-inverse text-xs">{t('call.end')}</Text>
-            </TouchableOpacity>
+            <>
+              <TouchableOpacity
+                onPress={() => void toggleRecording()}
+                className={`rounded-full px-md py-xs mr-sm ${recordingVoice ? 'bg-status-danger' : 'bg-surface-input'}`}
+                disabled={callBusy}
+              >
+                <View className="flex-row items-center">
+                  {recordingVoice && <View className="w-2 h-2 rounded-full bg-brand-danger mr-xs" />}
+                  <Ionicons name={recordingVoice ? 'stop' : 'mic-outline'} size={14} color={recordingVoice ? '#EF4444' : '#0EA5E9'} />
+                  <Text className={`text-button text-xs ml-xs ${recordingVoice ? 'text-brand-danger' : 'text-text-primary'}`}>
+                    {recordingVoice ? t('call.recording') : t('call.record')}
+                  </Text>
+                </View>
+              </TouchableOpacity>
+              <TouchableOpacity onPress={() => void endCall()} className="bg-brand-danger rounded-full px-md py-xs" disabled={callBusy}>
+                <Text className="text-button text-text-inverse text-xs">{t('call.end')}</Text>
+              </TouchableOpacity>
+            </>
           )}
         </View>
+      )}
+
+      {voiceMsg && callPhase !== 'IDLE' && (
+        <Text className="text-bodySmall text-text-secondary text-center px-md py-xs bg-surface-card border-b border-border">
+          {voiceMsg}
+        </Text>
       )}
 
       {/* AI assist panel */}

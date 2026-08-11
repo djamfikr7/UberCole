@@ -16,6 +16,7 @@ import { validatePromo, lockPromoForUser } from '../services/promotions.service.
 import { chargeTrip } from '../services/payments.service.js';
 import { checkAndApplyAutoSuspension } from '../services/driver-suspension.service.js';
 import { trackEvent } from '../services/analytics.service.js';
+import { advanceQuestProgress } from '../services/quest.service.js';
 import { notifyUser } from '../services/notification.service.js';
 import { registerDemand, removeDemand } from '../services/surge.service.js';
 import { computeUserTier } from './loyalty.routes.js';
@@ -312,6 +313,11 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
 
     const completedTrip = await prisma.trip.findUnique({ where: { id } });
     if (!completedTrip) return reply.status(404).send({ error: 'NOT_FOUND' });
+
+    // G5: gamification — advance active quest progress (fire-and-forget)
+    if (driverProfile) {
+      void advanceQuestProgress(prisma, driverProfile.id).catch(() => {});
+    }
 
     // Auto-charge: trigger payment (cash marked PENDING until driver confirms, wallet charged immediately)
     const chargeResult = await chargeTrip(prisma, {

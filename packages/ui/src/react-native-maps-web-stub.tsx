@@ -3,19 +3,23 @@
 /**
  * Web-only implementation of the `react-native-maps` surface.
  *
+ * Shared home (ADR-0020 Phase A — rendering unification): both the rider and
+ * driver apps' metro configs alias `react-native-maps` to THIS file on the
+ * `web` platform (see each app's metro.config.js). Native platforms keep the real
+ * react-native-maps untouched.
+ *
  * react-native-maps ships native components that deep-import
  * `react-native/Libraries/...`, which cannot be bundled for the web platform
  * (there is no `Platform.js` for web inside the native `react-native` package).
  * Metro aliases `react-native-maps` to this module when `platform === "web"`
  * (see metro.config.js) so the rider/driver apps can render in a browser.
  *
- * On native platforms the real `react-native-maps` is used untouched.
- *
  * Unlike the previous gray placeholder, this renders a REAL interactive map
  * using maplibre-gl with free OpenStreetMap raster tiles (no API key needed),
  * mirroring the approach already proven in dispatcher-web's dispatch-map.tsx.
  * It supports the declarative `<Marker>` / `<Polyline>` children that the
- * rider screens use, so the booking + live-trip flows draw a real route.
+ * rider/driver screens use, so booking, live-trip and navigation flows all
+ * draw a real route.
  */
 
 import React, {

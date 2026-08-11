@@ -79,8 +79,15 @@ ray-cast point-in-polygon (`utils/geo.ts`); when active zones exist an available
 must be inside one to unlock (422 OUTSIDE_PARKING_ZONE), otherwise legacy lenient mode;
 vehicles auto-tagged with `parkingZoneId`. E2E Part I (6 checks incl. enforcement).
 
-### G5 — Gamification / driver quests (LOW)
-`DriverQuest`/`DriverQuestProgress`/`DriverSubscription` adopted but unimplemented (V2).
+### G5 — Gamification / driver quests (LOW) — ✅ IMPLEMENTED 2026-08-11
+`DriverQuest`/`DriverQuestProgress`/`DriverSubscription` adopted but were unimplemented.
+
+**Implementation**: `quest.routes.ts` — admin CRUD (zod, validFrom/validTo, minRating,
+applicableVehicleTypes) + `GET /quests/me` (lazy enrollment) + `POST /quests/:id/claim`;
+`quest.service.ts` — trip-completion hook (fire-and-forget `advanceQuestProgress`) and
+atomic bonus claim (bonusPaid guard + wallet credit in ONE transaction, `QUEST_BONUS`
+ledger row); driver app Quests tab (progress bars, claim button, AR/EN/FR).
+E2E Part J (6 checks). `DriverSubscription` remains unused (V2 tiering).
 
 ### G6 — Chat is polling, not realtime (LOW-MEDIUM) — ✅ IMPLEMENTED 2026-08-11
 Trip chat polls `/messages/conversation/:tripId` every 4 s. Socket bridge (message events
@@ -100,9 +107,11 @@ changes and clears it on terminal states; `rehydrateTrip()` restores the snapsho
 then reconciles against `GET /trips?status=active` (server = source of truth, status
 mapping REQUESTED/MATCHING→searching, MATCHED→driver_matched, …); called on home mount.
 
-### G8 — Dead/legacy model (LOW)
-`AdminProfile` never referenced; role checks use `User.role`. Safe to remove or keep as schema
-scaffold (decision needed).
+### G8 — Dead/legacy model (LOW) — ✅ RESOLVED 2026-08-11
+`AdminProfile` was never referenced; role checks use `User.role`. **Dropped** via
+migration `20260811141500_drop_admin_profile` (removed the model + `User.adminProfile`
+relation). Decision: role-based access lives on `User.role` (ADMIN/DISPATCHER); a future
+RBAC layer (permission tables) would be built fresh per AdminDashboardPatterns research.
 
 ## 4. Spec items still designed-only (per DecisionLog/Roadmap)
 
@@ -129,8 +138,12 @@ scaffold (decision needed).
 6. ~~**G3 analytics ingestion**~~ ✅ DONE — ingest endpoint + server hooks + admin panel; E2E Part H
 7. ~~**G4 parking zones**~~ ✅ DONE — CRUD + unlock enforcement; E2E Part I
 8. ~~**G7 trip rehydration**~~ ✅ DONE — snapshot + server reconcile on app start
-9. **G8** — drop `AdminProfile` or document as scaffold
-10. **ADR-0020 maps** — Phase A rendering unification (largest UX win per cost)
+9. ~~**G8 dead AdminProfile**~~ ✅ DROPPED — migration `20260811141500_drop_admin_profile` + DecisionLog
+10. ~~**G5 driver quests**~~ ✅ DONE — admin CRUD + trip progress hook + atomic bonus claim + Quests tab; E2E Part J
+11. ~~**SMS/email adapters**~~ ✅ DONE — real Twilio REST + AWS SES (SigV4) adapters, env-gated, delivery trail
+12. ~~**Call mic-capture**~~ ✅ DONE — rider/driver call panels record + upload voice notes (MediaRecorder web / expo-av native); E2E Part K
+13. ~~**ADR-0020 Phase A**~~ ✅ DONE — shared MapLibre web surface in `packages/ui`, both apps aliased; Phases B–D remain
+14. **ADR-0020 Phases B–D** — Valhalla + instructions, navigation/animations, self-hosted tiles/offline
 
 ## Related
 

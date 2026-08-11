@@ -16,6 +16,7 @@
 
 import type { Server as SocketIOServer } from 'socket.io';
 import type { PrismaClient, Prisma } from '@prisma/client';
+import crypto from 'crypto';
 import { logger } from '../utils/logger.js';
 import { FeatureFlagService } from './feature-flags.service.js';
 
@@ -231,9 +232,9 @@ async function deliverPush(ctx: ChannelCtx): Promise<void> {
 }
 
 /**
- * SMS via Twilio.
+ * SMS via Twilio REST API (real adapter).
  * Required env: TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_FROM_NUMBER.
- * Integration point: twilio SDK → client.messages.create().
+ * Sends via api.twilio.com Messages.json with Basic auth; no SDK dependency.
  */
 async function deliverSms(ctx: ChannelCtx): Promise<void> {
   const sid = process.env.TWILIO_ACCOUNT_SID;
@@ -248,20 +249,65 @@ async function deliverSms(ctx: ChannelCtx): Promise<void> {
     await recordDelivery(ctx, 'SMS', 'SKIPPED', 'No phone on user');
     return;
   }
-  // V2: integrate twilio SDK here
-  logger.info({ userId: ctx.userId, phone: user.phone, type: ctx.payload.type }, 'SMS: would send Twilio SMS (integration pending)');
-  await recordDelivery(ctx, 'SMS', 'SENT');
+  try {
+    const form = new URLSearchParams({
+      To: user.phone,
+      From: from,
+      Body: `${ctx.payload.title}: ${ctx.payload.body}`.slice(0, 1600),
+    });
+    const res = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${sid}/Messages.json`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Basic ${Buffer.from(`${sid}:${token}`).toString('base64')}`,
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: form.toString(),
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) {
+      const detail = (await res.text().catch(() => '')).slice(0, 300);
+      throw new Error(`Twilio HTTP ${res.status}: ${detail}`);
+    }
+    await recordDelivery(ctx, 'SMS', 'SENT');
+    logger.info({ userId: ctx.userId, phone: user.phone, type: ctx.payload.type }, 'SMS: sent via Twilio');
+  } catch (err) {
+    await recordDelivery(ctx, 'SMS', 'FAILED', String((err as Error).message ?? err).slice(0, 500));
+    logger.warn({ err, userId: ctx.userId }, 'SMS: Twilio send failed');
+  }
+}
+
+// ─── AWS SigV4 signing (minimal, for SES REST) ──────────────
+const sha256hex = (data: string): string => crypto.createHash('sha256').update(data, 'utf8').digest('hex');
+const hmac = (key: Buffer | string, data: string): Buffer => crypto.createHmac('sha256', key).update(data, 'utf8').digest();
+
+function signV4(opts: {
+  secret: string;
+  date: Date;
+  region: string;
+  service: string;
+  canonicalRequest: string;
+}): { amzDate: string; scope: string; signature: string } {
+  const amzDate = opts.date.toISOString().replace(/[:-]|\.\d{3}/g, '');
+  const dateStamp = amzDate.slice(0, 8);
+  const scope = `${dateStamp}/${opts.region}/${opts.service}/aws4_request`;
+  const stringToSign = ['AWS4-HMAC-SHA256', amzDate, scope, sha256hex(opts.canonicalRequest)].join('\n');
+  const kDate = hmac(`AWS4${opts.secret}`, dateStamp);
+  const kRegion = hmac(kDate, opts.region);
+  const kService = hmac(kRegion, opts.service);
+  const kSigning = hmac(kService, 'aws4_request');
+  return { amzDate, scope, signature: hmac(kSigning, stringToSign).toString('hex') };
 }
 
 /**
- * Email via AWS SES.
- * Required env: SES_REGION, SES_FROM_EMAIL (AWS credentials via env or IAM role).
- * Integration point: @aws-sdk/client-ses → SendEmailCommand.
+ * Email via AWS SES REST API (real adapter, SigV4-signed, no SDK dependency).
+ * Required env: AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, SES_REGION, SES_FROM_EMAIL.
  */
 async function deliverEmail(ctx: ChannelCtx): Promise<void> {
   const region = process.env.SES_REGION;
   const fromEmail = process.env.SES_FROM_EMAIL;
-  if (!region || !fromEmail) {
+  const accessKey = process.env.AWS_ACCESS_KEY_ID;
+  const secretKey = process.env.AWS_SECRET_ACCESS_KEY;
+  if (!region || !fromEmail || !accessKey || !secretKey) {
     await recordDelivery(ctx, 'EMAIL', 'SKIPPED', 'SES env not configured');
     return;
   }
@@ -270,7 +316,46 @@ async function deliverEmail(ctx: ChannelCtx): Promise<void> {
     await recordDelivery(ctx, 'EMAIL', 'SKIPPED', 'No email on user');
     return;
   }
-  // V2: integrate @aws-sdk/client-ses here
-  logger.info({ userId: ctx.userId, email: user.email, type: ctx.payload.type }, 'Email: would send SES email (integration pending)');
-  await recordDelivery(ctx, 'EMAIL', 'SENT');
+  try {
+    // SES Query API (SendEmail), form-encoded body signed with SigV4
+    const form = new URLSearchParams({
+      Action: 'SendEmail',
+      Version: '2010-12-01',
+      Source: fromEmail,
+      'Destination.ToAddresses.member.1': user.email,
+      'Message.Subject.Data': ctx.payload.title.slice(0, 998),
+      'Message.Body.Text.Data': ctx.payload.body.slice(0, 10_000),
+    });
+    const host = `email.${region}.amazonaws.com`;
+    const now = new Date();
+    const body = form.toString();
+    const canonicalRequest = [
+      'POST',
+      '/',
+      '',
+      `content-type:application/x-www-form-urlencoded; charset=utf-8\nhost:${host}\nx-amz-date:${now.toISOString().replace(/[:-]|\.\d{3}/g, '')}`,
+      'content-type;host;x-amz-date',
+      sha256hex(body),
+    ].join('\n');
+    const signed = signV4({ secret: secretKey, date: now, region, service: 'email', canonicalRequest });
+    const res = await fetch(`https://${host}/`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded; charset=utf-8',
+        'X-Amz-Date': signed.amzDate,
+        Authorization: `AWS4-HMAC-SHA256 Credential=${accessKey}/${signed.scope}, SignedHeaders=content-type;host;x-amz-date, Signature=${signed.signature}`,
+      },
+      body,
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) {
+      const detail = (await res.text().catch(() => '')).slice(0, 300);
+      throw new Error(`SES HTTP ${res.status}: ${detail}`);
+    }
+    await recordDelivery(ctx, 'EMAIL', 'SENT');
+    logger.info({ userId: ctx.userId, email: user.email, type: ctx.payload.type }, 'Email: sent via SES');
+  } catch (err) {
+    await recordDelivery(ctx, 'EMAIL', 'FAILED', String((err as Error).message ?? err).slice(0, 500));
+    logger.warn({ err, userId: ctx.userId }, 'Email: SES send failed');
+  }
 }

@@ -159,7 +159,6 @@ model User {
   // Relations
   riderProfile  RiderProfile?
   driverProfile DriverProfile?
-  adminProfile  AdminProfile?
   refreshTokens RefreshToken[]
   tripsAsRider  Trip[]      @relation("RiderTrips")
   ratingsGiven   Rating[]   @relation("RatingGiver")
@@ -275,16 +274,6 @@ model DriverProfile {
   updatedAt      DateTime @updatedAt
 
   @@index([status, currentZoneId])
-}
-
-model AdminProfile {
-  id          String   @id @default(cuid())
-  userId      String   @unique
-  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  permissions Json     @default("[]")
-  
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
 }
 
 // ─── Vehicles ──────────────────────────────────────────────

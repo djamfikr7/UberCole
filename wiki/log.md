@@ -740,3 +740,21 @@ Previously required a manual `psql` step + `read -r` pause. Now:
 **G7 Rehydration:** trip-store snapshot + server reconcile on app start.
 
 **Verification:** G1 smoke 16/16; live G2/G6/G3 probes; full E2E 121/121 (Parts A–I + stress); backend + all app typechecks clean. Commits `d7cf8f1` (G1+admin+resilience) + `5fdff4d` (G2–G7), pushed to origin.
+
+---
+
+## 2026-08-11 (round 2) — "Fix them all": G8 cleanup + G5 quests + real SMS/email + mic-capture + ADR-0020 Phase A
+
+**Summary:** Completed every remaining disclosed gap, sequentially. E2E grew 121 → 132 checks, all green.
+
+**G8 — AdminProfile dropped:** model + `User.adminProfile` relation removed (migration `20260811141500_drop_admin_profile`, applied non-interactively after `migrate dev` hung on a TTY prompt — used `migrate diff` → `migrate deploy`). DecisionLog + GapAnalysis updated. RBAC stays on `User.role`.
+
+**G5 — Driver quests/gamification:** `quest.routes.ts` (admin CRUD + `GET /quests/me` lazy enrollment + `POST /quests/:id/claim`), `quest.service.ts` (fire-and-forget trip-completion progress hook; claim = bonusPaid guard + wallet credit in ONE transaction, `QUEST_BONUS` ledger row), driver app Quests tab (progress bars, AR/EN/FR). Live check 8/8; E2E Part J (6 checks). Debugging notes: trip assign/start live on dispatcher routes + socket events (not /trips/:id/*); stale active trips must be pre-cancelled; driver must be ONLINE.
+
+**Real SMS/email adapters:** Twilio REST (Basic auth, Messages.json) + AWS SES (minimal SigV4 signing, Query API SendEmail) — no SDK deps; env-gated with honest SKIPPED/FAILED delivery-trail rows; verified skip path live.
+
+**Call mic-capture (r4):** `voice-recorder.ts` (web MediaRecorder / native expo-av, installed) in both apps; rider + driver call panels get a Record/Stop mic button with recording indicator + "Voice note saved"; uploads to existing POST /calls/:id/recording (multipart `audio`). E2E Part K validates the upload contract (Blob → 201 → recordingPath → hasRecording).
+
+**ADR-0020 Phase A (rendering unification):** moved the proven MapLibre web surface into ONE shared file `packages/ui/src/react-native-maps-web-stub.tsx`; both apps' metro configs alias `react-native-maps` to it on web; per-app duplicates deleted. Pitfall caught: `apps/*/metro.config.js` inside a block comment contains `*/` → terminates the comment → SyntaxError at bundle time (fixed). Verified: `expo export --platform web` bundles cleanly for BOTH apps; all 6 map screens typecheck. Phases B–D (Valhalla/instructions, navigation/animations, self-hosted tiles) remain.
+
+**Verification:** G5 live 8/8; adapter skip-path probe; Part K upload; final full E2E **132/132**; backend + all app typechecks clean; both web exports green.

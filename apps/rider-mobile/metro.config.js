@@ -27,7 +27,7 @@ config.resolver.nodeModulesPaths = [
   path.resolve(monorepoRoot, 'node_modules'),
 ];
 
-const mapsWebStub = path.resolve(projectRoot, 'src/lib/react-native-maps-web-stub.tsx');
+const mapsWebStub = path.resolve(monorepoRoot, 'packages/ui/src/react-native-maps-web-stub.tsx');
 
 // The monorepo root hoists react@19 (used by the Next.js web apps), but this
 // mobile app must use its own react@18. Without pinning, Metro resolves `react`

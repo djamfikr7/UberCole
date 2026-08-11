@@ -1,0 +1,154 @@
+/**
+ * voice-recorder.ts — Mic capture for in-app call voice notes.
+ *
+ * Web: navigator.mediaDevices + MediaRecorder → webm blob.
+ * Native: expo-av Audio.Recording → m4a file URI.
+ * Both upload to POST /calls/:id/recording (multipart field `audio`).
+ * Never throws — permission/API failures return { ok: false }.
+ */
+
+import { Platform } from 'react-native';
+
+const API_URL = (process.env as Record<string, string>).EXPO_PUBLIC_API_URL || 'http://localhost:3001';
+
+type RecorderState = 'idle' | 'recording' | 'stopping';
+let state: RecorderState = 'idle';
+
+// Web (MediaRecorder)
+let webRecorder: any = null; // MediaRecorder
+let webStream: any = null; // MediaStream
+let webChunks: Blob[] = [];
+
+// Native (expo-av)
+let nativeRecording: any = null; // Audio.Recording
+
+function isWebSupported(): boolean {
+  return (
+    Platform.OS === 'web' &&
+    typeof window !== 'undefined' &&
+    typeof (window.navigator as any)?.mediaDevices?.getUserMedia === 'function' &&
+    typeof (window as any).MediaRecorder === 'function'
+  );
+}
+
+/** Start capturing audio. Returns false when permission denied / unsupported. */
+export async function startVoiceRecording(): Promise<boolean> {
+  if (state !== 'idle') return false;
+  try {
+    if (isWebSupported()) {
+      const stream = await (window.navigator as any).mediaDevices.getUserMedia({ audio: true });
+      webStream = stream;
+      webChunks = [];
+      webRecorder = new (window as any).MediaRecorder(stream);
+      webRecorder.ondataavailable = (e: { data: Blob }) => {
+        if (e.data.size > 0) webChunks.push(e.data);
+      };
+      webRecorder.start();
+      state = 'recording';
+      return true;
+    }
+    if (Platform.OS !== 'web') {
+      const { Audio } = await import('expo-av');
+      const perm = await Audio.requestPermissionsAsync();
+      if (!perm.granted) return false;
+      await Audio.setAudioModeAsync({ allowsRecordingIOS: true, playsInSilentModeIOS: true });
+      const { recording } = await Audio.Recording.createAsync(Audio.RecordingOptionsPresets.HIGH_QUALITY);
+      nativeRecording = recording;
+      state = 'recording';
+      return true;
+    }
+    return false;
+  } catch {
+    state = 'idle';
+    return false;
+  }
+}
+
+export function isVoiceRecording(): boolean {
+  return state === 'recording';
+}
+
+async function webStop(): Promise<Blob | null> {
+  if (!webRecorder) return null;
+  state = 'stopping';
+  const blob: Blob = await new Promise((resolve) => {
+    webRecorder.onstop = () => {
+      const out = new Blob(webChunks, { type: webRecorder?.mimeType || 'audio/webm' });
+      webStream?.getTracks()?.forEach((t: { stop: () => void }) => t.stop());
+      webStream = null;
+      webRecorder = null;
+      webChunks = [];
+      resolve(out);
+    };
+    webRecorder.stop();
+  });
+  state = 'idle';
+  return blob.size > 0 ? blob : null;
+}
+
+async function nativeStop(): Promise<{ uri: string; type: string; name: string } | null> {
+  if (!nativeRecording) return null;
+  state = 'stopping';
+  try {
+    const result = await nativeRecording.stopAndUnloadAsync();
+    nativeRecording = null;
+    state = 'idle';
+    return { uri: result.uri, type: 'audio/m4a', name: 'recording.m4a' };
+  } catch {
+    nativeRecording = null;
+    state = 'idle';
+    return null;
+  }
+}
+
+async function upload(callId: string, file: Blob | { uri: string; type: string; name: string }): Promise<{ ok: boolean; filename?: string; error?: string }> {
+  try {
+    // Token from storage — try both app keys (this lib is shared verbatim)
+    const candidates = ['ubercole_access_token', 'driver_access_token'];
+    let token: string | null = null;
+    if (typeof window !== 'undefined' && window.localStorage) {
+      for (const k of candidates) {
+        const v = localStorage.getItem(k);
+        if (v) { token = v; break; }
+      }
+    } else {
+      const SecureStore = (await import('expo-secure-store')).default;
+      for (const k of candidates) {
+        const v = await SecureStore.getItemAsync(k);
+        if (v) { token = v; break; }
+      }
+    }
+    const form = new FormData();
+    form.append('audio', file as any);
+    const res = await fetch(`${API_URL}/api/v1/calls/${callId}/recording`, {
+      method: 'POST',
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      body: form,
+    });
+    if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
+    const json = (await res.json().catch(() => ({}))) as { recording?: string };
+    return json.recording ? { ok: true, filename: json.recording } : { ok: true };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'upload failed' };
+  }
+}
+
+/** Stop capture and upload the clip to the call. Returns the recorded filename on success. */
+export async function stopVoiceRecordingAndUpload(callId: string): Promise<{ ok: boolean; filename?: string; error?: string }> {
+  if (state !== 'recording') return { ok: false, error: 'NOT_RECORDING' };
+  try {
+    if (isWebSupported()) {
+      const blob = await webStop();
+      return blob ? upload(callId, blob) : { ok: false, error: 'EMPTY_RECORDING' };
+    }
+    if (Platform.OS !== 'web') {
+      const file = await nativeStop();
+      return file ? upload(callId, file) : { ok: false, error: 'EMPTY_RECORDING' };
+    }
+    state = 'idle';
+    return { ok: false, error: 'UNSUPPORTED' };
+  } catch (err) {
+    state = 'idle';
+    return { ok: false, error: err instanceof Error ? err.message : 'stop failed' };
+  }
+}

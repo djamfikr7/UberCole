@@ -32,10 +32,10 @@ type VehicleType = typeof VEHICLE_TYPES[number];
 
 export default function FareEstimateScreen() {
   const { t } = useI18n();
-  const [pickupLat, setPickupLat] = useState('40.7128');
-  const [pickupLng, setPickupLng] = useState('-74.0060');
-  const [destLat, setDestLat] = useState('40.7500');
-  const [destLng, setDestLng] = useState('-73.9700');
+  const [pickupLat, setPickupLat] = useState('36.7538');
+  const [pickupLng, setPickupLng] = useState('3.0588');
+  const [destLat, setDestLat] = useState('36.7739');
+  const [destLng, setDestLng] = useState('3.0886');
   const [vehicleType, setVehicleType] = useState<VehicleType>('ECONOMY');
   const [result, setResult] = useState<FareEstimateResult | null>(null);
   const [error, setError] = useState<string | null>(null);

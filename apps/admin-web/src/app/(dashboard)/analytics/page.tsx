@@ -31,7 +31,7 @@ interface AnalyticsResponse {
 type Range = '24h' | '7d' | '30d';
 
 function fmt(n: number) { return n.toLocaleString('en-US'); }
-function fmt$(n: number) { return n.toLocaleString('en-US', { style: 'currency', currency: 'USD' }); }
+function fmt$(n: number) { return n.toLocaleString('en-US', { style: 'currency', currency: 'DZD' }); }
 
 interface EventCount { eventType: string; count: number }
 interface AnalyticsEventRow {

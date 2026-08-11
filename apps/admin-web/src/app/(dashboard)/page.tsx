@@ -60,7 +60,7 @@ function formatNumber(n: number): string {
 }
 
 function formatCurrency(n: number): string {
-  return n.toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 });
+  return n.toLocaleString('en-US', { style: 'currency', currency: 'DZD', maximumFractionDigits: 0 });
 }
 
 function fareOf(t: TripRow): string {

@@ -112,8 +112,8 @@ type Step = 'locations' | 'ride' | 'confirm';
 const STEP_ORDER: Step[] = ['locations', 'ride', 'confirm'];
 
 const DEFAULT_REGION: Region = {
-  latitude: 40.7128,
-  longitude: -74.006,
+  latitude: 36.7538,
+  longitude: 3.0588,
   latitudeDelta: 0.05,
   longitudeDelta: 0.05,
 };
@@ -396,7 +396,7 @@ export default function RequestRideScreen() {
           address: t.destinationAddress,
         },
         fareEstimate: {
-          currency: selectedEstimate?.currency ?? 'USD',
+          currency: selectedEstimate?.currency ?? 'DZD',
           baseFare: 0,
           distanceFare: 0,
           timeFare: 0,

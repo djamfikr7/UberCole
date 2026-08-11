@@ -211,8 +211,18 @@ export function MapView(props: MapViewProps) {
       ro.observe(containerRef.current);
     }
 
+    // Map tap → onPress({ coordinate }) — react-native-maps semantics.
+    // Used by booking flows that let the rider place a pin directly on the map.
+    const onMapClick = (e: maplibregl.MapMouseEvent) => {
+      if (typeof props.onPress === 'function') {
+        props.onPress({ nativeEvent: { coordinate: { latitude: e.lngLat.lat, longitude: e.lngLat.lng } } } as any);
+      }
+    };
+    m.on('click', onMapClick);
+
     return () => {
       ro?.disconnect();
+      m.off('click', onMapClick);
       m.remove();
       setMap(null);
     };
@@ -280,6 +290,7 @@ type MarkerProps = {
   title?: string;
   description?: string;
   pinColor?: string;
+  onPress?: (event?: unknown) => void;
   children?: React.ReactNode;
   [key: string]: any;
 };
@@ -303,6 +314,18 @@ export function Marker(props: MarkerProps) {
     markerRef.current = new maplibregl.Marker({ color: pinColor ?? '#0EA5E9' })
       .setLngLat([lng, lat])
       .addTo(map);
+
+    // Marker tap → onPress (react-native-maps semantics; bubbles from the
+    // marker's DOM element).
+    const handlePress = props.onPress;
+    if (typeof handlePress === 'function') {
+      const el = markerRef.current.getElement();
+      el.style.cursor = 'pointer';
+      el.addEventListener('click', (e) => {
+        e.stopPropagation();
+        handlePress({ nativeEvent: { coordinate: { latitude: lat, longitude: lng } } } as any);
+      });
+    }
 
     return () => {
       markerRef.current?.remove();

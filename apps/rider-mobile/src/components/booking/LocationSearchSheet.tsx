@@ -40,11 +40,12 @@ interface GeocodeResponse {
   hits: GeocodeHit[];
 }
 
-/** Recent destinations shortcut (template R1). */
+/** Recent destinations shortcut (Algiers market — template R1). */
 const RECENT_DESTINATIONS: LocationSelection[] = [
-  { address: 'JFK International Airport', latitude: 40.6413, longitude: -73.7781 },
-  { address: 'Westfield World Trade Center', latitude: 40.7069, longitude: -74.0113 },
-  { address: 'Columbia University', latitude: 40.8075, longitude: -73.9626 },
+  { address: 'Place des Martyrs, Casbah, Alger', latitude: 36.7848, longitude: 3.0609 },
+  { address: 'Bab Ezzouar Mall, Bab Ezzouar', latitude: 36.7186, longitude: 3.1773 },
+  { address: "Aéroport d'Alger — Houari Boumediene", latitude: 36.691, longitude: 3.2154 },
+  { address: 'Grande Poste, Alger Centre', latitude: 36.7762, longitude: 3.0585 },
 ];
 
 function hitToSelection(hit: GeocodeHit): LocationSelection {

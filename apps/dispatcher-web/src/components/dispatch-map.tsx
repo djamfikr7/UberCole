@@ -8,9 +8,9 @@ import { type ActiveTrip, decodePolyline, statusColor, formatFare } from '@/lib/
 import 'maplibre-gl/dist/maplibre-gl.css';
 
 // OpenFreeMap VECTOR styles — no API key needed (ADR-0020 rendering upgrade).
-// Liberty (light, Google-like) / Dark Matter (dark mode), picked at map init.
+// Liberty (light, Google-like) / Dark (dark mode), picked at map init.
 const OPENFREEMAP_LIGHT_STYLE = 'https://tiles.openfreemap.org/styles/liberty';
-const OPENFREEMAP_DARK_STYLE = 'https://tiles.openfreemap.org/styles/dark-matter';
+const OPENFREEMAP_DARK_STYLE = 'https://tiles.openfreemap.org/styles/dark';
 
 function resolveBaseStyle(): string {
   if (typeof document !== 'undefined' && document.documentElement.classList.contains('dark')) {

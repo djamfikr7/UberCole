@@ -51,12 +51,12 @@ export interface LatLng {
 // ---------------------------------------------------------------------------
 // maplibre setup — OpenFreeMap VECTOR styles (no API key required, ADR-0020
 // rendering upgrade). "Liberty" is the classic Google-like light style;
-// "Dark Matter" for dark mode. Both are MapLibre-native vector styles with
+// "Dark" for dark mode. Both are MapLibre-native vector styles with
 // labels, road casing and zoom-independent crispness.
 // ---------------------------------------------------------------------------
 
 const OPENFREEMAP_LIGHT_STYLE = 'https://tiles.openfreemap.org/styles/liberty';
-const OPENFREEMAP_DARK_STYLE = 'https://tiles.openfreemap.org/styles/dark-matter';
+const OPENFREEMAP_DARK_STYLE = 'https://tiles.openfreemap.org/styles/dark';
 
 /** Pick the base style for the CURRENT theme (checked once at map init). */
 function resolveBaseStyle(): string {

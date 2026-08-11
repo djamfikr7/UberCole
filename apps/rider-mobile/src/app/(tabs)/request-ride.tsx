@@ -167,6 +167,7 @@ function regionForCoords(coords: LatLng[]): Region {
 // ---------------------------------------------------------------------------
 
 export default function RequestRideScreen() {
+  const { t } = useI18n();
   const pickup = useTripStore((s) => s.pickup);
   const dropoff = useTripStore((s) => s.dropoff);
   const setPickup = useTripStore((s) => s.setPickup);
@@ -174,6 +175,8 @@ export default function RequestRideScreen() {
   const setTrip = useTripStore((s) => s.setTrip);
 
   const [step, setStep] = useState<Step>(pickup && dropoff ? 'ride' : 'locations');
+  // Tap-to-place on the map: 'pickup' | 'destination' | null (null = map taps inert)
+  const [mapPickMode, setMapPickMode] = useState<'pickup' | 'destination' | null>(null);
   const [searchVisible, setSearchVisible] = useState(false);
   const [searchTarget, setSearchTarget] = useState<LocationField>('destination');
 
@@ -299,6 +302,32 @@ export default function RequestRideScreen() {
     setPromoDiscount(0);
     setPromoState('idle');
     setPromoMsg(null);
+  };
+
+  // ── Map tap → place pickup/dropoff pin (reverse-geocoded label) ────────
+  const onMapPress = async (e: unknown) => {
+    if (!mapPickMode) return;
+    const coord = (e as { nativeEvent?: { coordinate?: { latitude?: number; longitude?: number } } })
+      ?.nativeEvent?.coordinate;
+    if (!coord || typeof coord.latitude !== 'number' || typeof coord.longitude !== 'number') return;
+    const mode = mapPickMode;
+    // Pin appears instantly; the address label is refined in the background
+    // so a slow/degradaed geocoder never blocks the tap.
+    handlePick(mode, { latitude: coord.latitude, longitude: coord.longitude, address: 'Pinned location' });
+    setMapPickMode(null);
+    try {
+      const res = await apiRequest<{ reverse: { displayName: string } }>(
+        `/maps/geocode?lat=${coord.latitude}&lon=${coord.longitude}&reverse=1`,
+      );
+      const name = res.ok ? res.data.reverse?.displayName : '';
+      // The degraded reverse geocoder returns a bare "lat, lon" label —
+      // keep the friendly fallback instead.
+      if (name && !/^-?\d+\.\d+,\s*-?\d+\.\d+$/.test(name)) {
+        handlePick(mode, { latitude: coord.latitude, longitude: coord.longitude, address: name });
+      }
+    } catch {
+      // Non-fatal — the pin is already placed with the fallback label.
+    }
   };
 
   // --- Step navigation ---
@@ -430,6 +459,7 @@ export default function RequestRideScreen() {
           provider={PROVIDER_DEFAULT}
           region={mapRegion}
           showsUserLocation
+          onPress={onMapPress}
         >
           {pickup && (
             <Marker
@@ -460,6 +490,49 @@ export default function RequestRideScreen() {
             <Ionicons name="arrow-back" size={20} color="#0F172A" />
           </TouchableOpacity>
         </View>
+
+        {/* Map tap-to-place selectors (locations step) */}
+        {step === 'locations' && (
+          <View className="absolute top-24 left-0 right-0 px-lg">
+            <View className="flex-row gap-sm">
+              <TouchableOpacity
+                className={`flex-1 rounded-full px-md py-sm border flex-row items-center justify-center gap-xs ${
+                  mapPickMode === 'pickup'
+                    ? 'bg-brand-primary border-brand-primary'
+                    : 'bg-surface-card border-border'
+                }`}
+                onPress={() => setMapPickMode(mapPickMode === 'pickup' ? null : 'pickup')}
+                activeOpacity={0.8}
+              >
+                <Ionicons name="location" size={14} color={mapPickMode === 'pickup' ? '#FFFFFF' : '#0EA5E9'} />
+                <Text className={`text-caption font-semibold ${mapPickMode === 'pickup' ? 'text-text-inverse' : 'text-text-primary'}`}>
+                  {t('map.setPickup')}
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                className={`flex-1 rounded-full px-md py-sm border flex-row items-center justify-center gap-xs ${
+                  mapPickMode === 'destination'
+                    ? 'bg-brand-danger border-brand-danger'
+                    : 'bg-surface-card border-border'
+                }`}
+                onPress={() => setMapPickMode(mapPickMode === 'destination' ? null : 'destination')}
+                activeOpacity={0.8}
+              >
+                <Ionicons name="flag" size={14} color={mapPickMode === 'destination' ? '#FFFFFF' : '#EF4444'} />
+                <Text className={`text-caption font-semibold ${mapPickMode === 'destination' ? 'text-text-inverse' : 'text-text-primary'}`}>
+                  {t('map.setDropoff')}
+                </Text>
+              </TouchableOpacity>
+            </View>
+            {mapPickMode && (
+              <View className="mt-sm bg-surface-card/95 rounded-full px-md py-xs self-center border border-border">
+                <Text className="text-caption text-text-secondary">
+                  {mapPickMode === 'pickup' ? t('map.tapPickup') : t('map.tapDropoff')}
+                </Text>
+              </View>
+            )}
+          </View>
+        )}
       </View>
 
       {/* --- Bottom sheet --- */}

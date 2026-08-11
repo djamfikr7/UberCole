@@ -160,6 +160,10 @@ export function MapView(props: MapViewProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [map, setMap] = useState<maplibregl.Map | null>(null);
   const [webglFailed, setWebglFailed] = useState(false);
+  // Latest onPress, kept in a ref so the once-run init effect never freezes a
+  // stale handler (the handler closes over component state).
+  const onPressRef = useRef(props.onPress);
+  onPressRef.current = props.onPress;
 
   // Keep latest regions in refs so the (once-run) init effect and the
   // signature-driven camera effect always read current values.
@@ -214,8 +218,8 @@ export function MapView(props: MapViewProps) {
     // Map tap → onPress({ coordinate }) — react-native-maps semantics.
     // Used by booking flows that let the rider place a pin directly on the map.
     const onMapClick = (e: maplibregl.MapMouseEvent) => {
-      if (typeof props.onPress === 'function') {
-        props.onPress({ nativeEvent: { coordinate: { latitude: e.lngLat.lat, longitude: e.lngLat.lng } } } as any);
+      if (typeof onPressRef.current === 'function') {
+        onPressRef.current({ nativeEvent: { coordinate: { latitude: e.lngLat.lat, longitude: e.lngLat.lng } } } as any);
       }
     };
     m.on('click', onMapClick);
@@ -299,6 +303,10 @@ export function Marker(props: MarkerProps) {
   const { map } = useContext(MapContext);
   const { coordinate, pinColor } = props;
   const markerRef = useRef<maplibregl.Marker | null>(null);
+  // Latest onPress in a ref — the marker effect re-runs on coordinate/color
+  // changes but must always fire the CURRENT handler.
+  const onPressRef = useRef(props.onPress);
+  onPressRef.current = props.onPress;
 
   const lat = coordinate?.latitude;
   const lng = coordinate?.longitude;
@@ -317,13 +325,17 @@ export function Marker(props: MarkerProps) {
 
     // Marker tap → onPress (react-native-maps semantics; bubbles from the
     // marker's DOM element).
-    const handlePress = props.onPress;
+    const handlePress = () => {
+      if (typeof onPressRef.current === 'function') {
+        onPressRef.current({ nativeEvent: { coordinate: { latitude: lat, longitude: lng } } } as any);
+      }
+    };
     if (typeof handlePress === 'function') {
       const el = markerRef.current.getElement();
       el.style.cursor = 'pointer';
       el.addEventListener('click', (e) => {
         e.stopPropagation();
-        handlePress({ nativeEvent: { coordinate: { latitude: lat, longitude: lng } } } as any);
+        handlePress();
       });
     }
 

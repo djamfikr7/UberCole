@@ -776,3 +776,17 @@ Previously required a manual `psql` step + `read -r` pause. Now:
 **Verification (Playwright + browser harness):** admin dashboard + settlements (light 207 / dark 30 brightness), dispatcher (225/115), rider home (223/111) + settings (244/55), merchant wallet (30 dark cards after toggle) — all toggles work, persist, and survive reload. Fixed along the way: stale Expo dev-server CSS (needed --clear), missing rider node_modules/expo-router workspace link, admin dark contrast on G1 pages.
 
 **Notes:** mobile `var()` tokens compile cleanly through NativeWind (verified in exported CSS + runtime). Native status-bar sync included. Known minor: a handful of raw-slate classes remain in some older admin pages (they already carry dark: variants where needed).
+
+## 2026-08-12 — Full cleanup + Run All Tests (multi-agent + 133-check suite)
+- Recursive cleanup (~300 MB): .tmp/, .next caches, .expo caches, tsbuildinfos,
+  test-results, stale logs (.e2e-regression.log, dispatcher .dev.log), scraper
+  artifacts (app_screenshots/, scrape_app_screenshots.py), tests/e2e/screenshots.
+  Zero tracked files touched; user assets kept (splashes tempaltes/, chat log).
+- All 7 services verified: backend :3001, socket :3002, admin :4000, dispatcher
+  :4002, rider :3030, driver :8082, merchant :8083 (driver restarted).
+- `npm run test:e2e` multi-agent harness: 6/6 scenarios, 30/30 steps passed.
+- all-in-one-e2e.ts: 132/132 passed (Parts A-K), p95 68.2ms across 223 calls.
+- Browser verification per app (Playwright): rider, driver, merchant, admin
+  (real login), dispatcher (real login + live vector map) — all render, no
+  console errors. Dispatcher/admin dev servers restarted cleanly after cache
+  cleanup (admin /login had 500'd on stale .next state).

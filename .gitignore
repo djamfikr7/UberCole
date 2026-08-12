@@ -59,3 +59,6 @@ tests/e2e/screenshots/
 
 # Local voice recordings / uploads
 uploads/
+
+# Browser verification probes + screenshots (session artifacts)
+verification/

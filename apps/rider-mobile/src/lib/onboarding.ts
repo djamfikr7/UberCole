@@ -10,6 +10,7 @@
  */
 
 import { Platform } from 'react-native';
+import * as SecureStore from 'expo-secure-store';
 
 const ONBOARDED_KEY = 'ubercole_onboarded';
 
@@ -17,7 +18,6 @@ const storageGet = async (key: string): Promise<string | null> => {
   if (Platform.OS === 'web') {
     return typeof window !== 'undefined' ? localStorage.getItem(key) : null;
   }
-  const SecureStore = await import('expo-secure-store');
   return SecureStore.getItemAsync(key);
 };
 
@@ -26,7 +26,6 @@ const storageSet = async (key: string, value: string): Promise<void> => {
     if (typeof window !== 'undefined') localStorage.setItem(key, value);
     return;
   }
-  const SecureStore = await import('expo-secure-store');
   await SecureStore.setItemAsync(key, value);
 };
 

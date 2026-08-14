@@ -11,6 +11,7 @@
 
 import { create } from 'zustand';
 import { Platform } from 'react-native';
+import * as SecureStore from 'expo-secure-store';
 import {
   apiRequest,
   setTokens,
@@ -24,7 +25,6 @@ const secureGet = async (key: string): Promise<string | null> => {
   if (Platform.OS === 'web') {
     return typeof window !== 'undefined' ? localStorage.getItem(key) : null;
   }
-  const SecureStore = await import('expo-secure-store');
   return SecureStore.getItemAsync(key);
 };
 
@@ -36,7 +36,6 @@ const secureSet = async (key: string, value: string): Promise<void> => {
     if (typeof window !== 'undefined') localStorage.setItem(key, value);
     return;
   }
-  const SecureStore = await import('expo-secure-store');
   await SecureStore.setItemAsync(key, value);
 };
 
@@ -46,7 +45,6 @@ const secureDelete = async (key: string): Promise<void> => {
     if (typeof window !== 'undefined') localStorage.removeItem(key);
     return;
   }
-  const SecureStore = await import('expo-secure-store');
   await SecureStore.deleteItemAsync(key);
 };
 

@@ -8,6 +8,8 @@
  */
 
 import { Platform } from 'react-native';
+import { Audio } from 'expo-av';
+import * as SecureStore from 'expo-secure-store';
 
 const API_URL = (process.env as Record<string, string>).EXPO_PUBLIC_API_URL || 'http://localhost:3001';
 
@@ -48,7 +50,6 @@ export async function startVoiceRecording(): Promise<boolean> {
       return true;
     }
     if (Platform.OS !== 'web') {
-      const { Audio } = await import('expo-av');
       const perm = await Audio.requestPermissionsAsync();
       if (!perm.granted) return false;
       await Audio.setAudioModeAsync({ allowsRecordingIOS: true, playsInSilentModeIOS: true });
@@ -112,7 +113,6 @@ async function upload(callId: string, file: Blob | { uri: string; type: string; 
         if (v) { token = v; break; }
       }
     } else {
-      const SecureStore = (await import('expo-secure-store')).default;
       for (const k of candidates) {
         const v = await SecureStore.getItemAsync(k);
         if (v) { token = v; break; }

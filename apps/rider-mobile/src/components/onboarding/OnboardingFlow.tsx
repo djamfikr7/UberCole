@@ -13,6 +13,8 @@
  */
 
 import { useState } from 'react';
+import * as Location from 'expo-location';
+import * as Notifications from 'expo-notifications';
 import { View, Text, TouchableOpacity, ActivityIndicator } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { markOnboarded } from '../../lib/onboarding';
@@ -158,13 +160,11 @@ function Permissions({ onDone }: { onDone: () => void }) {
     setBusy(true);
     // Best-effort requests — never block onboarding on a permission error.
     try {
-      const Location = await import('expo-location');
       await Location.requestForegroundPermissionsAsync();
     } catch {
       /* ignore */
     }
     try {
-      const Notifications = await import('expo-notifications');
       await Notifications.requestPermissionsAsync();
     } catch {
       /* ignore */

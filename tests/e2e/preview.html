@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>UberCole — Service Discovery · Audit · E2E Preview</title>
+<style>
+:root{--bg:#0b0e14;--surface:#151a24;--surface2:#1e2533;--border:#2a3242;--text:#e6e9f0;--muted:#8a93a6;--green:#2dd4a7;--red:#f2646c;--yellow:#f5b84d;--blue:#5b9dff;--cyan:#3ec6d0;--purple:#a88bfa}
+*{margin:0;padding:0;box-sizing:border-box}
+body{font-family:'JetBrains Mono','Fira Code',monospace;background:var(--bg);color:var(--text);min-height:100vh}
+header{padding:18px 28px;border-bottom:1px solid var(--border);display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+header h1{font-size:16px;font-weight:600}
+.badge{font-size:11px;padding:3px 10px;border-radius:12px;background:var(--surface2);border:1px solid var(--border)}
+.pulse{width:10px;height:10px;border-radius:50%;background:var(--green);animation:pulse 1.4s infinite}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
+#verdict{font-weight:700;margin-left:auto;font-size:13px}
+.kpi-row{display:flex;gap:14px;padding:14px 28px;border-bottom:1px solid var(--border);flex-wrap:wrap}
+.kpi{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:10px 16px;min-width:120px}
+.kpi .n{font-size:22px;font-weight:700}
+.kpi .l{font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:1px}
+nav{display:flex;gap:8px;padding:14px 28px 0}
+nav button{background:var(--surface2);border:1px solid var(--border);color:var(--text);padding:7px 14px;border-radius:8px;cursor:pointer;font-family:inherit;font-size:12px}
+nav button.active{background:var(--blue);border-color:var(--blue);color:#0b0e14;font-weight:600}
+main{padding:18px 28px;display:grid;grid-template-columns:repeat(auto-fill,minmax(340px,1fr));gap:14px}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:14px 16px}
+.card .head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}
+.card .name{font-size:13px;font-weight:600}
+.card .group{font-size:10px;color:var(--muted);margin-top:2px}
+.status{font-size:10px;padding:2px 8px;border-radius:8px;font-weight:700;text-transform:uppercase}
+.up{background:rgba(45,212,167,.15);color:var(--green)}
+.down{background:rgba(242,100,108,.15);color:var(--red)}
+.optional-down{background:rgba(245,184,77,.15);color:var(--yellow)}
+.error{background:rgba(242,100,108,.25);color:var(--red)}
+.desc{font-size:11px;color:var(--muted);margin-bottom:8px;line-height:1.5}
+.meta{font-size:10px;color:var(--muted);border-top:1px solid rgba(42,50,66,.6);padding-top:8px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:4px}
+.coverage{margin-top:8px}
+.coverage .tag{display:inline-block;font-size:9px;padding:1px 6px;border-radius:6px;background:var(--surface2);border:1px solid var(--border);margin:2px 3px 0 0}
+.coverage .ok{color:var(--green)} .coverage .miss{color:var(--red)}
+#suites{margin-top:6px}
+.suite-row{display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid rgba(42,50,66,.5);font-size:12px}
+#logbox{grid-column:1/-1;background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:12px;max-height:260px;overflow:auto;font-size:11px;line-height:1.6}
+#logbox div .t{color:var(--muted);margin-right:6px}
+.hidden{display:none}
+footer{padding:12px 28px;color:var(--muted);font-size:11px;border-top:1px solid var(--border)}
+</style>
+</head>
+<body>
+<header>
+  <div class="pulse" id="live"></div>
+  <h1>UberCole — Service Discovery · Audit · E2E Preview</h1>
+  <span class="badge" id="phase">booting…</span>
+  <span class="badge" id="ts"></span>
+  <span id="verdict">⏳ running</span>
+</header>
+
+<div class="kpi-row" id="kpis"></div>
+
+<nav>
+  <button data-dim="HORIZONTAL" class="active">Horizontal (platform)</button>
+  <button data-dim="VERTICAL">Vertical (features)</button>
+  <button data-dim="SUITES">Suites & Coverage</button>
+</nav>
+
+<main id="grid"></main>
+
+<footer id="footer">Preview server — SSE at /events · JSON state at /api/state</footer>
+
+<script>
+const $=(s)=>document.querySelector(s);
+let state={audit:[],suites:[],coverage:{satisfied:[],gaps:[]},summary:null,phase:'booting'};
+let dim='HORIZONTAL';
+
+function statusCls(s){return s==='up'?'up':s==='down'?'down':s==='optional-down'?'optional-down':'error';}
+
+function renderKpis(){
+  const a=state.audit;
+  const up=a.filter(e=>e.status==='up').length, down=a.filter(e=>e.status==='down').length, opt=a.filter(e=>e.status==='optional-down').length;
+  const p95=[...a.filter(e=>e.status==='up').map(e=>e.latencyMs)].sort((x,y)=>x-y);
+  const p=Math.round(p95[Math.floor(p95.length*.95)])||0;
+  $('#kpis').innerHTML=`
+    <div class="kpi"><div class="n">${a.length}</div><div class="l">services discovered</div></div>
+    <div class="kpi"><div class="n" style="color:var(--green)">${up}</div><div class="l">up</div></div>
+    <div class="kpi"><div class="n" style="color:var(--red)">${down}</div><div class="l">down</div></div>
+    <div class="kpi"><div class="n" style="color:var(--yellow)">${opt}</div><div class="l">optional-down</div></div>
+    <div class="kpi"><div class="n">${p}ms</div><div class="l">p95 audit latency</div></div>
+    <div class="kpi"><div class="n">${state.suites.filter(s=>s.status==='pass').length}/${state.suites.length}</div><div class="l">suites passed</div></div>
+    <div class="kpi"><div class="n" style="color:${state.coverage.gaps?.length?'var(--red)':'var(--green)'}">${state.coverage.satisfied?.length||0}/${(state.coverage.satisfied?.length||0)+(state.coverage.gaps?.length||0)}</div><div class="l">verticals covered</div></div>`;
+}
+
+function cardHtml(e){
+  const covTags=(e.coverage||[]).map(c=>{
+    const suite=c.split(':')[0];
+    const ok = state.suites.some(s=>s.name===suite&&s.status==='pass') || (suite==='probe'&&e.status!=='down');
+    return `<span class="tag ${ok?'ok':'miss'}">${c}${ok?' ✓':' ✗'}</span>`;
+  }).join('');
+  return `<div class="card">
+    <div class="head"><div><div class="name">${e.name}</div><div class="group">${e.dimension} · ${e.layer}${e.latencyMs!==undefined?` · ${e.latencyMs}ms`:''}</div></div>
+    <span class="status ${statusCls(e.status)}">${e.status}</span></div>
+    <div class="desc">${e.probeDetail||''}</div>
+    <div class="coverage">${covTags||'<span class="tag miss">no coverage refs</span>'}</div>
+  </div>`;
+}
+
+function renderGrid(){
+  $('#grid').innerHTML='';
+  if(dim==='SUITES'){
+    let html=`<div class="card" id="suites"><div class="name" style="margin-bottom:8px">E2E Suites</div>`;
+    (state.suites.length?state.suites:[{name:'…',status:'pending',detail:'waiting'}]).forEach(s=>{
+      html+=`<div class="suite-row"><span class="status ${s.status==='pass'?'up':s.status==='fail'?'down':'optional-down'}">${s.status}</span><span>${s.name}</span><span style="margin-left:auto;color:var(--muted)">${s.detail||''}</span></div>`;
+    });
+    html+=`</div>`;
+    const gaps=state.coverage.gaps||[], sat=state.coverage.satisfied||[];
+    if(sat.length||gaps.length){
+      html+=`<div class="card"><div class="name">Coverage validation</div>`;
+      sat.forEach(s=>{html+=`<div class="suite-row"><span class="status up">ok</span><span>${s}</span></div>`;});
+      gaps.forEach(s=>{html+=`<div class="suite-row"><span class="status down">gap</span><span style="color:var(--red)">${s}</span></div>`;});
+      html+=`</div>`;
+    }
+    html+=`<div class="card" id="logbox"><div class="name" style="margin-bottom:8px">Run Log</div></div>`;
+    $('#grid').innerHTML=html;
+    return;
+  }
+  const list=state.audit.filter(e=>e.dimension===dim);
+  $('#grid').innerHTML=list.length?list.map(cardHtml).join(''):'<div class="card"><div class="name">Waiting for audit…</div></div>';
+}
+
+function appendLog(ev){
+  const box=document.getElementById('logbox');
+  if(!box||dim!=='SUITES')return;
+  const d=document.createElement('div');
+  d.innerHTML=`<span class="t">${(ev.ts||'').slice(11,19)}</span>${ev.msg||''}`;
+  box.appendChild(d); box.scrollTop=box.scrollHeight;
+}
+
+function onEvent(ev){
+  if(ev.type==='init'){ state=Object.assign(state,ev.payload); updateVerdict(); renderKpis(); renderGrid(); }
+  if(ev.type==='phase'){ state.phase=ev.msg; $('#phase').textContent=ev.msg; }
+  if(ev.type==='audit'){ state.audit.push(ev.service); renderKpis(); if(dim!=='SUITES')renderGrid(); }
+  if(ev.type==='suite'){ state.suites.push({name:ev.name,status:ev.status,detail:ev.detail}); renderKpis(); if(dim==='SUITES')renderGrid(); }
+  if(ev.type==='coverage'){ state.coverage=ev.payload; renderKpis(); if(dim==='SUITES')renderGrid(); }
+  if(ev.type==='summary'){ state.summary=ev.payload; updateVerdict(); }
+  if(ev.type==='log'){ appendLog(ev); }
+  $('#ts').textContent=new Date().toTimeString().slice(0,8);
+}
+
+function updateVerdict(){
+  const v=state.summary?.verdict;
+  if(!v||v==='UNKNOWN')return;
+  $('#verdict').textContent=(v==='PASS')?'✅ OVERALL PASS':(v==='FAIL'?'❌ OVERALL FAIL':'⏳ running');
+  $('#verdict').style.color=(v==='PASS')?'var(--green)':'var(--red)';
+  $('#phase').textContent='complete';
+  $('#live').style.background=(v==='PASS')?'var(--green)':'var(--red)';
+}
+
+document.querySelectorAll('nav button').forEach(b=>{
+  b.addEventListener('click',()=>{
+    document.querySelectorAll('nav button').forEach(x=>x.classList.remove('active'));
+    b.classList.add('active'); dim=b.dataset.dim; renderGrid();
+  });
+});
+
+// SSE live stream
+const es=new EventSource('/events');
+es.onmessage=(m)=>{ try{ onEvent(JSON.parse(m.data)); }catch(e){} };
+es.onerror=()=>{ $('#live').style.background='var(--red)'; };
+// Initial state
+fetch('/api/state').then(r=>r.json()).then(s=>{ state=Object.assign(state,s); renderKpis(); renderGrid(); }).catch(()=>{});
+</script>
+</body>
+</html>

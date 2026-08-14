@@ -15,6 +15,7 @@
  */
 
 import { Platform } from 'react-native';
+import * as SecureStore from 'expo-secure-store';
 
 const REQUEST_TIMEOUT_MS = 10_000;
 const MAX_GET_RETRIES = 2;
@@ -39,7 +40,6 @@ async function secureGet(key: string): Promise<string | null> {
   if (Platform.OS === 'web') {
     return typeof window !== 'undefined' ? localStorage.getItem(key) : null;
   }
-  const SecureStore = await import('expo-secure-store');
   return SecureStore.getItemAsync(key);
 }
 
@@ -48,7 +48,6 @@ async function secureSet(key: string, value: string): Promise<void> {
     if (typeof window !== 'undefined') localStorage.setItem(key, value);
     return;
   }
-  const SecureStore = await import('expo-secure-store');
   await SecureStore.setItemAsync(key, value);
 }
 
@@ -57,7 +56,6 @@ async function secureDelete(key: string): Promise<void> {
     if (typeof window !== 'undefined') localStorage.removeItem(key);
     return;
   }
-  const SecureStore = await import('expo-secure-store');
   await SecureStore.deleteItemAsync(key);
 }
 

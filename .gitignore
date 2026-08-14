@@ -32,6 +32,13 @@ Thumbs.db
 postgres-data/
 redis-data/
 minio-data/
+osrm-data/
+valhalla-data/
+photon-data/
+
+# Expo prebuild artifacts (regenerated via `expo prebuild`)
+apps/*/android/
+apps/*/ios/
 
 # IDE
 .idea/
@@ -62,3 +69,4 @@ uploads/
 
 # Browser verification probes + screenshots (session artifacts)
 verification/
+tests/reports/

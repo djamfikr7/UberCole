@@ -1,3 +1,5 @@
+import * as SecureStore from 'expo-secure-store';
+
 const API_URL = process.env.EXPO_PUBLIC_API_URL || 'http://localhost:3001';
 
 const REQUEST_TIMEOUT_MS = 10_000;
@@ -49,7 +51,6 @@ export async function getToken(): Promise<string> {
   if (typeof window !== 'undefined' && window.localStorage) {
     return localStorage.getItem('driver_access_token') ?? '';
   }
-  const SecureStore = (await import('expo-secure-store')).default;
   return (await SecureStore.getItemAsync('driver_access_token')) ?? '';
 }
 
@@ -57,7 +58,6 @@ async function getRefreshToken(): Promise<string> {
   if (typeof window !== 'undefined' && window.localStorage) {
     return localStorage.getItem('driver_refresh_token') ?? '';
   }
-  const SecureStore = (await import('expo-secure-store')).default;
   return (await SecureStore.getItemAsync('driver_refresh_token')) ?? '';
 }
 
@@ -66,7 +66,6 @@ async function setTokens(accessToken: string, refreshToken: string): Promise<voi
     localStorage.setItem('driver_access_token', accessToken);
     localStorage.setItem('driver_refresh_token', refreshToken);
   } else {
-    const SecureStore = (await import('expo-secure-store')).default;
     await SecureStore.setItemAsync('driver_access_token', accessToken);
     await SecureStore.setItemAsync('driver_refresh_token', refreshToken);
   }
@@ -178,7 +177,6 @@ async function secureRead(key: string): Promise<string | null> {
   if (typeof window !== 'undefined' && window.localStorage) {
     return localStorage.getItem(key);
   }
-  const SecureStore = (await import('expo-secure-store')).default;
   return SecureStore.getItemAsync(key);
 }
 
@@ -186,7 +184,6 @@ async function secureWrite(key: string, value: string): Promise<void> {
   if (typeof window !== 'undefined' && window.localStorage) {
     localStorage.setItem(key, value);
   } else {
-    const SecureStore = (await import('expo-secure-store')).default;
     await SecureStore.setItemAsync(key, value);
   }
 }

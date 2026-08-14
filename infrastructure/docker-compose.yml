@@ -57,13 +57,13 @@ services:
 
   # ─── OSRM (Routing engine) ─────────────────────────────────
   osrm:
-    image: osrm/osrm-backend:v5.27.1
+    image: osrm/osrm-backend:v5.25.0
     container_name: ubercole-osrm
     restart: unless-stopped
     ports:
       - "5000:5000"
     volumes:
-      - ./osrm-data:/data
+      - osrm-data:/data
     command: >
       sh -c "if [ -f /data/planet-latest.osrm ]; then
         osrm-routed --algorithm mld /data/planet-latest.osrm;
@@ -74,13 +74,13 @@ services:
 
   # ─── Valhalla (Alternative routing) ─────────────────────────
   valhalla:
-    image: gisops/valhalla:latest
+    image: ghcr.io/gis-ops/docker-valhalla/valhalla:latest
     container_name: ubercole-valhalla
     restart: unless-stopped
     ports:
       - "8002:8002"
     volumes:
-      - ./valhalla-data:/custom_files
+      - valhalla-data:/custom_files
     environment:
       thread_count: 4
       serve_champions: false
@@ -91,23 +91,29 @@ services:
       retries: 3
 
   # ─── Photon (Geocoding + search) ───────────────────────────
-  photon:
-    image: komoot/photon-api:latest
-    container_name: ubercole-photon
-    restart: unless-stopped
-    ports:
-      - "2322:2322"
-    volumes:
-      - ./photon-data:/photon/photon_data
-    command: >
-      sh -c "if [ -d /photon/photon_data ]; then
-        java -jar photon.jar -data /photon/photon_data;
-      else
-        echo 'Photon: No data. Download from http://download1.bbbike.org/osm/photon/';
-        sleep 3600;
-      fi"
+  # DISABLED: the official komoot photon image was removed from Docker Hub
+  # (komoot/photon and komoot/photon-api no longer exist). The backend falls
+  # back to the public https://photon.komoot.io service when PHOTON_URL is
+  # unreachable, so geocoding still works. Re-enable if a valid image is found.
+  # photon:
+  #   image: ghcr.io/komoot/photon:latest
+  #   container_name: ubercole-photon
+  #   restart: unless-stopped
+  #   ports:
+  #     - "2322:2322"
+  #   volumes:
+  #     - ./photon-data:/photon/photon_data
+  #   command: >
+  #     sh -c "if [ -d /photon/photon_data ]; then
+  #       java -jar photon.jar -data /photon/photon_data;
+  #     else
+  #       echo 'Photon: No data. Download from http://download1.bbbike.org/osm/photon/';
+  #       sleep 3600;
+  #     fi"
 
 volumes:
   postgres-data:
   redis-data:
   minio-data:
+  osrm-data:
+  valhalla-data:

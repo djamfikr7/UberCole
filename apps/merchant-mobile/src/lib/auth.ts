@@ -8,6 +8,7 @@
 
 import { create } from 'zustand';
 import { Platform } from 'react-native';
+import * as SecureStore from 'expo-secure-store';
 import { apiRequest, setTokens, clearTokens, registerDeviceToken, unregisterDeviceToken } from './api-client';
 
 // Web-compatible secure storage (mirrors the rider app helper).
@@ -15,7 +16,6 @@ const secureGet = async (key: string): Promise<string | null> => {
   if (Platform.OS === 'web') {
     return typeof window !== 'undefined' ? localStorage.getItem(key) : null;
   }
-  const SecureStore = await import('expo-secure-store');
   return SecureStore.getItemAsync(key);
 };
 

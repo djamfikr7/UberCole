@@ -40,6 +40,10 @@ photon-data/
 apps/*/android/
 apps/*/ios/
 
+# Per-app Metro cache (apps/*/metro.config.js)
+apps/*/.metro-cache/
+apps/*/.metro-file-map/
+
 # IDE
 .idea/
 .vscode/*

@@ -12,6 +12,7 @@
  */
 
 const { getDefaultConfig } = require('expo/metro-config');
+const { FileStore } = require('metro-cache');
 const { withNativeWind } = require('nativewind/metro');
 const path = require('path');
 
@@ -21,6 +22,21 @@ const monorepoRoot = path.resolve(projectRoot, '../..');
 const config = getDefaultConfig(projectRoot);
 
 config.watchFolders = [monorepoRoot];
+
+// Per-app Metro cache: the default os.tmpdir()/metro-cache is shared by all
+// workspaces, so two Expo projects with the same routerRoot (src/app) collide
+// on the expo-router/_ctx transform cache and serve each other's route graph.
+config.cacheStores = [new FileStore({ root: path.join(projectRoot, '.metro-cache') })];
+
+// Same collision for the haste file map: all workspaces watch the same
+// monorepo root, so Metro's default os.tmpdir()/metro-file-map-<hash> is a
+// single shared file (hash depends only on watchFolders). Per-app dirs.
+config.fileMapCacheDirectory = path.join(projectRoot, '.metro-file-map');
+
+// Cache version must differ per app: Metro's transform cache key does NOT
+// include the caller projectRoot, so the shared expo-router/_ctx.android.js
+// transform (which inlines EXPO_ROUTER_APP_ROOT) collides across workspaces.
+config.cacheVersion = 'rider';
 
 config.resolver.nodeModulesPaths = [
   path.resolve(projectRoot, 'node_modules'),

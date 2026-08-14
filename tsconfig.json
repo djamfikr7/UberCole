@@ -47,6 +47,15 @@
       "@ubercole/utils/*": ["packages/utils/src/*"]
     }
   },
+  "include": [
+    "packages/**/*.ts",
+    "packages/**/*.tsx",
+    "tests/**/*.ts",
+    "tests/**/*.tsx",
+    "scripts/**/*.ts",
+    "config/**/*.ts",
+    "playwright.config.ts"
+  ],
   "exclude": [
     "node_modules",
     "dist",

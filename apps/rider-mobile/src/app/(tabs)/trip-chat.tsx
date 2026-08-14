@@ -119,7 +119,7 @@ export default function TripChatScreen() {
         // possible; instead we store both and choose at call time.
         setCounterpart(
           driverUserId
-            ? { userId: driverUserId, fullName: trip.driver!.user!.fullName, phone: trip.driver!.user!.phone ?? null }
+            ? { userId: driverUserId, fullName: trip.driver?.user?.fullName ?? '', phone: trip.driver?.user?.phone ?? null }
             : null,
         );
         setMyUserId(riderUserId);

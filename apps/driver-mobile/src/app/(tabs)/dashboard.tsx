@@ -58,15 +58,6 @@ const tripStatusLabel = (t: (k: string) => string, status: string): string => {
   return map[status] ?? status;
 };
 
-const STATUS_LABEL: Record<string, string> = {
-  MATCHED: 'Head to pickup',
-  DRIVER_ARRIVING: 'Head to pickup',
-  ARRIVED: 'Waiting for rider',
-  IN_PROGRESS: 'Trip in progress',
-  REQUESTED: 'Assigned',
-  MATCHING: 'Assigned',
-};
-
 export default function DashboardScreen() {
   const router = useRouter();
   const { user } = useAuth();

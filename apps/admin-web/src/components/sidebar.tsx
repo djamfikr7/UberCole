@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { useAuth } from '@/hooks/use-auth';
 import { logout } from '@/lib/session';
 import { ThemeToggle } from '@ubercole/ui';
-import { Banknote, Bell, Car, CreditCard, DollarSign, Flag, FileText, Gift, HandCoins, MapPin, Route, ShieldCheck, Siren, Store, Trophy, UserCog, Users, Wallet, Zap, BarChart3 } from 'lucide-react';
+import { Banknote, Bell, Car, CreditCard, DollarSign, Flag, FileText, Gift, HandCoins, MapPin, Route, ShieldCheck, Store, Trophy, UserCog, Users, Wallet, Zap, BarChart3 } from 'lucide-react';
 import { cn } from '@/lib/cn';
 
 const NAV: { section: string; items: { href: string; label: string; icon: typeof Car }[] }[] = [

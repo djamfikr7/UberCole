@@ -17,19 +17,19 @@ type RecorderState = 'idle' | 'recording' | 'stopping';
 let state: RecorderState = 'idle';
 
 // Web (MediaRecorder)
-let webRecorder: any = null; // MediaRecorder
-let webStream: any = null; // MediaStream
+let webRecorder: MediaRecorder | null = null; // MediaRecorder
+let webStream: MediaStream | null = null; // MediaStream
 let webChunks: Blob[] = [];
 
 // Native (expo-av)
-let nativeRecording: any = null; // Audio.Recording
+let nativeRecording: Audio.Recording | null = null; // Audio.Recording
 
 function isWebSupported(): boolean {
   return (
     Platform.OS === 'web' &&
     typeof window !== 'undefined' &&
-    typeof (window.navigator as any)?.mediaDevices?.getUserMedia === 'function' &&
-    typeof (window as any).MediaRecorder === 'function'
+    typeof window.navigator?.mediaDevices?.getUserMedia === 'function' &&
+    typeof MediaRecorder === 'function'
   );
 }
 
@@ -38,14 +38,15 @@ export async function startVoiceRecording(): Promise<boolean> {
   if (state !== 'idle') return false;
   try {
     if (isWebSupported()) {
-      const stream = await (window.navigator as any).mediaDevices.getUserMedia({ audio: true });
+      const stream = await window.navigator.mediaDevices.getUserMedia({ audio: true });
       webStream = stream;
       webChunks = [];
-      webRecorder = new (window as any).MediaRecorder(stream);
-      webRecorder.ondataavailable = (e: { data: Blob }) => {
+      webRecorder = new MediaRecorder(stream);
+      const recorder = webRecorder;
+      recorder.ondataavailable = (e: { data: Blob }) => {
         if (e.data.size > 0) webChunks.push(e.data);
       };
-      webRecorder.start();
+      recorder.start();
       state = 'recording';
       return true;
     }
@@ -70,30 +71,33 @@ export function isVoiceRecording(): boolean {
 }
 
 async function webStop(): Promise<Blob | null> {
-  if (!webRecorder) return null;
+  const recorder = webRecorder;
+  if (!recorder) return null;
   state = 'stopping';
   const blob: Blob = await new Promise((resolve) => {
-    webRecorder.onstop = () => {
-      const out = new Blob(webChunks, { type: webRecorder?.mimeType || 'audio/webm' });
+    recorder.onstop = () => {
+      const out = new Blob(webChunks, { type: recorder.mimeType || 'audio/webm' });
       webStream?.getTracks()?.forEach((t: { stop: () => void }) => t.stop());
       webStream = null;
       webRecorder = null;
       webChunks = [];
       resolve(out);
     };
-    webRecorder.stop();
+    recorder.stop();
   });
   state = 'idle';
   return blob.size > 0 ? blob : null;
 }
 
 async function nativeStop(): Promise<{ uri: string; type: string; name: string } | null> {
-  if (!nativeRecording) return null;
+  const recording = nativeRecording;
+  if (!recording) return null;
   state = 'stopping';
   try {
-    const result = await nativeRecording.stopAndUnloadAsync();
+    const result = await recording.stopAndUnloadAsync();
     nativeRecording = null;
     state = 'idle';
+    if (!result.uri) return null;
     return { uri: result.uri, type: 'audio/m4a', name: 'recording.m4a' };
   } catch {
     nativeRecording = null;
@@ -119,7 +123,7 @@ async function upload(callId: string, file: Blob | { uri: string; type: string; 
       }
     }
     const form = new FormData();
-    form.append('audio', file as any);
+    form.append('audio', file as Blob);
     const res = await fetch(`${API_URL}/api/v1/calls/${callId}/recording`, {
       method: 'POST',
       headers: token ? { Authorization: `Bearer ${token}` } : {},

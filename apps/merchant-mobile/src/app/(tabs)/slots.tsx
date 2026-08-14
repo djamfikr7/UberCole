@@ -52,7 +52,7 @@ export default function MerchantSlots() {
   const toMin = (hhmm: string): number | null => {
     const m = /^(\d{1,2}):(\d{2})$/.exec(hhmm.trim());
     if (!m) return null;
-    return parseInt(m[1]!, 10) * 60 + parseInt(m[2]!, 10);
+    return parseInt(m[1] ?? '0', 10) * 60 + parseInt(m[2] ?? '0', 10);
   };
 
   const addSlot = async () => {

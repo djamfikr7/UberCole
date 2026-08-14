@@ -12,7 +12,7 @@ import { Badge } from '@/components/ui/badge';
 import { StatCard } from '@/components/ui/stat-card';
 import { Pagination } from '@/components/ui/pagination';
 import { Table, THead, TBody, TR, TH, TD } from '@/components/ui/table';
-import { ErrorState, TableSkeleton, CardSkeleton, EmptyState } from '@/components/ui/state-views';
+import { ErrorState, TableSkeleton, EmptyState } from '@/components/ui/state-views';
 
 /**
  * Admin Dashboard — design/mockups/screen-templates/1785327741.png

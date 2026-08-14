@@ -15,7 +15,8 @@
  * Dashboard: opens at http://localhost:9473
  */
 
-import { createServer, IncomingMessage, ServerResponse } from 'node:http';
+import { createServer } from 'node:http';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -642,7 +643,7 @@ async function scenarioConcurrentRides(): Promise<ScenarioResult> {
   // Fire 3 concurrent pricing estimates
   updateAgent(riderId, { currentAction: 'Firing concurrent estimates...' });
   await runStep(scenario, '3 concurrent pricing estimates', async () => {
-    const results = await Promise.allSettled([
+  const results = await Promise.allSettled([
       api('POST', '/pricing/estimate', { pickupLat: 36.75, pickupLng: 3.05, destinationLat: 36.72, destinationLng: 3.10, vehicleType: 'ECONOMY' }, riderToken),
       api('POST', '/pricing/estimate', { pickupLat: 36.76, pickupLng: 3.06, destinationLat: 36.70, destinationLng: 3.12, vehicleType: 'COMFORT' }, riderToken),
       api('POST', '/pricing/estimate', { pickupLat: 36.74, pickupLng: 3.04, destinationLat: 36.71, destinationLng: 3.08, vehicleType: 'ECONOMY' }, riderToken),
@@ -813,7 +814,7 @@ async function main() {
   const startTime = performance.now();
 
   // Run all scenarios in parallel
-  const results = await Promise.allSettled([
+  await Promise.allSettled([
     scenarioFullRideCycle(),
     scenarioTripCancellation(),
     scenarioAdminOversight(),

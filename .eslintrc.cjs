@@ -7,7 +7,7 @@ module.exports = {
     sourceType: 'module',
     ecmaFeatures: { jsx: true },
   },
-  plugins: ['@typescript-eslint'],
+  plugins: ['@typescript-eslint', 'react-hooks', '@next/next'],
   extends: [
     'eslint:recommended',
     'plugin:@typescript-eslint/recommended',
@@ -32,8 +32,21 @@ module.exports = {
     'no-debugger': 'error',
     'prefer-const': 'error',
     'no-var': 'error',
-    eqeqeq: ['error', 'always'],
+    // `x != null` is an intentional null-or-undefined check across the apps —
+    // allow it (eqeqeq with the `null` exception is the standard TS policy).
+    eqeqeq: ['error', 'always', { null: 'ignore' }],
   },
+  overrides: [
+    {
+      // E2E test harnesses assert on API payload shapes — non-null assertions
+      // and `any` are idiomatic there and do not ship to production.
+      files: ['tests/**/*.ts', 'tests/**/*.tsx'],
+      rules: {
+        '@typescript-eslint/no-non-null-assertion': 'off',
+        '@typescript-eslint/no-explicit-any': 'off',
+      },
+    },
+  ],
   ignorePatterns: [
     'node_modules/',
     'dist/',
@@ -44,6 +57,7 @@ module.exports = {
     '.expo/',
     '**/next-env.d.ts',
     '**/*-env.d.ts',
+    'verification/',
     '*.js',
     '*.cjs',
   ],

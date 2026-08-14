@@ -27,6 +27,8 @@ export interface HealthProbe {
   kind: HealthKind;
   /** http: full URL incl. scheme+port+path */
   url?: string;
+  /** http: path appended to the default API base when `url` is omitted */
+  urlPath?: string;
   /** tcp: port to connect */
   port?: number;
   method?: 'GET' | 'POST';

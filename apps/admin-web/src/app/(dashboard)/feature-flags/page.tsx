@@ -1,7 +1,7 @@
 'use client';
 
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { Flag, ToggleLeft } from 'lucide-react';
+import { Flag } from 'lucide-react';
 import { api } from '@/lib/api-client';
 import { Badge } from '@/components/ui/badge';
 import { EmptyState, ErrorState, CardSkeleton } from '@/components/ui/state-views';

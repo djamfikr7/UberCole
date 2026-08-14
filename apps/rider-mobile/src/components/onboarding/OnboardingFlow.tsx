@@ -29,7 +29,7 @@ interface Slide {
   subtitle: string;
 }
 
-const SLIDES: Slide[] = [
+const SLIDES: [Slide, Slide, Slide] = [
   {
     icon: 'car-sport',
     title: 'Request a ride in seconds',
@@ -53,7 +53,7 @@ const SLIDES: Slide[] = [
 function Carousel({ onNext, onSkip }: { onNext: () => void; onSkip: () => void }) {
   const [page, setPage] = useState(0);
   const isLast = page === SLIDES.length - 1;
-  const slide = SLIDES[page] ?? SLIDES[0]!;
+  const slide = SLIDES[page] ?? SLIDES[0];
 
   return (
     <View className="flex-1 bg-surface-background">

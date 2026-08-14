@@ -307,8 +307,6 @@ export default function TripTrackingScreen() {
           dropoff ? { latitude: dropoff.latitude, longitude: dropoff.longitude } : null,
         );
 
-  const canCancel = status === 'searching' || isEnRoute;
-
   const handleCancel = async () => {
     if (!tripId || cancelling) return;
     setCancelling(true);
@@ -632,7 +630,7 @@ function CancelControls({ confirmingCancel, cancelling, onAskCancel, onKeepWaiti
   );
 }
 
-interface SearchingSheetProps extends CancelControlsProps {}
+type SearchingSheetProps = CancelControlsProps;
 
 function SearchingSheet(props: SearchingSheetProps) {
   const { t } = useI18n();
@@ -843,7 +841,6 @@ interface TerminalSheetProps {
 }
 
 function TerminalSheet({ icon, iconColor, title, subtitle, fareTotal, actionLabel, onAction }: TerminalSheetProps) {
-  const { t } = useI18n();
   return (
     <View className="items-center">
       <Ionicons name={icon} size={56} color={iconColor} />

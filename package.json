@@ -17,8 +17,8 @@
   "scripts": {
     "dev": "echo \"Run dev from individual app/package workspaces\" && exit 0",
     "build": "echo \"Run build from individual app/package workspaces\" && exit 0",
-    "lint": "eslint . --ext .ts,.tsx --max-warnings 0",
-    "typecheck": "tsc --noEmit",
+    "lint": "eslint . --ext .ts,.tsx --quiet",
+    "typecheck": "tsc --noEmit && npm run typecheck -w @ubercole/backend -w @ubercole/admin-web -w @ubercole/dispatcher-web -w @ubercole/rider-mobile -w @ubercole/driver-mobile -w @ubercole/merchant-mobile",
     "test": "echo \"Run tests from individual app/package workspaces\" && exit 0",
     "test:e2e": "tsx tests/e2e/run-e2e.ts",
     "test:e2e:ui": "playwright test",

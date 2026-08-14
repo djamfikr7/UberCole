@@ -1,31 +1,30 @@
 import { create } from 'zustand';
 import { Platform } from 'react-native';
-import { api, ApiError } from './api-client';
+import * as SecureStore from 'expo-secure-store';
+import { api, ApiError, registerDeviceToken, unregisterDeviceToken } from './api-client';
+import { disconnectDriverSocket } from '../store/driver-store';
 
 // Web-compatible secure storage
-async function secureGet(key: string): Promise<string | null> {
+export async function secureGet(key: string): Promise<string | null> {
   if (Platform.OS === 'web') {
     return typeof window !== 'undefined' ? localStorage.getItem(key) : null;
   }
-  const SecureStore = await import('expo-secure-store');
   return SecureStore.getItemAsync(key);
 }
 
-async function secureSet(key: string, value: string): Promise<void> {
+export async function secureSet(key: string, value: string): Promise<void> {
   if (Platform.OS === 'web') {
     if (typeof window !== 'undefined') localStorage.setItem(key, value);
     return;
   }
-  const SecureStore = await import('expo-secure-store');
   await SecureStore.setItemAsync(key, value);
 }
 
-async function secureDelete(key: string): Promise<void> {
+export async function secureDelete(key: string): Promise<void> {
   if (Platform.OS === 'web') {
     if (typeof window !== 'undefined') localStorage.removeItem(key);
     return;
   }
-  const SecureStore = await import('expo-secure-store');
   await SecureStore.deleteItemAsync(key);
 }
 
@@ -35,6 +34,7 @@ interface User { id: string; email: string; phone?: string; fullName: string; ro
 interface AuthState {
   user: User | null;
   isLoading: boolean;
+  isAuthenticating: boolean;
   error: string | null;
   login: (email: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
@@ -42,20 +42,21 @@ interface AuthState {
 }
 
 export const useAuth = create<AuthState>((set) => ({
-  user: null, isLoading: true, error: null,
+  user: null, isLoading: true, isAuthenticating: false, error: null,
 
   async login(email, password) {
-    set({ isLoading: true, error: null });
+    set({ isAuthenticating: true, error: null });
     try {
       const res = await api.post<{ user: User; accessToken: string; refreshToken: string }>(
         '/api/v1/auth/login', { email, password }
       );
       await secureSet('driver_access_token', res.accessToken);
       await secureSet('driver_refresh_token', res.refreshToken);
-      set({ user: res.user, isLoading: false });
+      set({ user: res.user, isLoading: false, isAuthenticating: false });
+      void registerDeviceToken(); // G2: push token
     } catch (e) {
       const msg = e instanceof ApiError ? e.message : 'Login failed';
-      set({ isLoading: false, error: msg });
+      set({ isLoading: false, isAuthenticating: false, error: msg });
       throw e;
     }
   },
@@ -63,11 +64,14 @@ export const useAuth = create<AuthState>((set) => ({
   async logout() {
     // Call backend to revoke refresh token
     const refreshToken = await secureGet('driver_refresh_token');
+    void unregisterDeviceToken(); // G2: detach this install's push token
     try {
       await api.post('/api/v1/auth/logout', { refreshToken });
     } catch {
       // Fire-and-forget — clear local state even if server call fails
     }
+    // Tear down the socket singleton so the next login starts clean
+    disconnectDriverSocket();
     await secureDelete('driver_access_token');
     await secureDelete('driver_refresh_token');
     set({ user: null });
@@ -83,6 +87,7 @@ export const useAuth = create<AuthState>((set) => ({
       // Fetch real user profile from backend
       const res = await api.get<{ user: User }>('/api/v1/auth/me');
       set({ user: res.user, isLoading: false });
+      void registerDeviceToken(); // G2: re-attach this install's push token
     } catch {
       // Token invalid/expired — clear and show login
       await secureDelete('driver_access_token');

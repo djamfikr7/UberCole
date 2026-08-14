@@ -245,6 +245,89 @@ Links
 
 ---
 
+## ADR-0016: First-Class City Model
+
+**Status:** Accepted (2026-08-08)
+
+**Context:** `cityId` is currently a loose, unvalidated string on `PricingRule` and `Promotion` — adequate for the single-city V1, but every expansion vertical (intercity rides, freight corridors, fleet parking zones, negotiable-pricing floors, per-market regulatory toggles like WAV requirements, currency/timezone localization) keys off a real city boundary. V2 exit criteria require 3+ cities. Without a first-class `City` entity there is no PostGIS boundary to query, no per-city currency/timezone, and no way to scope driver availability or feature flags per market. See [[CompetitiveFeatures]] §12.1.
+
+**Decision:** Promote `cityId` from a loose string to a first-class `City` entity (id, name, countryCode, timezone, currency, `boundaryGeo` GeoJSON polygon, isActive) with:
+- `PricingRule.cityId`, `Promotion.cityId`, `SurgeZone.cityId`, `ServicePricing.cityId`, `FleetVehicle.cityId`, `ParkingZone.cityId` as real foreign keys.
+- `IntercityRoute` pairs (origin/destination city) with distance, toll, deadhead factor — the pricing basis for intercity.
+- `DriverCityAssignment` join table (per-city ONLINE status) so multi-city driver operations are explicit.
+- Per-city feature-flag overrides (City stores a `flags Json` map merged over the global flag defaults).
+- Admin CRUD: `POST /admin/cities`, `POST /admin/intercity-routes`; city boundary edit.
+
+**Consequences:** ✓ Enables intercity routes, per-city pricing/config, and market-level compliance toggles. ✓ Gives dispatcher/analytics a geospatial dimension (city polygon queries via PostGIS). ✗ Requires backfill migration of existing `cityId` string values into seeded City rows. ✗ New admin surface (city CRUD + boundary management).
+
+**Alternatives:** Keep loose string cityId (rejected: no boundary geometry, no FK integrity, blocks intercity), separate geodatabase (rejected: PostGIS already provides everything), treat SurgeZone as the city boundary (rejected: conflates surge policy with city identity — a city may contain many surge zones and a zone may span city borders).
+
+---
+
+## ADR-0017: Service-Type Discriminator — Vertical Expansion Without a Job Refactor
+
+**Status:** Accepted (2026-08-08)
+
+**Context:** UberCole is ride-only today. The expansion blueprint ([[CompetitiveFeatures]]) adds delivery, freight, roadside/service jobs, and fleet rides — each with near-identical needs (matching, pricing, payment, wallet settlement, rating, notifications, analytics). Options ranged from a unified `Job` abstraction to copy-pasting the Trip pattern per vertical. The Trip state machine is battle-tested (state guards, cancellation rules, suspension hooks) and a broad refactor is high-risk; naive copy-paste guarantees drift across five parallel payment/settlement code paths.
+
+**Decision:** Keep `Trip` as-is and grow vertically by discriminator + shared services, not shared tables:
+- `Trip` gains `serviceType` (RIDE default; INTERCITY, DELIVERY, FREIGHT, ROADSIDE variants stay in sibling tables) and ride-relevant extension columns (`tripKind`, `scheduledAt`, `isCarpool`, `seatsRequested`, accessibility/cargo declarations, `businessTrip` fields).
+- New sibling job tables: `ServiceJob` (§4), `Delivery` + `DeliveryStop` (§5), `FreightOrder` + `FreightBid` + `FreightStop` (§6), `FleetRide` (§7).
+- **Share the services, not the tables:** generalize `payments.service.ts` settlement into `settleJob(payee, amount, split, jobType)` with a payee abstraction (driver / provider / merchant / courier) and per-type split config; extend `Rating.targetType` (USER | PROVIDER | MERCHANT); extend `WalletTransaction.type` per vertical; namespace `AnalyticsEvent.eventType` per vertical.
+- Matching worker eligibility becomes `(serviceType, vehicleType, capability flags, driverPreferences)`; new verticals get thin BullMQ sibling workers (negotiation, freight, intercity, loan-repayment) rather than touching `matching.worker.ts`.
+- Realtime rooms extend to `job:{id}`, `provider:{id}`, `merchant:{id}`, `zone:{id}` (negotiation broadcast).
+- Every vertical ships behind its own feature flag ([[CompetitiveFeatures]] §12.3) per city.
+
+**Consequences:** ✓ Low-risk, incremental path — the working Trip flow is never blocked by a refactor. ✓ One settlement/rating/notification code path per concern. ✓ Feature flags + per-city rollout keep risk contained. ✗ Some duplicated schema concepts (per-table status enums/lifecycles). ✗ Cross-vertical reporting needs union/aggregation queries across sibling tables.
+
+**Alternatives:** Unified `Job`/`Order` model (rejected: high-risk rewrite of the proven Trip state machine for zero user-visible gain in the near term), separate service containers per vertical (rejected: premature split of the monolith — contradicts the "no microservices in MVP, split at scale" decision), copy-paste Trip per vertical (rejected: guaranteed logic drift across five payment/settlement paths).
+
+---
+
+## ADR-0018: Shared Rides — Seats as the Unit of Trade (Algeria)
+
+**Status:** Accepted (2026-08-08)
+
+**Context:** The Algerian market's dominant shared-mobility patterns are taxi-collectif (fixed intra-city lines, per-seat fares, depart-when-full) and inter-wilaya shared taxis, plus family-gathering group transport. A per-vehicle Trip model cannot express these: the unit of trade is the **seat**, rides gather multiple riders with per-seat pricing and per-rider cash settlement, and departures are often scheduled (recurring weekly/monthly rhythms). See [[modules/SharedRides]].
+
+**Decision:** Add a SharedRides vertical as an ADR-0017 sibling: `SharedRoute` (registered collectif line or intercity corridor, permit-attested) → `RideTemplate` (driver's standing offer: seats, price/seat, frequency/days/time) → `SharedRide` (materialized departure with threshold semantics: SCHEDULED → PUBLISHED → FULL → DEPARTED → COMPLETED | CANCELLED) → `SeatBooking` (per-rider seats, CASH confirm or WALLET prepay) + `SharedRideStop`. Demand-first mode reuses the Negotiation offer/response pattern via `RiderSeatRequest`/`RiderSeatResponse`. BullMQ repeatable jobs materialize templates (T-24h schedule, T-12h open booking, T-2h departure-threshold check, T-0 readiness). Departure threshold: below `minSeatsToDepart` at T-2h → auto-cancel; gathering mode (whole-vehicle booking) bypasses the threshold. New vehicle classes VAN (7–9 seats) and MINIBUS (12–16 seats); `INTERCITY_PERMIT` document type gates intercity routes. Settlement per booked seat through the shared cash/wallet ledger (75/25 split, per-city configurable).
+
+**Consequences:** ✓ Fits collectif/inter-wilaya reality with per-seat economics. ✓ Scheduled/gathering rides become first-class (recurring materialization). ✓ Cash-first per-rider confirmation reuses the existing ledger. ✗ New driver-app "shared ride mode" + rider ridesharing tab. ✗ Regulatory surface (permits) requires admin attestation workflow. ✗ Threshold cancellation risk needs driver education + demand-first fallback.
+
+**Alternatives:** Per-seat as N independent Trips (rejected: fragments the ride — no shared departure/location/stop semantics, N× matching noise), reuse RidePosting/SeatBooking from blueprint §2 unchanged (rejected: no departure threshold, no recurrence, no gathering mode, no per-rider cash confirm), extend Trip with seat fields (rejected: pollutes the battle-tested state machine with diverging lifecycle).
+
+---
+
+## ADR-0019: Algeria Service Verticals — Adoption Order and Cash-First Rules
+
+**Status:** Accepted (2026-08-08)
+
+**Context:** Beyond rides, the Algeria market maps to four verticals: P2P moto/fleet scooters, food delivery (contested: Yassir/Temtem/FoodLabs), car services (roadside/towing/maintenance), and goods/courier (intra-city + intercity e-commerce COD). Generic designs exist in [[../../CompetitiveFeatures]] §4–§7; this ADR fixes the Algeria-specific decisions and adoption order. See [[modules/ServiceVerticals]].
+
+**Decision:** Adopt the blueprint verticals in this order — (1) shared rides (ADR-0018), (2) intra-city document courier on BIKE with COD, (3) food delivery in one pilot city with merchant commission 10–20% and courier-collected COD (merchant payout credited on courier confirmation), (4) roadside/towing providers, (5) fleet scooters (wallet-only, per-minute DZD). Cross-cutting rules: all prices DZD via `City.currency`; every vertical defaults `paymentMethod=CASH` (ADR-0013 unchanged — no card gateways); all new supply actors onboard via the document-verification workflow with admin attestation; one feature flag per vertical; per-vertical AnalyticsEvent namespacing; each vertical ships per city behind its flag with admin dashboards before GA. Intercity parcels ride as ParcelSeats on intercity SharedRides (V3) — unifying courier with the shared-ride network.
+
+**Consequences:** ✓ Cash-first fits the market and reuses the settlement ledger everywhere. ✓ Phased, flag-gated adoption keeps risk per city. ✓ Courier piggyback gives intercity logistics near-zero marginal cost. ✗ Food delivery is a heavy operational vertical (merchant onboarding, catalog, slots) — deferred to V3. ✗ Fleet scooters require ops (charging, QR hardware adapter) — last.
+
+**Alternatives:** Food-first (rejected: contested market, heavy ops; shared rides and courier build the network first), all verticals at once (rejected: contradicts flag-gated per-city rollout), card/wallet-first payments (rejected: market is cash — wallet stays an upgrade path, no gateways per ADR-0013).
+
+---
+
+## ADR-0020: Free Maps Replacement — MapLibre + Valhalla with Navigation
+
+**Status:** Accepted — **Phase A (rendering unification) COMPLETE 2026-08-11**; Phases B–D pending (see [[MapsServiceProposal]])
+
+**Context:** Mobile rendering uses `react-native-maps`, which needs paid Google/Apple keys on native and cannot do turn-by-turn navigation or live animations; the web path already uses MapLibre GL with free OSM tiles. Routing is OSRM (local-first + public demo fallback); geocoding is Photon. Drivers today leave the app for external navigation apps; riders see static pins with no route progress.
+
+**Decision:** Replace `react-native-maps` with **MapLibre GL Native + OpenFreeMap/self-hosted OSM vector tiles + Valhalla routing (OSRM kept as fallback) + MapLibre Navigation SDK** (turn-by-turn, animated camera/vehicle/route). Backend contract (`GET /maps/geocode`, `POST /maps/route`) stays stable and gains `instructions[]` (localized AR/EN/FR) + `provider` fields. Migration is phased and feature-flagged: A) rendering unification, B) Valhalla + instructions, C) navigation + animations (driver nav mode, rider camera-follow), D) self-hosted tiles + offline packs.
+
+**Phase A status (2026-08-11):** the web surface is now a SINGLE shared implementation — `packages/ui/src/react-native-maps-web-stub.tsx` — aliased by both rider-mobile and driver-mobile metro configs on the `web` platform (MapLibre GL JS + OSM tiles, real interactive map with declarative Marker/Polyline/Callout children, region framing via cameraForBounds, marker recreation + cleanup guards). The duplicated per-app stubs were deleted. Verified: `expo export --platform web` bundles cleanly for both apps; all 6 map screens (home, request-ride, trip-tracking, trip-detail, trip-summary, active-trip) typecheck against the shared surface. **Rendering upgraded to OpenFreeMap VECTOR styles (2026-08-11):** Liberty (light) / Dark (dark mode, picked at map init) in the shared stub + dispatcher map — no API keys, labels + road casing, zoom-independent crispness; markers/polylines/tap-to-place verified on the vector style. Native MapLibre GL (Phase A native leg), Valhalla + instructions (B), navigation/animations (C) and self-hosted tiles/offline (D) remain.
+
+**Consequences:** ✓ $0 license cost, no API keys, self-hostable on the existing Docker host. ✓ Same stack on iOS/Android/web kills the rendering split. ✓ Turn-by-turn + animations materially improve driver/rider UX (fewer external-app exits). ✓ OSRM/Photon fallbacks retained for resilience. ✗ Valhalla adds ~1–2 GB RAM; OSM coverage in small wilayas is thinner than commercial providers (mitigated by upstream OSM contributions and fallback chain).
+
+**Alternatives:** Mapbox/Google (rejected: paid beyond free tier, vendor lock), Leaflet (web-only, weak navigation), keeping react-native-maps (rejected: paid keys, no nav, no animations).
+
+---
+
 ## Lessons Learned
 
 ### Database Migration Discipline
@@ -295,6 +378,11 @@ Links
 | 0013 | Remove Stripe — Cash-on-Delivery | Accepted |
 | 0014 | Automated Driver Suspension | Accepted |
 | 0015 | Multi-Agent E2E Harness | Accepted |
+| 0016 | First-Class City Model | Accepted |
+| 0017 | Service-Type Discriminator — Vertical Expansion | Accepted |
+| 0018 | Shared Rides — Seats as the Unit of Trade | Accepted |
+| 0019 | Algeria Service Verticals — Cash-First Order | Accepted |
+| 0020 | Free Maps Replacement — MapLibre + Valhalla | Proposed |
 
 ## Related
 

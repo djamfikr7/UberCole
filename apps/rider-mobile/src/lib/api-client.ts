@@ -6,11 +6,31 @@
  *  - Auto-attempts refresh on 401 (calls POST /auth/refresh).
  *  - Sets Authorization: Bearer <token> header.
  *  - Base URL reads EXPO_PUBLIC_API_URL with localhost fallback.
+ *  - 10s fetch timeout via AbortController + setTimeout (RN lacks
+ *    AbortSignal.timeout) — network errors surface as ApiError('NETWORK_ERROR').
+ *  - Retries GETs (max 2) on 429 / 5xx / network errors with exponential
+ *    backoff + jitter; single-flight 401 refresh prevents token-rotation races.
  *
  * Every endpoint is relative to /api/v1.
  */
 
 import { Platform } from 'react-native';
+import * as SecureStore from 'expo-secure-store';
+
+const REQUEST_TIMEOUT_MS = 10_000;
+const MAX_GET_RETRIES = 2;
+const RETRY_BASE_MS = 300;
+
+/** Typed API error — screens can branch on `code` instead of raw TypeError. */
+export class ApiError extends Error {
+  constructor(
+    public code: string,
+    message: string,
+    public status: number,
+  ) {
+    super(message);
+  }
+}
 
 const TOKEN_KEY = 'ubercole_access_token';
 const REFRESH_KEY = 'ubercole_refresh_token';
@@ -20,7 +40,6 @@ async function secureGet(key: string): Promise<string | null> {
   if (Platform.OS === 'web') {
     return typeof window !== 'undefined' ? localStorage.getItem(key) : null;
   }
-  const SecureStore = await import('expo-secure-store');
   return SecureStore.getItemAsync(key);
 }
 
@@ -29,7 +48,6 @@ async function secureSet(key: string, value: string): Promise<void> {
     if (typeof window !== 'undefined') localStorage.setItem(key, value);
     return;
   }
-  const SecureStore = await import('expo-secure-store');
   await SecureStore.setItemAsync(key, value);
 }
 
@@ -38,7 +56,6 @@ async function secureDelete(key: string): Promise<void> {
     if (typeof window !== 'undefined') localStorage.removeItem(key);
     return;
   }
-  const SecureStore = await import('expo-secure-store');
   await SecureStore.deleteItemAsync(key);
 }
 
@@ -49,7 +66,7 @@ const BASE_URL =
 // Helpers
 // ---------------------------------------------------------------------------
 
-async function getAccessToken(): Promise<string | null> {
+export async function getAccessToken(): Promise<string | null> {
   return secureGet(TOKEN_KEY);
 }
 
@@ -71,15 +88,98 @@ export async function clearTokens(): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------
-// Refresh logic
+// G2: push device-token registration (fire-and-forget, non-fatal)
 // ---------------------------------------------------------------------------
+
+const DEVICE_ID_KEY = 'ubercole_device_id';
+
+async function getOrCreateDeviceId(): Promise<string> {
+  const existing = await secureGet(DEVICE_ID_KEY);
+  if (existing) return existing;
+  const id = `dev-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  await secureSet(DEVICE_ID_KEY, id);
+  return id;
+}
+
+/** Register this install's push token with the backend (G2). Never throws. */
+export async function registerDeviceToken(): Promise<void> {
+  try {
+    const token = await getOrCreateDeviceId();
+    await apiRequest('/notifications/device-token', {
+      method: 'POST',
+      body: { token, platform: Platform.OS === 'web' ? 'WEB' : Platform.OS.toUpperCase() },
+    });
+  } catch {
+    // Non-fatal: offline or backend down — retried on next login/restore.
+  }
+}
+
+/** Remove this install's push token on logout (G2). Never throws. */
+export async function unregisterDeviceToken(): Promise<void> {
+  try {
+    const token = await secureGet(DEVICE_ID_KEY);
+    if (!token) return;
+    await apiRequest('/notifications/device-token', {
+      method: 'DELETE',
+      body: { token },
+    });
+  } catch {
+    // Non-fatal.
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Transport helpers
+// ---------------------------------------------------------------------------
+
+/** fetch() with a hard timeout. RN has no AbortSignal.timeout, so use an
+ *  AbortController + setTimeout (cleared once the request settles). */
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit = {},
+  timeoutMs: number = REQUEST_TIMEOUT_MS,
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Exponential backoff (300ms * 2^attempt) plus random jitter. */
+function backoffDelay(attempt: number): number {
+  return RETRY_BASE_MS * 2 ** attempt + Math.floor(Math.random() * 100);
+}
+
+// ---------------------------------------------------------------------------
+// Refresh logic (single-flight)
+// ---------------------------------------------------------------------------
+
+let refreshInFlight: Promise<string | null> | null = null;
+
+/** Share ONE in-flight refresh — parallel 401 callers await the same promise
+ *  instead of each rotating the refresh token (prevents the rotation race). */
+function refreshAccessToken(): Promise<string | null> {
+  if (!refreshInFlight) {
+    refreshInFlight = tryRefresh().finally(() => {
+      refreshInFlight = null;
+    });
+  }
+  return refreshInFlight;
+}
 
 async function tryRefresh(): Promise<string | null> {
   const refreshToken = await getRefreshToken();
   if (!refreshToken) return null;
 
   try {
-    const res = await fetch(`${BASE_URL}/api/v1/auth/refresh`, {
+    const res = await fetchWithTimeout(`${BASE_URL}/api/v1/auth/refresh`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ refreshToken }),
@@ -87,7 +187,15 @@ async function tryRefresh(): Promise<string | null> {
 
     if (!res.ok) return null;
 
-    const data = await res.json();
+    // Guard the refresh body too — a non-JSON response just fails the refresh.
+    const data = await res.json().catch(() => null);
+    if (
+      !data ||
+      typeof data.accessToken !== 'string' ||
+      typeof data.refreshToken !== 'string'
+    ) {
+      return null;
+    }
     await setTokens(data.accessToken, data.refreshToken);
     return data.accessToken;
   } catch {
@@ -122,10 +230,15 @@ export async function apiRequest<T = unknown>(
 
   const url = `${BASE_URL}/api/v1${path}`;
 
+  // Only send Content-Type when there IS a body — Fastify rejects
+  // "Body cannot be empty when content-type is set to application/json"
+  // on bodyless POSTs (e.g. negotiation withdraw).
+  const bodyPayload: string | null = body !== null ? JSON.stringify(body) : null;
+
   const reqHeaders: Record<string, string> = {
-    'Content-Type': 'application/json',
     ...headers,
   };
+  if (bodyPayload !== null) reqHeaders['Content-Type'] = 'application/json';
 
   if (!noAuth) {
     const token = await getAccessToken();
@@ -134,36 +247,71 @@ export async function apiRequest<T = unknown>(
     }
   }
 
-  // First attempt. Use null (not undefined) for body so the fetch signature
-  // is satisfied under exactOptionalPropertyTypes (BodyInit | null).
-  const bodyPayload: string | null = body !== null ? JSON.stringify(body) : null;
+  const maxRetries = method === 'GET' ? MAX_GET_RETRIES : 0;
+  let refreshed = false;
 
-  let res = await fetch(url, {
-    method,
-    headers: reqHeaders,
-    body: bodyPayload,
-  });
-
-  // Auto-refresh on 401
-  if (res.status === 401 && !noAuth) {
-    const newToken = await tryRefresh();
-    if (newToken) {
-      reqHeaders['Authorization'] = `Bearer ${newToken}`;
-      res = await fetch(url, {
+  for (let attempt = 0; ; attempt++) {
+    let res: Response;
+    try {
+      res = await fetchWithTimeout(url, {
         method,
         headers: reqHeaders,
         body: bodyPayload,
       });
+    } catch {
+      // Network error / timeout — retry GETs with backoff, then fail typed.
+      if (attempt < maxRetries) {
+        await sleep(backoffDelay(attempt));
+        continue;
+      }
+      throw new ApiError(
+        'NETWORK_ERROR',
+        'Unable to reach server. Check your connection.',
+        0,
+      );
     }
+
+    // Auto-refresh on 401 (single-flight) — retry this request once with the
+    // new token; never rotate the refresh token twice in parallel.
+    if (res.status === 401 && !noAuth && !refreshed) {
+      const newToken = await refreshAccessToken();
+      if (newToken) {
+        reqHeaders['Authorization'] = `Bearer ${newToken}`;
+        refreshed = true;
+        continue;
+      }
+    }
+
+    // Transient HTTP failures — retry GETs only (never 4xx except 429).
+    if (attempt < maxRetries && (res.status === 429 || res.status >= 500)) {
+      await sleep(backoffDelay(attempt));
+      continue;
+    }
+
+    // JSON parse guard — a non-JSON body on a 2xx is a protocol violation;
+    // on an error response fall back to the HTTP error below.
+    let json: Record<string, unknown> = {};
+    try {
+      json = (res.status === 204 ? {} : await res.json()) as Record<string, unknown>;
+    } catch {
+      if (res.status >= 200 && res.status < 300) {
+        throw new ApiError(
+          'BAD_RESPONSE',
+          'Server returned an unreadable response.',
+          res.status,
+        );
+      }
+    }
+
+    const ok = res.status >= 200 && res.status < 300;
+    const errMsg =
+      (json.message as string | undefined) || (json.error as string | undefined);
+
+    return {
+      ok,
+      status: res.status,
+      data: json as T,
+      ...(!ok ? { error: errMsg || `HTTP ${res.status}` } : {}),
+    };
   }
-
-  const json = await res.json().catch(() => ({}));
-  const ok = res.status >= 200 && res.status < 300;
-
-  return {
-    ok,
-    status: res.status,
-    data: json as T,
-    error: !ok ? (json.message || json.error || `HTTP ${res.status}`) : undefined,
-  };
 }

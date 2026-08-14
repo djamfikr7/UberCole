@@ -65,23 +65,84 @@ export const verificationRoutes: FastifyPluginAsync = async (fastify: FastifyIns
   });
 
   // ─── GET /api/v1/verification/queue (ADMIN) ────────────────
-  // Admin views pending verification queue
+  // Admin views the verification queue.
+  // Optional `type` filter: type=DRIVER → driver docs only,
+  // type=MERCHANT → merchant docs only, omitted → combined queue
+  // (driver docs in `documents` + merchant docs in `merchantDocuments`).
   fastify.get('/queue', {
     preHandler: [(fastify as any).authorize(['ADMIN'])],
   }, async (request: any, reply) => {
-    const { status, page = '1', limit = '20' } = request.query as Record<string, string>;
+    const { status, type, page = '1', limit = '20' } = request.query as Record<string, string>;
     const where = status ? { status } : { status: 'PENDING' };
+    const skip = (parseInt(page) - 1) * parseInt(limit);
+    const take = parseInt(limit);
+
+    // Merchant documents review (matrix gap: no merchant doc review flow)
+    if (type === 'MERCHANT') {
+      const [docs, total] = await Promise.all([
+        prisma.merchantDocument.findMany({
+          where,
+          include: { merchant: { select: { id: true, name: true, kind: true, status: true, userId: true } } },
+          orderBy: { createdAt: 'asc' },
+          skip,
+          take,
+        }),
+        prisma.merchantDocument.count({ where }),
+      ]);
+      const userIds = [...new Set(docs.map((d: any) => d.merchant.userId))];
+      const users = await prisma.user.findMany({
+        where: { id: { in: userIds } },
+        select: { id: true, fullName: true, email: true, phone: true },
+      });
+      const userMap = new Map(users.map((u: any) => [u.id, u]));
+      return reply.send({
+        documents: docs.map((d: any) => ({ ...d, kind: 'MERCHANT', owner: userMap.get(d.merchant.userId) ?? null })),
+        total,
+        page: parseInt(page),
+        limit: take,
+        type: 'MERCHANT',
+      });
+    }
+
+    // Driver documents (default / type=DRIVER)
     const [documents, total] = await Promise.all([
       prisma.driverDocument.findMany({
         where,
         include: { driver: { include: { user: { select: { fullName: true, email: true } } } } },
         orderBy: { createdAt: 'asc' },
-        skip: (parseInt(page) - 1) * parseInt(limit),
-        take: parseInt(limit),
+        skip,
+        take,
       }),
       prisma.driverDocument.count({ where }),
     ]);
-    return reply.send({ documents, total, page: parseInt(page), limit: parseInt(limit) });
+
+    if (type === 'DRIVER') {
+      return reply.send({ documents: documents.map((d: any) => ({ ...d, kind: 'DRIVER' })), total, page: parseInt(page), limit: take, type: 'DRIVER' });
+    }
+
+    // Combined queue: include merchant documents alongside driver documents
+    const [merchantDocs, merchantTotal] = await Promise.all([
+      prisma.merchantDocument.findMany({
+        where,
+        include: { merchant: { select: { id: true, name: true, kind: true, status: true, userId: true } } },
+        orderBy: { createdAt: 'asc' },
+      }),
+      prisma.merchantDocument.count({ where }),
+    ]);
+    const mUserIds = [...new Set(merchantDocs.map((d: any) => d.merchant.userId))];
+    const mUsers = mUserIds.length > 0
+      ? await prisma.user.findMany({ where: { id: { in: mUserIds } }, select: { id: true, fullName: true, email: true, phone: true } })
+      : [];
+    const mUserMap = new Map(mUsers.map((u: any) => [u.id, u]));
+
+    return reply.send({
+      documents: documents.map((d: any) => ({ ...d, kind: 'DRIVER' })),
+      merchantDocuments: merchantDocs.map((d: any) => ({ ...d, kind: 'MERCHANT', owner: mUserMap.get(d.merchant.userId) ?? null })),
+      total,
+      merchantTotal,
+      page: parseInt(page),
+      limit: take,
+    });
   });
 
   // ─── POST /api/v1/verification/:id/approve (ADMIN) ─────────
@@ -140,6 +201,83 @@ export const verificationRoutes: FastifyPluginAsync = async (fastify: FastifyIns
     }
 
     return reply.send({ document: updated });
+  });
+
+  // ─── POST /api/v1/verification/:id/revoke (ADMIN) ──────────
+  // Revokes an APPROVED document: flips it back to PENDING (re-review)
+  // or REJECTED (invalidated) with a required reason. Handles both
+  // driver documents and merchant documents.
+  fastify.post('/:id/revoke', {
+    preHandler: [(fastify as any).authorize(['ADMIN'])],
+  }, async (request: any, reply) => {
+    const { id } = request.params as { id: string };
+    const adminId = request.user.userId;
+    const schema = z.object({
+      target: z.enum(['PENDING', 'REJECTED']).default('PENDING'),
+      reason: z.string().min(5).max(500),
+    });
+    const parsed = schema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.status(400).send({ error: 'VALIDATION_ERROR', message: 'Reason required (min 5 chars); target must be PENDING or REJECTED' });
+    }
+
+    // Driver document first
+    const driverDoc = await prisma.driverDocument.findUnique({ where: { id } });
+    if (driverDoc) {
+      if (driverDoc.status !== 'APPROVED') {
+        return reply.status(409).send({ error: 'NOT_APPROVED', message: `Only approved documents can be revoked (current: ${driverDoc.status})` });
+      }
+      const updated = await prisma.driverDocument.update({
+        where: { id },
+        data: {
+          status: parsed.data.target,
+          reviewedBy: adminId,
+          reviewedAt: new Date(),
+          rejectionReason: parsed.data.target === 'REJECTED' ? parsed.data.reason : null,
+        },
+      });
+      await prisma.auditLog.create({
+        data: { adminId, action: 'DOCUMENT_REVOKED', resource: 'DriverDocument', resourceId: id, changes: { type: driverDoc.type, driverId: driverDoc.driverId, target: parsed.data.target, reason: parsed.data.reason } },
+      });
+      // Notify driver
+      const driver = await prisma.driverProfile.findUnique({ where: { id: driverDoc.driverId }, select: { userId: true } });
+      if (driver) {
+        await prisma.notification.create({
+          data: { userId: driver.userId, type: 'SYSTEM', title: 'Document Revoked', body: `Your ${driverDoc.type} was revoked: ${parsed.data.reason}. Please resubmit.` },
+        });
+      }
+      return reply.send({ document: updated });
+    }
+
+    // Merchant document fallback
+    const merchantDoc = await prisma.merchantDocument.findUnique({ where: { id } });
+    if (merchantDoc) {
+      if (merchantDoc.status !== 'APPROVED') {
+        return reply.status(409).send({ error: 'NOT_APPROVED', message: `Only approved documents can be revoked (current: ${merchantDoc.status})` });
+      }
+      const updated = await prisma.merchantDocument.update({
+        where: { id },
+        data: {
+          status: parsed.data.target,
+          reviewedBy: adminId,
+          reviewedAt: new Date(),
+          rejectionReason: parsed.data.target === 'REJECTED' ? parsed.data.reason : null,
+        },
+      });
+      await prisma.auditLog.create({
+        data: { adminId, action: 'DOCUMENT_REVOKED', resource: 'MerchantDocument', resourceId: id, changes: { type: merchantDoc.type, merchantId: merchantDoc.merchantId, target: parsed.data.target, reason: parsed.data.reason } },
+      });
+      // Notify merchant user
+      const merchant = await prisma.merchant.findUnique({ where: { id: merchantDoc.merchantId }, select: { userId: true } });
+      if (merchant) {
+        await prisma.notification.create({
+          data: { userId: merchant.userId, type: 'SYSTEM', title: 'Document Revoked', body: `Your ${merchantDoc.type} was revoked: ${parsed.data.reason}. Please resubmit.` },
+        });
+      }
+      return reply.send({ document: updated });
+    }
+
+    return reply.status(404).send({ error: 'NOT_FOUND', message: 'Document not found' });
   });
 
   // ─── GET /api/v1/verification/status/:driverId (ADMIN) ─────

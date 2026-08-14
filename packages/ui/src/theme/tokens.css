@@ -1,0 +1,83 @@
+/**
+ * tokens.css — UberCole Design System v2 (canonical, single source of truth).
+ *
+ * Every app (rider/driver/merchant-mobile via NativeWind, admin-web and
+ * dispatcher-web via Tailwind) maps its theme colors to THESE CSS variables.
+ * Toggling the `dark` class on the root (html / root view) flips the entire
+ * app — no per-screen edits required.
+ *
+ * Values are full HEX (not RGB triplets) so BOTH Tailwind (web) and
+ * NativeWind (react-native-css-interop, native + web) can consume them with
+ * a plain `var(--token)` reference.
+ *
+ * Palette follows /design/DesignTokens.md — brand sky + status colors,
+ * semantic surface/text/border tokens for light (`:root`) and dark (`.dark`).
+ */
+
+:root {
+  /* ── Brand (same in both themes — sky works on light & dark) ── */
+  --brand-primary: #0EA5E9;
+  --brand-primary-dark: #0284C7;
+  --brand-secondary: #10B981;
+  --brand-accent: #F59E0B;
+  --brand-danger: #EF4444;
+  --brand-purple: #8B5CF6;
+
+  /* ── Surfaces ── */
+  --surface-background: #F8FAFC;
+  --surface-card: #FFFFFF;
+  --surface-elevated: #FFFFFF;
+  --surface-input: #F1F5F9;
+  --surface-overlay: rgba(15, 23, 42, 0.5);
+
+  /* ── Text ── */
+  --text-primary: #0F172A;
+  --text-secondary: #475569;
+  --text-tertiary: #94A3B8;
+  --text-inverse: #FFFFFF;
+  --text-disabled: #CBD5E1;
+
+  /* ── Borders / focus / errors ── */
+  --border-default: #E2E8F0;
+  --border-focus: #0EA5E9;
+  --border-error: #EF4444;
+
+  /* ── Status (same in both themes) ── */
+  --status-success: #10B981;
+  --status-warning: #F59E0B;
+  --status-info: #0EA5E9;
+  --status-danger: #EF4444;
+
+  /* ── Map ── */
+  --map-bg: #E8EAEC;
+  --map-route: #0EA5E9;
+  --map-route-completed: #CBD5E1;
+  --map-driver-pin: #10B981;
+  --map-rider-pin: #0EA5E9;
+  --map-destination-pin: #EF4444;
+}
+
+.dark {
+  /* ── Surfaces (slate ramp) ── */
+  --surface-background: #0F172A;
+  --surface-card: #1E293B;
+  --surface-elevated: #334155;
+  --surface-input: #1E293B;
+  --surface-overlay: rgba(0, 0, 0, 0.7);
+
+  /* ── Text (light-on-dark) ── */
+  --text-primary: #F1F5F9;
+  --text-secondary: #CBD5E1;
+  --text-tertiary: #94A3B8;
+  --text-inverse: #0F172A;
+  --text-disabled: #64748B;
+
+  /* ── Borders ── */
+  --border-default: #334155;
+  --border-focus: #38BDF8;
+  --border-error: #F87171;
+
+  /* ── Map ── */
+  --map-bg: #0F172A;
+  --map-route-completed: #334155;
+}

@@ -16,7 +16,18 @@ import { logger } from '../utils/logger.js';
 
 const JWT_SECRET = process.env.JWT_SECRET || 'ubercole-dev-jwt-secret-change-me';
 
+// ─── Module-level Socket.IO holder (G6 bridge) ──────────────
+// REST routes (messaging) emit realtime events through this without holding
+// an io reference — same pattern as notification.service.ts.
+let _io: SocketIOServer | null = null;
+
+/** Emit an event to a trip room from outside the socket layer (G6). */
+export function emitToTripRoom(tripId: string, event: string, payload: unknown): void {
+  _io?.to(`trip:${tripId}`).emit(event, payload);
+}
+
 export function setupSocketHandlers(io: SocketIOServer, prisma: PrismaClient, redis: Redis) {
+  _io = io;
   // --- Authentication middleware ---
   io.use(async (socket: Socket, next) => {
     const token = socket.handshake.auth?.token as string;
@@ -55,79 +66,128 @@ export function setupSocketHandlers(io: SocketIOServer, prisma: PrismaClient, re
     // --- Join personal room (required for targeted emits: trip:offer, match:found, match:failed) ---
     socket.join(`user:${userId}`);
 
+    // Guard for async handlers: a rejection escaping a socket handler exits
+    // the Node process (ResilienceAudit #2). Log and notify the client instead.
+    const handleSocketError = (event: string, err: unknown) => {
+      logger.error({ userId, socketId: socket.id, event, err: (err as Error).message }, 'Socket handler failed');
+      socket.emit(`${event}:error`, { message: 'Request failed, please retry' });
+    };
+
     // --- Driver: location updates ---
+    // Throttled: at most one write burst per second per socket. Every emit
+    // previously triggered geoadd + hset + updateMany + trip.findFirst — a
+    // Redis/DB write storm at high emit rates (ResilienceAudit #24). Drivers
+    // emit every 4-5s in practice, so the 1s floor only trims bursts.
+    let lastLocationWrite = 0;
     socket.on('driver:location', async (data: { lat: number; lng: number; heading?: number }) => {
-      // Validate
-      if (typeof data.lat !== 'number' || typeof data.lng !== 'number') return;
+      try {
+        // Validate
+        if (typeof data.lat !== 'number' || typeof data.lng !== 'number') return;
 
-      // Cache in Redis for nearby queries
-      await redis.geoadd('drivers:locations', data.lng, data.lat, userId);
-      if (data.heading !== undefined) {
-        await redis.hset(`driver:${userId}`, 'heading', String(data.heading));
-      }
+        // Coalesce: ignore emits arriving <1s after the previous one.
+        const now = Date.now();
+        if (now - lastLocationWrite < 1000) return;
+        lastLocationWrite = now;
 
-      // Broadcast to dispatchers and active trip riders
-      socket.to('role:DISPATCHER').emit('driver:location', {
-        driverId: userId,
-        lat: data.lat,
-        lng: data.lng,
-        heading: data.heading,
-      });
+        // Cache in Redis for nearby queries
+        await redis.geoadd('drivers:locations', data.lng, data.lat, userId);
+        if (data.heading !== undefined) {
+          await redis.hset(`driver:${userId}`, 'heading', String(data.heading));
+        }
+        // Persist position so dispatcher/analytics have coordinates even when
+        // no live socket is streaming (the map and driver detail render from DB).
+        await prisma.driverProfile.updateMany({
+          where: { userId },
+          data: { currentLat: data.lat, currentLng: data.lng },
+        });
 
-      // Broadcast to active trip room (if driver is on a trip)
-      const activeTrip = await prisma.trip.findFirst({
-        where: { driverId: socket.data.driverProfileId, status: 'IN_PROGRESS' },
-        select: { id: true, riderId: true },
-      });
-      if (activeTrip) {
-        io.to(`trip:${activeTrip.id}`).emit('driver:location', {
+        // Broadcast to dispatchers and active trip riders
+        socket.to('role:DISPATCHER').emit('driver:location', {
           driverId: userId,
           lat: data.lat,
           lng: data.lng,
           heading: data.heading,
         });
+
+        // Broadcast to active trip room (if driver is on a trip)
+        const activeTrip = await prisma.trip.findFirst({
+          where: { driverId: socket.data.driverProfileId, status: 'IN_PROGRESS' },
+          select: { id: true, riderId: true },
+        });
+        if (activeTrip) {
+          io.to(`trip:${activeTrip.id}`).emit('driver:location', {
+            driverId: userId,
+            lat: data.lat,
+            lng: data.lng,
+            heading: data.heading,
+          });
+        }
+      } catch (err) {
+        logger.error({ userId, err: (err as Error).message }, 'driver:location failed');
       }
     });
 
     // --- Driver: go online / offline ---
-    socket.on('driver:status', async (status: 'ONLINE' | 'OFFLINE') => {
-      await prisma.driverProfile.updateMany({
-        where: { userId },
-        data: { status },
-      });
+    // Accepts either the raw string ('ONLINE' | 'OFFLINE') or the app's
+    // object form ({ status }). Invalid payloads are ignored — a payload
+    // bug must never crash the process (unhandled rejection in a socket
+    // handler exits Node).
+    socket.on('driver:status', async (payload: unknown) => {
+      try {
+        const status =
+          typeof payload === 'string'
+            ? payload
+            : (payload as { status?: string } | null)?.status;
+        if (status !== 'ONLINE' && status !== 'OFFLINE') return;
 
-      if (status === 'OFFLINE') {
-        await redis.zrem('drivers:locations', userId);
+        await prisma.driverProfile.updateMany({
+          where: { userId },
+          data: { status },
+        });
+
+        if (status === 'OFFLINE') {
+          await redis.zrem('drivers:locations', userId);
+        }
+
+        socket.to('role:DISPATCHER').emit('driver:status', {
+          driverId: userId,
+          status,
+        });
+
+        logger.info({ userId, status }, 'Driver status changed');
+      } catch (err) {
+        logger.error({ userId, err: (err as Error).message }, 'driver:status failed');
       }
-
-      socket.to('role:DISPATCHER').emit('driver:status', {
-        driverId: userId,
-        status,
-      });
-
-      logger.info({ userId, status }, 'Driver status changed');
     });
 
     // --- Driver: accept a trip offer ---
     // The matching worker is subscribed to trip:offer:{tripId}:{driverUserId} and
     // resolves its offer promise when it receives 'accept' on that channel.
     socket.on('trip:accept', async (data: { tripId?: string }) => {
-      const tripId = data?.tripId;
-      if (!tripId || typeof tripId !== 'string') return;
-      const channel = `trip:offer:${tripId}:${userId}`;
-      await redis.publish(channel, 'accept');
-      logger.info({ tripId, userId }, 'Driver accepted trip offer');
+      try {
+        const tripId = data?.tripId;
+        if (!tripId || typeof tripId !== 'string') return;
+        const channel = `trip:offer:${tripId}:${userId}`;
+        await redis.publish(channel, 'accept');
+        logger.info({ tripId, userId }, 'Driver accepted trip offer');
+      } catch (err) {
+        handleSocketError('trip:accept', err);
+      }
     });
 
     // --- Driver: decline a trip offer ---
     // Publishing 'decline' lets the worker move to the next driver immediately
     // instead of waiting out the 30s offer timeout.
     socket.on('trip:decline', async (data: { tripId?: string }) => {
-      const tripId = data?.tripId;
-      if (!tripId || typeof tripId !== 'string') return;
-      const channel = `trip:offer:${tripId}:${userId}`;
-      await redis.publish(channel, 'decline');
-      logger.info({ tripId, userId }, 'Driver declined trip offer');
+      try {
+        const tripId = data?.tripId;
+        if (!tripId || typeof tripId !== 'string') return;
+        const channel = `trip:offer:${tripId}:${userId}`;
+        await redis.publish(channel, 'decline');
+        logger.info({ tripId, userId }, 'Driver declined trip offer');
+      } catch (err) {
+        handleSocketError('trip:decline', err);
+      }
     });
 
     // --- Join trip room ---
@@ -143,69 +203,81 @@ export function setupSocketHandlers(io: SocketIOServer, prisma: PrismaClient, re
 
     // --- Trip events ---
     socket.on('trip:status', async (data: { tripId: string; status: string }) => {
-      const { tripId, status } = data;
-      
-      // Update trip
-      await prisma.trip.update({
-        where: { id: tripId },
-        data: { status: status as any },
-      });
+      try {
+        const { tripId, status } = data;
 
-      // Notify all trip participants
-      io.to(`trip:${tripId}`).emit('trip:status', {
-        tripId,
-        status,
-        timestamp: new Date().toISOString(),
-      });
+        // Update trip
+        await prisma.trip.update({
+          where: { id: tripId },
+          data: { status: status as any },
+        });
 
-      logger.info({ tripId, status, userId }, 'Trip status updated');
+        // Notify all trip participants
+        io.to(`trip:${tripId}`).emit('trip:status', {
+          tripId,
+          status,
+          timestamp: new Date().toISOString(),
+        });
+
+        logger.info({ tripId, status, userId }, 'Trip status updated');
+      } catch (err) {
+        handleSocketError('trip:status', err);
+      }
     });
 
     // --- Chat messages ---
     socket.on('message:send', async (data: { tripId: string; content: string }) => {
-      const { tripId, content } = data;
-      if (!content || content.length > 500) return;
+      try {
+        const { tripId, content } = data;
+        if (!content || content.length > 500) return;
 
-      // Store message
-      const conversation = await prisma.conversation.findUnique({
-        where: { tripId },
-      });
+        // Store message
+        const conversation = await prisma.conversation.findUnique({
+          where: { tripId },
+        });
 
-      if (!conversation) return;
+        if (!conversation) return;
 
-      const message = await prisma.message.create({
-        data: {
-          conversationId: conversation.id,
+        const message = await prisma.message.create({
+          data: {
+            conversationId: conversation.id,
+            senderId: userId,
+            content,
+            type: 'text',
+          },
+        });
+
+        // Broadcast to trip room
+        io.to(`trip:${tripId}`).emit('message:new', {
+          id: message.id,
           senderId: userId,
           content,
-          type: 'text',
-        },
-      });
-
-      // Broadcast to trip room
-      io.to(`trip:${tripId}`).emit('message:new', {
-        id: message.id,
-        senderId: userId,
-        content,
-        createdAt: message.createdAt,
-      });
+          createdAt: message.createdAt,
+        });
+      } catch (err) {
+        handleSocketError('message:send', err);
+      }
     });
 
     // --- Disconnect ---
     socket.on('disconnect', async () => {
-      logger.info({ userId, socketId: socket.id }, 'Client disconnected');
-      
-      // If driver, remove from Redis geo set
-      if (role === 'DRIVER') {
-        await redis.zrem('drivers:locations', userId);
-        await prisma.driverProfile.updateMany({
-          where: { userId },
-          data: { status: 'OFFLINE' },
-        });
-        socket.to('role:DISPATCHER').emit('driver:status', {
-          driverId: userId,
-          status: 'OFFLINE',
-        });
+      try {
+        logger.info({ userId, socketId: socket.id }, 'Client disconnected');
+
+        // If driver, remove from Redis geo set
+        if (role === 'DRIVER') {
+          await redis.zrem('drivers:locations', userId);
+          await prisma.driverProfile.updateMany({
+            where: { userId },
+            data: { status: 'OFFLINE' },
+          });
+          socket.to('role:DISPATCHER').emit('driver:status', {
+            driverId: userId,
+            status: 'OFFLINE',
+          });
+        }
+      } catch (err) {
+        logger.error({ userId, err: (err as Error).message }, 'disconnect cleanup failed');
       }
     });
   });

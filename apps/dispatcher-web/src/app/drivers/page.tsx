@@ -30,18 +30,26 @@ export default function DriversPage() {
   const [filter, setFilter] = useState<'all' | 'ONLINE' | 'BUSY' | 'OFFLINE'>('all');
   const [search, setSearch] = useState('');
 
-  const fetchDrivers = useCallback(async () => {
+  const fetchDrivers = useCallback(async (): Promise<boolean> => {
     try {
       const res = await api.get<{ drivers: DriverInfo[] }>('/api/v1/dispatch/drivers');
       setDrivers(res.drivers ?? []);
-    } catch { /* keep last known */ } finally {
+      return true;
+    } catch { /* keep last known */ return false; } finally {
       setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    fetchDrivers();
-    const interval = setInterval(fetchDrivers, 5000);
+    // Exponential poll backoff: 2s on success, double per consecutive failure up to 30s.
+    let pollDelay = 2000;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const tick = async () => {
+      const ok = await fetchDrivers();
+      pollDelay = ok ? 2000 : Math.min(pollDelay * 2, 30000);
+      timer = setTimeout(tick, pollDelay);
+    };
+    void tick();
 
     const socket = getSocket();
     const onStatus = (data: { driverId: string; status: string }) => {
@@ -49,7 +57,7 @@ export default function DriversPage() {
     };
     socket.on('driver:status', onStatus);
 
-    return () => { clearInterval(interval); socket.off('driver:status', onStatus); };
+    return () => { if (timer) clearTimeout(timer); socket.off('driver:status', onStatus); };
   }, [fetchDrivers]);
 
   const filtered = drivers.filter(d => {
@@ -64,29 +72,29 @@ export default function DriversPage() {
     offline: drivers.filter(d => d.status === 'OFFLINE').length,
   };
 
-  if (loading) return <div className="flex items-center justify-center h-screen text-slate-400">Loading drivers...</div>;
+  if (loading) return <div className="flex items-center justify-center h-screen text-text-tertiary">Loading drivers...</div>;
 
   return (
-    <div className="min-h-screen bg-slate-900 text-white p-6">
+    <div className="min-h-screen bg-surface-background text-text-primary p-6">
       <header className="mb-6">
         <h1 className="text-2xl font-bold">Driver Fleet</h1>
         <div className="flex gap-4 mt-2 text-sm">
-          <span className="text-green-400">{counts.online} Online</span>
-          <span className="text-yellow-400">{counts.busy} Busy</span>
-          <span className="text-slate-400">{counts.offline} Offline</span>
+          <span className="text-green-600 dark:text-green-400">{counts.online} Online</span>
+          <span className="text-yellow-600 dark:text-yellow-400">{counts.busy} Busy</span>
+          <span className="text-text-tertiary">{counts.offline} Offline</span>
         </div>
       </header>
 
       <div className="flex gap-4 mb-6">
         <input
-          className="bg-slate-800 border border-slate-700 rounded px-3 py-2 w-64 text-sm text-white placeholder-slate-500"
+          className="bg-surface-card border border-border rounded px-3 py-2 w-64 text-sm text-text-primary placeholder-text-tertiary"
           placeholder="Search driver..."
           value={search}
           onChange={e => setSearch(e.target.value)}
         />
         {(['all', 'ONLINE', 'BUSY', 'OFFLINE'] as const).map(f => (
           <button key={f} onClick={() => setFilter(f)}
-            className={`px-3 py-2 rounded text-sm ${filter === f ? 'bg-blue-600 text-white' : 'bg-slate-800 text-slate-300'}`}>
+            className={`px-3 py-2 rounded text-sm ${filter === f ? 'bg-blue-600 text-white' : 'bg-surface-card text-text-secondary'}`}>
             {f === 'all' ? 'All' : f.charAt(0) + f.slice(1).toLowerCase()}
           </button>
         ))}
@@ -110,7 +118,7 @@ export default function DriversPage() {
           </div>
         ))}
       </div>
-      {filtered.length === 0 && <p className="text-slate-500 mt-8 text-center">No drivers match the filter.</p>}
+      {filtered.length === 0 && <p className="text-text-tertiary mt-8 text-center">No drivers match the filter.</p>}
     </div>
   );
 }

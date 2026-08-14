@@ -16,7 +16,7 @@ import {
   ScrollView,
   Alert,
 } from 'react-native';
-import { Link } from 'expo-router';
+import { Link, useRouter } from 'expo-router';
 import { useAuthStore } from '../../lib/auth';
 
 export default function RegisterScreen() {
@@ -29,6 +29,7 @@ export default function RegisterScreen() {
   const isAuthenticating = useAuthStore((s) => s.isAuthenticating);
   const error = useAuthStore((s) => s.error);
   const clearError = useAuthStore((s) => s.clearError);
+  const router = useRouter();
 
   const isEmail = identifier.includes('@');
 
@@ -75,7 +76,11 @@ export default function RegisterScreen() {
     }
 
     const success = await register(body);
-    if (!success && error) {
+    // Navigate on success — the auth group does not watch the store, so the
+    // redirect must happen here (mirrors merchant register screen).
+    if (success) {
+      router.replace('/(tabs)/home');
+    } else if (error) {
       Alert.alert('Registration Failed', error);
     }
   };

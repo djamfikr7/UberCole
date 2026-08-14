@@ -22,10 +22,17 @@ References: [[../../Vision]] · [[../../TechStack]] · [[../../Architecture]] ·
 ```
 Backend:
   src/routes/dispatcher.routes.ts   ← REST API (assign, reassign, available-drivers)
+  src/routes/dispatch.routes.ts     ← Operations API (drivers, metrics, alerts, broadcast, reports, zones)
   src/workers/matching.worker.ts    ← automated matching (multi-zone radius fallback)
 
 Frontend:
   apps/dispatcher-web/              ← Next.js live fleet console
+    src/app/page.tsx                       ← live map + metrics bar + active rides
+    src/app/drivers/page.tsx               ← fleet list with status filters
+    src/app/alerts/page.tsx                ← generated alerts (stuck trips, long waits)
+    src/app/zones/page.tsx                 ← surge zone editor (multiplier, toggle)
+    src/app/broadcast/page.tsx             ← broadcast composer (drivers/riders/all)
+    src/app/reports/page.tsx               ← daily shift reports
     src/components/active-rides-panel.tsx  ← trip list + assign/reassign buttons
     src/components/driver-picker.tsx       ← modal driver selection (nearby search)
     src/components/dispatch-map.tsx        ← MapLibre live map
@@ -40,6 +47,20 @@ REST endpoints (versioned `/api/v1/dispatcher`), restricted to `DISPATCHER` and 
 | GET | /api/v1/dispatcher/available-drivers | Nearby ONLINE drivers (Redis GEO + DB filter) |
 | POST | /api/v1/dispatcher/assign | Manually assign driver to unassigned trip |
 | POST | /api/v1/dispatcher/reassign | Reassign trip from current driver to another |
+
+Operations endpoints (versioned `/api/v1/dispatch`), restricted to `DISPATCHER` and `ADMIN` roles:
+
+| Method | Path | Description |
+|--------|------|-------------|
+| GET | /api/v1/dispatch/drivers | Fleet list with status/location/rating |
+| GET | /api/v1/dispatch/metrics | Real-time KPIs (active trips, avg wait, queue, supply/demand) |
+| GET | /api/v1/dispatch/alerts | Generated alerts (stuck trips, long waits) |
+| POST | /api/v1/dispatch/alerts/:id/acknowledge | Mark alert acknowledged |
+| POST | /api/v1/dispatch/broadcast | Send notification to drivers/riders/all |
+| GET | /api/v1/dispatch/reports | Daily shift reports (trips, revenue, avg wait) |
+| GET | /api/v1/dispatch/zones | List all surge zones |
+| POST | /api/v1/dispatch/zones | Create a surge zone |
+| PATCH | /api/v1/dispatch/zones/:id | Update a surge zone (multiplier, active) |
 
 ### GET /dispatcher/available-drivers
 
@@ -71,11 +92,17 @@ Errors follow [[../../APIStandards#error-format]].
 
 ## Dispatcher-Web Dashboard
 
-- **Live map** (MapLibre GL): shows trip pickup/dropoff markers, color-coded by status.
+- **Live map** (MapLibre GL): shows trip pickup/dropoff markers, color-coded by status, with route polyline for selected trip.
+- **Real-time metrics bar**: polls `GET /dispatch/metrics` every 4s; shows Active Trips, Avg Wait, Queue depth, Online drivers, Supply/Demand ratio.
 - **Active Rides panel**: polls `GET /trips?status=active` every 4s; shows status badge, addresses, assigned driver, fare.
 - **Assign button**: shown for unassigned trips (MATCHING/REQUESTED/NO_DRIVER_FOUND) → opens DriverPicker modal.
 - **Reassign button**: shown for assigned trips (MATCHED/DRIVER_ARRIVING/ARRIVED) → opens DriverPicker modal.
 - **DriverPicker modal**: queries `GET /dispatcher/available-drivers` with trip's pickup coords + 20km radius; lists drivers with rating, trips, distance, vehicle; one-click assign/reassign.
+- **Drivers page**: fleet list with status filters (All/Online/Busy/Offline), search, vehicle info, rating.
+- **Alerts page**: auto-generated from stuck trips (>10min in DRIVER_ARRIVING/ARRIVED) and long waits (>3min unmatched); Acknowledge button.
+- **Zones page**: surge zone editor with multiplier slider, active/inactive toggle, GeoJSON polygon input.
+- **Broadcast page**: compose + send notifications to Drivers/Riders/All with live preview.
+- **Reports page**: daily shift reports with 7/30-day range, summary cards (trips, completion %, cancellations, revenue), daily breakdown table.
 
 ## Business Rules
 

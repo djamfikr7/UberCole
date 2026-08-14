@@ -59,8 +59,29 @@ Test pyramid + automation. Every PR must ship with tests; coverage gates in CI.
 | Web (admin, dispatcher) | Playwright |
 | Mobile (rider, driver) | Detox |
 | **Multi-Agent API** | **Custom harness (`tests/e2e/run-e2e.ts`)** |
+| **All-in-one journey + stress** | **`tests/e2e/all-in-one-e2e.ts` — 59/59 checks** |
 
 E2E runs on merge to main (and scheduled nightly).
+
+### All-in-One E2E (2026-08-09, 59/59)
+
+`tests/e2e/all-in-one-e2e.ts` is the primary regression gate:
+
+- **Part A — journey (17 checks):** negotiation→trip→cash 75/25, admin/dispatcher
+  visibility, shared rides (seats/cash/departure), courier COD, food, roadside,
+  fleet — all verticals end-to-end.
+- **Part C — comms/grocery/loyalty (31 checks):** trip chat send/read-back/unread,
+  AI assist (conflict detection + 404), call lifecycle + guards (409/422/403),
+  recording upload, call history with trip context, SOS create/admin/dispatcher
+  ack, tier computation, admin tier CRUD gate, heatmap gating, distance gate
+  (40 km → 403, short ride → 201 + tier info), grocery kind filter, slot
+  capacity guard (`SLOT_FULL`), pickupWindow, merchant detail.
+- **Part B — stress (10 checks):** 8-rider negotiation flood, seat-booking race,
+  fleet unlock race, 10-way courier/job assign races, 300-event location flood,
+  status flapping, trip burst, backend stability; p95 ≈ 63 ms; deliberate-error
+  budget tracked (`totalErrors ≤ 35`).
+
+Run: `npx tsx tests/e2e/all-in-one-e2e.ts` (backend :3001 + socket :3002 up).
 
 ### Autonomous Multi-Agent E2E Harness
 

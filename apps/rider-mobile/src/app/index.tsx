@@ -2,6 +2,9 @@
  * index.tsx — Splash / redirect screen for UberCole Rider.
  *
  * R-001 Splash: If logged in → tabs home, else → auth login.
+ *
+ * First-launch onboarding (template R4) is gated in the root _layout.tsx
+ * before this screen is ever mounted, so no onboarding check is needed here.
  */
 
 import { Redirect } from 'expo-router';

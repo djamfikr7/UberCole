@@ -15,7 +15,8 @@
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate dev --name init",
     "db:seed": "tsx prisma/seed.ts",
-    "db:studio": "prisma studio"
+    "db:studio": "prisma studio",
+    "db:test:reset": "DATABASE_URL=postgresql://ubercole:ubercole@localhost:5432/ubercole_test?schema=public prisma migrate reset --force --skip-seed --schema prisma/schema.prisma"
   },
   "dependencies": {
     "@fastify/cors": "^10.0.0",

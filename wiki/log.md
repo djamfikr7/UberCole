@@ -1,6 +1,286 @@
 
 ---
 
+## 2026-07-25 (cont. 21) — Phase 5: Full-journey cross-app flow test (all 5 servers)
+
+**Summary:** Final verification. Ran a complete ride-booking cycle across all five running servers (backend :3001, rider :8081, driver :8082, dispatcher :3010, admin :4000) simultaneously, monitoring each app's response to every lifecycle transition.
+
+**Journey executed:**
+1. Rider authenticated + created trip (Place des Martyrs → Bab Ezzouar Mall, ECONOMY, $26.38 estimate) → status MATCHING
+2. Dispatcher metrics reflected the new waiting request (30 → 29 after assignment)
+3. Driver sim-assigned → MATCHED; advanced DRIVER_ARRIVING → ARRIVED → IN_PROGRESS → COMPLETED ($26.38 final fare)
+4. Rider submitted 5-star rating with comment
+5. Dispatcher reports show today: 2 trips, 2 completed, avg fare $28.34
+6. Driver dashboard: $56.67 today, 2 trips, 4.9 rating, $660.44 balance
+7. Admin trips table: trip `cms9lepg` at row 1 — Test Rider / Test Driver / COMPLETED / $26.38
+
+**Browser verification (all 4 frontends):**
+- Rider :8081 — trip history shows completed trip at top ✓
+- Driver :8082 — dashboard stats updated ✓
+- Dispatcher :3010 — reports + nav (6 pages) working ✓
+- Admin :4000 — trips table + full sidebar (14 pages) working ✓
+- **Zero console errors** across all four apps
+
+**Plan status:** ALL 5 PHASES COMPLETE (Phase 0 design tokens → Phase 1a–1d admin → Phase 2 rider R1–R9 → Phase 3 driver D1–D4 → Phase 4 dispatcher DS1–DS2 → Phase 5 wiki sync + cross-app verification).
+
+---
+
+## 2026-07-25 (cont. 20) — Dispatcher web overhaul (DS1–DS2): real endpoints, metrics bar, broadcast composer
+
+**Summary:** Phase 4. The dispatcher's secondary pages (Drivers, Alerts, Zones, Reports) were all calling nonexistent `/dispatch/*` endpoints — only the main map dashboard worked. Added a full backend `dispatch.routes.ts` (drivers, metrics, alerts, broadcast, reports, zones) accessible to DISPATCHER+ADMIN roles, then rebuilt the frontend to match the DS template sheet (Dispatch Queue / Manual Assignment / Surge Zone Editor / Broadcast Composer / Real-time Metrics / Alerts & Incidents). Fixed DZD → `$` in reports. `tsc` is **fully clean** for both dispatcher-web and backend.
+
+**New / changed files:**
+- `apps/backend/src/routes/dispatch.routes.ts` — NEW. Six endpoint groups: `GET /dispatch/drivers` (fleet list), `GET /dispatch/metrics` (active trips, avg wait, queue, online drivers, supply/demand ratio), `GET /dispatch/alerts` (generated from stuck/long-wait trips), `POST /dispatch/alerts/:id/acknowledge`, `POST /dispatch/broadcast` (notification to drivers/riders/all), `GET /dispatch/reports` (daily shift stats), `GET/POST/PATCH /dispatch/zones` (surge zone CRUD).
+- `apps/backend/src/index.ts` — registered `dispatchRoutes` at `/api/v1/dispatch`.
+- `apps/dispatcher-web/src/app/page.tsx` — added real-time metrics bar (Active Trips / Avg Wait / Queue / Online / Supply-Demand widgets) polling `GET /dispatch/metrics` every 4s alongside the trip list.
+- `apps/dispatcher-web/src/app/zones/page.tsx` — rewritten to match the real SurgeZone schema (`zoneGeo` GeoJSON polygon, not lat/lng/radius). Multiplier slider + inline edit, active/inactive toggle, create form.
+- `apps/dispatcher-web/src/app/broadcast/page.tsx` — NEW. Broadcast Composer per DS template: audience selector (Drivers/Riders/All), title + message inputs with char counter, live preview box, green Send button, success/error result banner.
+- `apps/dispatcher-web/src/app/reports/page.tsx` — fixed DZD → `$` (3 occurrences).
+- `apps/dispatcher-web/src/components/dispatcher-nav.tsx` — added Broadcast nav item.
+
+**Verified (browser, :3010):** Live Map shows maplibre map + metrics bar (0 Active Trips, 0s Avg Wait, 29 Queue, 0 Online, 0% Supply/Demand) + Active Rides panel. Drivers page lists 8 drivers with vehicles/ratings/status. Alerts shows 10 generated long-wait alerts with Acknowledge buttons. Broadcast Composer renders audience selector + form + disabled Send. Reports shows $436 revenue, 67% completion, 7-day daily breakdown in $. **Zero console errors. Zero TypeScript errors.**
+
+---
+
+## 2026-07-25 (cont. 19) — Driver mobile overhaul complete (D1–D4): green theme, real map, full trip lifecycle
+
+**Summary:** Phase 3. Rebuilt the entire driver-mobile app from the D1/D2/D3 template sheets (Onboarding & Verification / Navigation Lifecycle / Earnings & Management). Established the driver design system (full Tailwind token set + `status` colors + NativeWind className augmentation), ported the proven maplibre-gl map stub with polyline route rendering, and rewrote all 12 screens to the green-accented light theme. Fixed all broken backend contracts (nonexistent `/arrive` & `/start` endpoints → `sim-advance`, DZD → `$`, wrong wallet/ratings/notification paths). `tsc` is **fully clean (zero errors)**.
+
+**New / changed files:**
+- `apps/driver-mobile/tailwind.config.js` — rewritten. Full token set mirroring rider (surface/text/border/map/fontSize/spacing/borderRadius/boxShadow) PLUS `status` colors (success/warning/error/info) used by driver screens.
+- `apps/driver-mobile/nativewind-env.d.ts` — extended from 2 lines to the full 82-line `declare module "react-native"` className augmentation (same pattern as rider).
+- `apps/driver-mobile/src/lib/react-native-maps-web-stub.tsx` — rewritten. Ported the rider's proven maplibre-gl map (markers, polyline route, auto-fit bounds, cleanup-safe layer removal).
+- `apps/driver-mobile/src/lib/decode-polyline.ts` — NEW. Ported the rider's Google encoded polyline decoder.
+- `apps/driver-mobile/package.json` — added `maplibre-gl` + `@expo/metro-runtime` deps.
+- `apps/driver-mobile/src/store/driver-store.ts` — typed `DriverOffer` fields (surgeMultiplier, distanceMeters, vehicleType, pickupAddress, destinationAddress); `acceptOffer` now also hits REST `POST /trips/:id/accept`.
+- `apps/driver-mobile/src/app/(tabs)/dashboard.tsx` — rewritten (D2 home). Green theme, online/offline toggle, today's stats (earnings/trips/rating), balance card, active-trip entry.
+- `apps/driver-mobile/src/app/(tabs)/active-trip.tsx` — rewritten (D2 lifecycle). 4 phases: Navigate-to-Pickup (map + route + rider card + Call/Message + "I've arrived"), Arrived (wait timer + "Start trip"), In-Progress ("Rider seated" + "Complete trip"), Completed (fare breakdown + earning + back to dashboard). Uses `GET /trips?status=IN_PROGRESS` + `sim-advance` + `/complete`.
+- `apps/driver-mobile/src/app/(tabs)/incoming-request.tsx` — rewritten (D-007). Green offer card with rider info, surge badge, distance, 30s countdown + pulse, accept/decline.
+- `apps/driver-mobile/src/app/(tabs)/earnings.tsx` — rewritten (D3 Panel 1+3). Day/Week/Month filters, balance + Request Payout, stats grid (total/trips/distance/avg), transaction history with green/red icons.
+- `apps/driver-mobile/src/app/(tabs)/trips.tsx` — rewritten (D3 Panel 2). Trip History with Day/Week/Month filters, summary stats, trip cards (status/time/pickup/destination/vehicle/fare).
+- `apps/driver-mobile/src/app/(tabs)/ratings.tsx` — rewritten. Uses real `GET /ratings/me`. Large average + star distribution bars + recent feedback cards.
+- `apps/driver-mobile/src/app/(tabs)/vehicle.tsx` — rewritten (D3 Panel 4). Uses `GET /drivers/me`. Vehicle card (make/model/year/color/type/plate/ACTIVE badge) + document verification list with Verified/Expired badges + Add vehicle form.
+- `apps/driver-mobile/src/app/(tabs)/schedule.tsx` — rewritten (D3 Panel 5). Online toggle, auto-accept switch, max pickup distance selector, 7×4 weekly availability grid (Mon–Sun × Morning/Afternoon/Evening/Night), Save Schedule → `PUT /drivers-ext/schedule`.
+- `apps/driver-mobile/src/app/(tabs)/wallet.tsx` — rewritten as a lightweight redirect to the earnings hub.
+- `apps/driver-mobile/src/app/(tabs)/notifications.tsx` — rewritten. Fixed `/read-all` → `/mark-all-read`, removed unused `router`, green theme.
+- `apps/driver-mobile/src/app/(tabs)/support.tsx` — rewritten. Fixed schema mismatch (backend needs `description` + enum `category`). Quick-help FAQs + ticket creation form with category selector.
+- `apps/driver-mobile/src/app/(tabs)/settings.tsx` — rewritten. Green hub with profile header, grouped menu (Account/Insights/Support & Safety), two-tap logout.
+
+**Verified (browser, :8082):** All 12 screens render correctly. Full trip lifecycle tested via sim-assign/sim-advance/complete: Navigate-to-Pickup (map + route + rider card + $30.29 fare) → Arrived (wait timer counting) → In-Progress ("Rider seated" + Complete) → Completed ($22.72 earning credited). Dashboard updated to $30.29 Today / 1 Trip. Earnings shows $660.44 balance + transaction history. Trips shows 38 completed / $864.48 earned. Vehicle shows Toyota Corolla + 5 verified docs. Schedule grid renders 7×4. Ratings shows 4.9 avg / 36 ratings. **Zero console errors. Zero TypeScript errors.**
+
+---
+
+## 2026-07-25 (cont. 18) — Rider safety / help / chat / settings rebuilt (R9) — Phase 2 complete
+
+**Summary:** Phase 2h. Built the rider's Safety, Support & Account screens from the R9 template sheet (Safety Toolkit / Help Center / Chat with Support / Settings & Profile) and fixed the broken Notifications screen. This completes the entire rider-mobile overhaul (R1–R9). `tsc` is now **fully clean (zero errors)** — the last pre-existing error (notifications) is resolved.
+
+**New / changed files:**
+- `apps/rider-mobile/src/app/(tabs)/safety.tsx` — NEW (R-024). Large red **SOS** button (dials 911 via `Linking`), active-trip reference label (`TRIP-xxxxx` from the trip store, "No active trip" otherwise), and three tools: **Share trip** (system `Share` sheet), **Trusted contacts** (coming-soon placeholder — no backend), **Emergency call** (dials the driver's phone on-trip, else 911).
+- `apps/rider-mobile/src/app/(tabs)/support.tsx` — rewritten as the **Help Center** (R-022). Searchable, categorized help topics (Trip Issues / Payment Help / Safety Resources / Safety Announcements / Account Management), each an icon card with expandable FAQs, plus a **Contact support** button that hands off to Chat with Support. Replaced the old ticket form + emoji chips.
+- `apps/rider-mobile/src/app/(tabs)/chat-support.tsx` — NEW (R-023). Ticket-backed chat over the real support API: lists the rider's tickets (`GET /support/tickets`); opening one shows the thread (`GET /support/tickets/:id`) as bubbles (admin = blue/left, rider = gray/right) with an input + attach + send and quick-reply chips (**Need urgent help** / **Billing question** / **Trip didn't start**). Quick replies / a typed message **create a ticket** (`POST /support/tickets`, valid `category` + `priority`) when none is open and post the opening message (`POST /support/tickets/:id/reply`), or reply to the open ticket. The old `support.tsx` scaffold double-stringified its ticket body and used a wrong category — both fixed here.
+- `apps/rider-mobile/src/app/(tabs)/settings.tsx` — rewritten (R-025). Profile header (avatar initials + name + email from the auth store) + grouped Account / Preferences / Support & Safety menu with Ionicons, inline "coming soon" notes for un-routed items, and a two-tap-confirm Logout. **Fixed invalid `text-status-error` / `bg-status-error` tokens** (no `status.*` colors exist) → `brand-danger`; removed `Alert.alert`.
+- `apps/rider-mobile/src/app/(tabs)/notifications.tsx` — rewritten (R-021). **Fixed three backend-contract bugs:** read `res.notifications` → `res.data.notifications` (the pre-existing `tsc` error), wrong endpoint `/notifications/read-all` → `/notifications/mark-all-read`, and double-stringified `body` → object. Added tap-to-mark-one-read (`POST /notifications/:id/read`), Ionicons per type, and relative timestamps.
+- `apps/rider-mobile/src/app/(tabs)/_layout.tsx` — registered `chat-support` + `safety` as hidden tabs (`href: null`).
+
+**Verified (browser, :8081):** Settings shows the profile header (TR / Test Rider / rider@ubercole.test) + grouped menu and links out correctly. Safety Toolkit renders SOS + 3 tools ("No active trip"). Help Center shows all 5 categories; the FAQ accordion expands; **Contact support** navigates to chat. Chat: a quick reply created a ticket **and** posted the opening bubble, a typed follow-up sent + cleared the input, and the ticket list shows status pills. Notifications now loads (50 items) and **Mark all read** clears the unread dots. **Zero console errors** throughout.
+
+**Note:** No real-time chat backend exists, so Chat with Support is ticket-thread based (poll-free; refreshes on open/send). Trusted contacts / Edit profile / Saved places / Language / Privacy are placeholders pending backend support. Rider-mobile `tsc` is fully clean.
+
+---
+
+## 2026-07-25 (cont. 17) — Rider wallet & promotions rebuilt (R8): balance ledger + cash top-up + promo code lookup
+
+**Summary:** Phase 2g. Rebuilt the rider's Wallet and Promotions screens from the R8 template sheet (Wallet / Add Payment Method / Transactions / Promotions) into the light-theme NativeWind design system. The template assumes card storage + a per-user promo list, but the backend is a **cash-only economy** with no card vault and no per-user promo endpoint — so the R8 screens were adapted faithfully rather than faked: the "Add Payment Method / Transactions" card form becomes the cash top-up request flow, the transaction list keeps the template's All / Charges / Refunds tabs + icon rows + relative timestamps, and Promotions validates codes against the public lookup endpoint.
+
+**New / changed files:**
+- `apps/rider-mobile/src/app/(tabs)/wallet.tsx` — rewritten (was dark-theme inline `StyleSheet`, now light NativeWind tokens). Large blue balance figure + green **Add money** button that toggles the cash top-up form (`POST /wallet/topup` → PENDING request; balance credited only on admin confirm), an **All / Charges / Refunds** transaction ledger (`GET /wallet`) with circular icon rows (red `-` for charges = TRIP_PAYMENT/WITHDRAWAL, green `+` for credits = TOP_UP/REFUND/BONUS) and relative timestamps ("3d ago"), plus a Top-up requests section with PENDING/CONFIRMED/REJECTED status pills (`GET /wallet/topups`). Pull-to-refresh + `useFocusEffect` reload.
+- `apps/rider-mobile/src/app/(tabs)/promotions.tsx` — rewritten. The broken scaffold called nonexistent `GET /promotions/my` (a pre-existing `tsc` error) and `POST /promotions/redeem` with a double-stringified body, and used invalid `text-status-success` + `DZD`. Now: promo code input + **Apply** validates via `GET /promotions/lookup/:code` (404 → inline "not a valid or active code" banner), and validated codes render as Active (green check + discount badge) / Expired (gray) cards with expiry date + min-fare note. Removed `Alert.alert` in favor of inline states. Codes are session-local because the backend has no per-user promo list — a promo is applied to a trip at booking time via `POST /promotions/validate` (a hint says so on screen).
+
+**Verified (browser, :8081):** Wallet shows the $70.00 balance + a confirmed top-up transaction; **Add money** opens the form, and a $25 / R8-TEST request created a new **PENDING** top-up ("just now") with the balance correctly unchanged and a success notice. The Charges tab filters to empty (no trip payments yet) and Refunds shows the `+$20.00` credit. Promotions: **WELCOME10** → Active card "10% OFF · Expires Oct 17, 2026"; **BOGUS99** → inline error banner. The only console error was the expected 404 from the intentional invalid-code lookup.
+
+**Note:** `tsc` is now clean except the single pre-existing error in `notifications.tsx` (rebuilt in Phase 2h). The promotions pre-existing error is resolved. No card/payment-method storage exists backend-side, so the R8 "card form" is intentionally represented by the cash top-up flow.
+
+---
+
+## 2026-07-25 (cont. 16) — Rider post-trip flow rebuilt (R7): Trip Summary → Rate Driver → Trip History → Trip Detail
+
+**Summary:** Phase 2f. Built the rider's complete post-trip experience from the R7 template sheet (Trip Summary / Trip History / Rate Driver / Trip Detail) and wired the live-trip completed state into it. All four screens are self-contained (fetch the trip by `id` param via `GET /trips/:id`), so they work even after the live-trip store is cleared.
+
+**New / changed files:**
+- `apps/rider-mobile/src/app/(tabs)/trip-summary.tsx` — NEW (R-012). Route on a real map (decoded polyline, straight-line fallback), "Trip completed" banner, pickup→drop-off card + distance, full fare breakdown (Base/Distance/Time/Surge/Promo discount/Total = `fareFinal ?? fareEstimate`), payment method + status, "Download receipt" affordance, and a rating CTA — read-only stars if already rated, else "Rate {driver}" → rate-driver. Decimal fare fields arrive as strings and are parsed for display.
+- `apps/rider-mobile/src/app/(tabs)/rate-driver.tsx` — NEW (R-013). Driver card (avatar initial, name, color/make/model · plate), 5 tappable stars, 6 compliment chips (multi-select) + optional comment, submitted as `POST /trips/:id/rate` `{ score, comment }`. Compliments are folded into the comment text (the API has no separate tags/tip fields — tipping is not yet supported backend-side). Pre-fills + locks if `riderRating != null`; handles 409 ALREADY_RATED. Success state → home; Skip → home.
+- `apps/rider-mobile/src/app/(tabs)/trip-detail.tsx` — NEW (R-014 detail). Route map, driver card + ★ `ratingAvg`, date + status badge, pickup/drop-off segments + distance, total fare + the rider's own stars, and two actions: **Support** (→ support screen) and **Rebook** (re-seeds the store pickup/dropoff from the trip and jumps into the booking flow at the ride-options step).
+- `apps/rider-mobile/src/app/(tabs)/trip-history.tsx` — rebuilt (R-014 list). Fixed the broken scaffold: it called a nonexistent `/trips/history` and read `res.trips`; now uses `GET /trips?limit=50` → `res.data.trips`. Replaced invalid `text-status-*` tokens (no such colors exist) with brand-token status badges (green Completed / red Cancelled+No-driver / amber otherwise), `$` fares (was `DZD`), and proper navigation to `trip-detail?id=`. Keeps filter chips (All/Completed/Cancelled) + pull-to-refresh + empty state.
+- `apps/rider-mobile/src/app/(tabs)/trip-tracking.tsx` — completed terminal now hands off to the summary ("View summary" → `trip-summary?id=`). **Fixed a navigation race:** `clearTrip()` nulls `currentTrip`, which fired the screen's bounce-home effect (`if (!currentTrip) router.replace(home)`) and overrode the summary navigation — the rider landed on home instead of the summary. Added a `leavingRef` guard set in `goSummary`/`finishTrip`/`handleCancel` so the bounce-home effect skips intentional navigations.
+- `apps/rider-mobile/src/app/(tabs)/_layout.tsx` — registered `trip-summary`, `rate-driver`, `trip-detail` as hidden tabs (`href: null`).
+
+**Verified (browser, :8081):** drove a trip to COMPLETED and walked the whole flow — trip-summary (map + route, completed banner, fare breakdown $3.00+$5.31+$3.20=$12.01, payment method, Rate CTA) → rate-driver (5 stars + "Smooth driving" compliment → submit → success) → confirmed the rating persisted backend-side (`riderRating: 5`, Rating row rider→driver). Trip History lists trips with correct status badges/fares; Trip Detail shows driver card (★ avg updated to 5.00 after rating), segments, fare, "You rated" stars; **Rebook** pre-fills City Hall→Times Square and lands on the booking ride-options step (Economy $12.01). Then a full live cycle: booked City Hall→Columbia University, rescued it from `NO_DRIVER_FOUND` via `sim-assign`+`sim-advance` to IN_PROGRESS, completed it, and confirmed trip-tracking's "View summary" now lands on the summary ($21.37) — **not** home — and "Done" returns home. **Zero console errors** throughout.
+
+**Note:** `tsc` is clean except the 2 pre-existing errors in notifications/promotions (trip-history's third pre-existing error is now resolved); those two screens are rebuilt in Phase 2g. Tipping remains unsupported backend-side (the Rate screen intentionally omits a tip field).
+
+---
+
+## 2026-07-25 (cont. 15) — Rider live-trip lifecycle rebuilt (R6 + R3): matching → en-route → arrived → in-progress → completed
+
+**Summary:** Phase 2e. Replaced the placeholder trip-tracking screen with the full rider live-trip lifecycle from the R6 (Trip Tracking) + R3 (Driver En Route card) template sheets. Because the backend only emits `match:found`/`match:failed` over the socket (REST status changes don't push to the trip room), the screen uses a **3s `GET /trips/:id` polling backbone** to drive every state transition reliably.
+
+**New / changed files:**
+- `apps/rider-mobile/src/app/(tabs)/trip-tracking.tsx` — rewritten (~840 lines). Maps backend `TripStatus` → store status and renders a floating status header + bottom sheet per state:
+  - **searching** — red search-radius rings on the map + "Contacting drivers nearby" sheet with cancel.
+  - **driver en route** (`MATCHED`/`DRIVER_ARRIVING`) — R3 driver card (avatar initial, name, ★ rating, color/make/model, plate, Verified shield) with Call/Message + ETA countdown + cancel.
+  - **arrived** — "Driver has arrived" header with a live `m:ss` wait timer.
+  - **in progress** — R6 frame-4 dark ETA header, pickup→destination, fare, progress bar, "Safety shield active".
+  - **completed / cancelled / no_driver_found** — terminal sheets (green check + total fare / red close / amber search).
+- `apps/rider-mobile/src/store/trip-store.ts` — added `'arrived'` and `'no_driver_found'` to `TripStatus`; added `phone?` to `TripDriver`.
+- `apps/rider-mobile/src/app/(tabs)/home.tsx` — active-trip banner now also excludes the terminal `no_driver_found` status (was showing a stale "Trip in progress" card).
+- `apps/rider-mobile/src/lib/react-native-maps-web-stub.tsx` — **fixed a maplibre teardown crash**: navigating away threw `Cannot read properties of undefined (reading 'getLayer')` because the parent `MapView` calls `map.remove()` (which nulls the style) *before* the child `Polyline` cleanup runs `map.getLayer()`. The cleanup is now guarded — `map.remove()` already disposes every layer/source, so there's nothing left to do.
+
+**Verified (browser, :8081):** booked a ride, then drove the trip through every state via the dev-only `POST /trips/:id/sim-assign` + `sim-advance` endpoints (the real `/arrive` & `/start` driver endpoints don't exist yet — Phase 3 gap). Confirmed: driver-en-route R3 card (Driver DRIVER 1 · 4.9★ · White Toyota Camry · UC-0001 · Verified · Call/Message), arrived wait-timer, in-progress trip details + progress bar, completed terminal card with total fare, and the "No drivers available" terminal for `NO_DRIVER_FOUND`. Also confirmed the map unmounts cleanly (trip-tracking → home) with **zero console errors**. Driver phone now flows from `GET /trips/:id` (`user.phone`) into the Call button.
+
+**Note:** the matching worker flips a fresh trip to `NO_DRIVER_FOUND` within seconds when no drivers have live GEO data, so the searching state is transient in dev — `sim-assign` accepts `NO_DRIVER_FOUND`, which is how the en-route state was exercised. Pre-existing `tsc` errors in notifications/promotions/trip-history remain untouched.
+
+---
+
+## 2026-07-25 (cont. 14) — Real web map for rider app (maplibre-gl) + route polyline on booking/live-trip screens
+
+**Summary:** The rider app's `react-native-maps` web stub only rendered a gray "Map preview (web stub)" box, and the booking screen never drew the route. Replaced the stub with a **real interactive maplibre-gl map** (free OSM raster tiles, no API key — same approach as dispatcher-web's `dispatch-map.tsx`) and wired the **drivable route polyline** into the booking + live-trip screens.
+
+**New / changed files:**
+- `apps/rider-mobile/src/lib/react-native-maps-web-stub.tsx` — rewritten. Same export surface (default `MapView`, `Marker`, `Polyline`, `Callout`, `PROVIDER_*`, `Region`/`LatLng`) so native is untouched, but now:
+  - `MapView` renders a real maplibre-gl map (OSM raster style), injects the minimal maplibre CSS Metro can't import, follows the controlled `region` prop, and falls back to a placeholder only if WebGL is unavailable.
+  - `Marker` / `Polyline` register with the map via React context (markers as `maplibregl.Marker`, polylines as a GeoJSON line source/layer) — declarative children now actually draw.
+  - **Camera framing bug fixed:** a naive `zoom = log2(360/latitudeDelta)` assumes a 256·2^zoom tile world, but maplibre uses **512·2^zoom**, so the map rendered a full zoom level too tight and clipped the pins/route. Now the region is converted to bounds and the camera is derived via maplibre's own `cameraForBounds`/`fitBounds` (correct for tile size, container aspect + Mercator) with padding so pins never clip.
+- `apps/rider-mobile/src/lib/polyline.ts` — NEW: `decodePolyline` / `decodePolylineToLatLngs` (Google-encoded polyline → `LatLng[]`).
+- `apps/rider-mobile/src/app/(tabs)/request-ride.tsx` — fetches `POST /maps/route` when pickup+destination are set, decodes the geometry and draws `<Polyline>`; map region now fits the **full route bounds** (`regionForCoords`) rather than just the two endpoints. Falls back to a straight line if routing is unavailable.
+- `apps/rider-mobile/src/app/(tabs)/trip-tracking.tsx` — same route fetch + `<Polyline>` on the live-trip map.
+- `apps/rider-mobile/package.json` — added `maplibre-gl` (already hoisted at the monorepo root; native builds never bundle it — the stub is web-only via the Metro alias).
+
+**Verified (browser, :8081):** real canvas map + OSM tiles render (no gray placeholder); Times Square → Central Park route draws as a blue line tracing actual streets (`POST /maps/route` 200 with `geometry`, decoded — not the straight fallback); both pins in exact colors (#0EA5E9 pickup / #EF4444 destination) **fully in-bounds** (86px/76px clear of edges); all 8 route vertices in-view; applied zoom 11.56 (correct vs the old too-tight 12.9); **zero console errors**.
+
+**Note:** the first `POST /maps/route` can transiently 502 (local OSRM container down → public demo fallback slow/rate-limited); the frontend falls back to a straight line and recovers on retry. Pre-existing `tsc` errors in notifications/promotions/trip-history remain untouched.
+
+---
+
+## 2026-07-25 (cont. 13) — Rider booking flow rebuilt (R5: R-006→R-008→R-009) + Photon geocode fallback
+
+**Summary:** Phase 2d. Replaced the old lat/lng debug form (`request-ride.tsx`) with a proper Uber-style booking flow using the Map + Bottom-Sheet pattern (design/PatternLibrary.md #2) and NativeWind design tokens.
+
+**New / changed files:**
+- `apps/rider-mobile/src/app/(tabs)/request-ride.tsx` — rebuilt as a 3-step bottom-sheet flow over a live map:
+  1. **Route** — confirm pickup/destination (tap a row to open the search sheet).
+  2. **Choose ride** — `RideOptionCard` list for all 6 vehicle types with **live per-type fares** (parallel `POST /pricing/estimate` via `Promise.allSettled`), surge badges, ETA. Selecting one enables Continue.
+  3. **Confirm & pay** — payment method (`CASH` | `WALLET` only — the old screen wrongly offered `CARD`, which the backend rejects), optional promo code with live `POST /pricing/promo/validate`, full fare breakdown + total, then `POST /trips`. On 201 the trip is written to the Zustand store and we `router.replace` to trip-tracking.
+- `apps/rider-mobile/src/components/booking/LocationSearchSheet.tsx` — NEW reusable R-007 search overlay: debounced forward-geocode (`GET /maps/geocode`) + recent-destinations shortcut; auto-dismisses on destination pick.
+- `apps/rider-mobile/src/app/(tabs)/trip-tracking.tsx` — aligned to the real nested `CurrentTrip` store shape (`pickup.latitude` / `dropoff.latitude` / `fareEstimate.estimatedDuration`); it previously read nonexistent flat fields (`pickupLat`, `estimatedDurationSec`) and crashed the MapView stub with `toFixed` of undefined. (Full R6/R3 live-state rebuild is Phase 2e.)
+
+**Backend — Photon geocode fallback (bug fix):** the local Photon container (`localhost:2322`) has no data, so `GET /maps/geocode` returned **500** and location search showed "No places found". Mirroring the existing OSRM fallback pattern in `maps.service.ts`:
+- Added `PHOTON_FALLBACK_URL` (default `https://photon.komoot.io`, disable with `=none`) and a shared `fetchPhotonFeatures()` that tries local first, then public. The public API uses different paths (`/api` forward, `/reverse` reverse) vs the bundled image (`/api/1/lookup`), handled per-base.
+- `maps.routes.ts` `/geocode` now wraps the service calls in try/catch → returns **502** with a message on `MapsServiceError` instead of an unhandled 500 (matches the `/route` handler).
+
+**Verified (browser, :8081):** search "central park" → real results (e.g. "Central Park, New York"); fares load for all 6 types (Economy $17.12 … Lux $51.15); confirm → `POST /trips` 201 → trip-tracking renders "Finding your driver…" + driver card, **no crash, zero console errors**. Backend geocode confirmed via curl (returns hits after reload).
+
+**Note:** `tsc` still reports 3 pre-existing errors in `notifications.tsx` / `promotions.tsx` / `trip-history.tsx` (untyped `apiRequest` responses) — untouched here, restyled in later R-phases.
+
+---
+
+## 2026-07-25 (cont. 12) — Restored crashed dev services & fixed cluttered/broken mobile tab routing
+
+**Summary:** The apps appeared "broken / no clean routing" for two compounding reasons.
+
+**1. All dev services had died.** The backend's `tsx watch` watcher was alive but its server child had crashed (nothing on :3001/:3002); rider (:8081), driver (:8082), admin (:4000) and dispatcher-4001 were gone entirely — only dispatcher :3010 and WIM 754's :3000 remained. With the API down, every screen errored. **Fix:** killed the stalled backend watcher and restarted backend (:3001 REST + :3002 Socket.IO), rider (:8081), driver (:8082), and admin-web on **:4000** (its `dev` script targets :3000, which WIM 754 occupies). Dispatcher was left on :3010 (no duplicate). Verified login + Socket.IO handshake + all ports responding.
+
+**2. Tab navigators were cluttered and partially broken.** In expo-router, *every* screen inside `(tabs)/` renders as a bottom tab unless hidden — so rider showed an 11-item tab bar and driver a 12-item one, and rider's declared `trips` tab pointed at a **nonexistent route** (the file is `trip-history.tsx`). This contradicts the intended 4-tab design (see `(tabs)/_layout.tsx` header comment and `design/ScreenRegistry.md`).
+
+**Fix:** Reduced each app to its intended clean 4-tab bar and hid secondary/flow screens with `options={{ href: null }}` (still routable via `router.push()`/`Link`, just not shown in the bar):
+- rider `(tabs)/_layout.tsx` → **Home, Trips, Wallet, Settings** (Trips now bound to the real `trip-history` screen); hidden: fare-estimate, request-ride, notifications, promotions, support, trip-tracking.
+- driver `(tabs)/_layout.tsx` → **Dashboard, Earnings, Trips, Settings**; hidden: active-trip, incoming-request, notifications, ratings, schedule, support, vehicle, wallet.
+
+**Verified:** rider shows exactly Home/Trips/Wallet/Settings and the Trips tab renders Trip History; driver shows Dashboard/Earnings/Trips/Settings with the dashboard live; no routing/console errors.
+
+**Known follow-ups (pre-existing, not introduced here):** rider `settings.tsx` links to unbuilt `/profile` and `/saved-places`, and `trip-tracking.tsx` links to unbuilt `/(tabs)/chat`; rider `home.tsx` "Request a Ride" doesn't yet navigate to `request-ride` (placeholder). `request-ride`/`fare-estimate` are currently only reachable programmatically until wired into the home flow.
+
+---
+
+## 2026-07-25 (cont. 11) — driver-mobile `fareEstimate.toFixed is not a function` fixed (Prisma Decimal → string)
+
+**Summary:** The driver Trips screen crashed with `item.fareEstimate?.toFixed is not a function`. Root cause: `Trip.fareEstimate` is a Prisma `Decimal` (`schema.prisma`: `fareEstimate Decimal @db.Decimal(12,2)`), which serializes to a **JSON string** (e.g. `"28.56"`) — but the driver-mobile TS interfaces declared it as `number` and the screens called `.toFixed()` directly on the string.
+
+**Fix:** Wrapped every fare formatting call in `Number(x ?? 0)` before `.toFixed()`, matching the backend's existing conversion pattern (`Number(completedTrip.fareEstimate).toFixed(2)` in `trip.routes.ts`, `Number(p.trip.fareFinal ?? p.trip.fareEstimate ?? 0)` in `driver.routes.ts`/`payment.routes.ts`). Also corrected the two local interfaces from `fareEstimate: number` to `fareEstimate: string` so the type reflects the real API contract.
+
+**Call sites changed:**
+- `apps/driver-mobile/src/app/(tabs)/trips.tsx` — `Trip` interface + fare render (`Number(item.fareEstimate ?? 0).toFixed(2)`)
+- `apps/driver-mobile/src/app/(tabs)/dashboard.tsx` — `ActiveTrip` interface + active-trip fare (`Number(activeTrip.fareEstimate ?? 0).toFixed(2)`)
+- `apps/driver-mobile/src/app/(tabs)/active-trip.tsx` — completion alert + fare panel (`Number(activeTrip.fareEstimate ?? 0).toFixed(0)`)
+
+**Verified:** driver `/trips` screen renders all fares (e.g. `$28.56`, 43 rows) with no `toFixed` runtime error.
+
+**Note:** Any other screen consuming a Prisma `Decimal` field (`fareEstimate`, `fareFinal`, `baseFare`, `driverEarning`, etc.) must apply the same `Number()` guard — treat Decimal JSON values as strings, not numbers.
+
+---
+
+## 2026-07-25 (cont. 10) — NativeWind v4 web styling fixed (rider + driver) & logins pre-seeded
+
+**Summary:** rider-mobile (:8081) and driver-mobile (:8082) rendered in the browser but completely **unstyled** ("text mode"): the `<style>` tag contained raw, uncompiled `@tailwind` directives, so every `className` prop was ignored. Root cause: NativeWind v4's web pipeline was not wired up — the `withNativeWind` Metro plugin (which compiles Tailwind into real CSS for web) was missing, and driver-mobile still used the NativeWind **v2** plugin.
+
+**NativeWind v4 web requires all four pieces (both apps now have them):**
+1. `withNativeWind(config, { input: './src/global.css' })` wrapper in `metro.config.js` — compiles the Tailwind directives for web and maps `className` → styles.
+2. `presets: [require('nativewind/preset')]` in `tailwind.config.js` (driver previously used the v2 `plugins: [require('nativewind/nativewind')]`, which no longer resolves in v4).
+3. `darkMode: 'class'` in `tailwind.config.js` — the `react-native-css-interop` web runtime manually syncs the color scheme via MutationObserver and throws `Cannot manually set color scheme, as dark mode is type 'media'` under the default `'media'`.
+4. `import '../global.css';` in `src/app/_layout.tsx` (added to driver; rider already had it).
+
+**Verified:** after restarting Metro, rider login renders fully styled (~20KB compiled CSS) and driver dashboard returns `totalCssLen: 22175, hasRawDirectives: false, hasUtilities: true` — no raw `@tailwind` directives remain.
+
+**Login pre-seeding (ease of development & debugging):** all four front-ends now pre-fill the seeded demo credentials in their login `useState`, so a fresh load is one tap from a signed-in session:
+- rider-mobile `rider@ubercole.test` / `rider12345` (`apps/rider-mobile/src/app/(auth)/login.tsx`)
+- driver-mobile `driver@ubercole.test` / `driver12345` (`apps/driver-mobile/src/app/(auth)/login.tsx`)
+- admin-web `admin@ubercole.test` / `admin12345` (`apps/admin-web/src/app/login/page.tsx`)
+- dispatcher-web `dispatcher@ubercole.test` / `dispatcher12345` (`apps/dispatcher-web/src/app/login/page.tsx`)
+
+**Files:** `apps/rider-mobile/metro.config.js`, `apps/rider-mobile/tailwind.config.js`, `apps/driver-mobile/metro.config.js`, `apps/driver-mobile/tailwind.config.js`, `apps/driver-mobile/src/app/_layout.tsx`, plus the four login screens above.
+
+**Note:** NativeWind auto-added `nativewind-env.d.ts` to each app's `tsconfig.json` `include` on first Metro run after the preset was added. If the editor shows stale `className` type errors, restart the TS language server.
+
+---
+
+## 2026-07-25 (cont. 9) — Backend CORS allowlist updated for current web ports
+
+**Summary:** admin-web and dispatcher-web are being served on ports **4000** and **4001** this session, but the backend CORS allowlist only referenced the default dev ports **3000**/**3010**. Port **3000** is actually occupied by a *different project* (WIM 754's frontend at `../WIM 754/IWIM-Platform/frontend`) — NOT a stale UberCole instance — which is why UberCole admin-web had to run on 4000. (UberCole dispatcher-web also runs on its default 3010, with a second instance on 4001.) Client-side fetches from `http://localhost:4000` were therefore CORS-blocked → `TypeError: Failed to fetch` in `apps/admin-web/src/lib/api-client.ts`.
+
+**Fix:** Added `http://localhost:4000` and `http://localhost:4001` to the CORS `origin` array in `apps/backend/src/index.ts` (kept 3000/3010 for the `package.json` defaults). Restarted the backend (now running under `tsx watch`).
+
+**Verified:** fetch from origin `http://localhost:4000` → `POST /api/v1/auth/login` returns 200; admin-web login → dashboard loads live stats (Total Users: 9). rider-mobile (:8081) and driver-mobile (:8082) were already allowlisted and confirmed working — the reported error was the admin tab, not rider.
+
+**Note:** A `Failed to fetch` in a mobile/web app usually points at the CORS allowlist when the origin port isn't listed. Rider/driver render fine; if a browser shows a stale blank bundle, hard-reload (Ctrl+Shift+R).
+
+**Caution — two projects share this machine:** `/media/fi/NewVolume10/project01/` holds BOTH `UberCole 03` and a separate `WIM 754` project. WIM 754's frontend occupies port **3000**, colliding with UberCole's default admin-web port. Do not assume a process/port belongs to UberCole — verify via the process cwd (`readlink /proc/<pid>/cwd`) before attributing it.
+
+---
+
+## 2026-07-25 (cont. 8) — Mobile web bundling unblocked (rider + driver render in browser)
+
+**Summary:** Fixed Expo/Metro web bundling for both React Native apps so all four front-ends now render in a browser. Root causes were npm-workspaces hoisting quirks plus native-only deps leaking into the web bundle.
+
+**Root causes & fixes:**
+- `babel-preset-expo` is hoisted to the repo root while `expo-router` stays in each app's `node_modules`, so the preset's internal `hasModule('expo-router')` check failed and it skipped the plugin that inlines `EXPO_ROUTER_APP_ROOT` → Metro threw `Invalid call ... require.context`. Fix: explicitly add `expoRouterBabelPlugin` (from `babel-preset-expo/build/expo-router-plugin`) to each app's `babel.config.js`.
+- `react-native-maps` native components deep-import `react-native/Libraries/...`, which has no web `Platform.js` → `Unable to resolve "../Utilities/Platform"`. Fix: per-app `metro.config.js` `resolveRequest` redirects `react-native-maps` to a local web stub (`src/lib/react-native-maps-web-stub.tsx`) on `platform === 'web'`; native keeps the real lib.
+- Monorepo root hoists `react@19` (for the Next.js apps) while mobile apps use `react@18` → "React Element from an older version" at runtime. Fix: `resolveRequest` pins `react`/`react-dom` (and subpaths) to each app's own copies.
+- rider-mobile declared `nativewind@^2` but babel used the v4-only `jsxImportSource: 'nativewind'` → `_nativewind.createElement is not a function`. Fix: upgraded rider-mobile to `nativewind@^4` (matches driver-mobile).
+- driver-mobile called `expo-secure-store` directly in `_layout.tsx` and `driver-store.ts` (native-only) → `getValueWithKeyAsync is not a function` on web. Fix: exported the existing web-safe `secureGet/secureSet/secureDelete` helpers from `lib/auth.ts` and used them at both call sites.
+- driver-mobile login button was permanently stuck on "Signing in…": the auth store initialized `isLoading: true` (meant for session restore) but `restore()` is never called, and the button was bound to that flag. Fix: added a dedicated `isAuthenticating` state (mirrors rider-mobile's architecture) and bound the login button to it. Verified login → dashboard works end-to-end with demo credentials.
+
+**Files:**
+- `apps/rider-mobile/babel.config.js`, `apps/driver-mobile/babel.config.js` — add `expoRouterBabelPlugin`; drop redundant `nativewind/babel` preset (driver)
+- `apps/rider-mobile/metro.config.js`, `apps/driver-mobile/metro.config.js` — NEW: monorepo watchFolders/nodeModulesPaths + web maps stub alias + react/react-dom pinning
+- `apps/rider-mobile/src/lib/react-native-maps-web-stub.tsx`, `apps/driver-mobile/src/lib/react-native-maps-web-stub.tsx` — NEW: web-only MapView/Marker/Polyline placeholder
+- `apps/rider-mobile/package.json` — nativewind ^4.2.6, +react-dom, +@expo/metro-runtime
+- `apps/driver-mobile/src/lib/auth.ts` — export secureGet/secureSet/secureDelete
+- `apps/driver-mobile/src/app/_layout.tsx`, `apps/driver-mobile/src/store/driver-store.ts` — use web-safe storage
+- `apps/driver-mobile/src/lib/auth.ts`, `apps/driver-mobile/src/app/(auth)/login.tsx` — add `isAuthenticating` state; login button no longer stuck disabled
+
+**Result:** admin-web :4000, dispatcher-web :4001, rider-mobile :8081, driver-mobile :8082 all render. Mobile web styling is minimal (NativeWind CSS not fully generated for web) — acceptable for a functional preview; native builds unaffected.
+
+---
+
 ## 2026-07-25 (cont. 7) — Full screen inventory build-out (all 4 apps)
 
 **Summary:** Implemented ~30 new screens across all 4 applications to address the complete spec Part IV screen inventory. Added cross-cutting i18n (fr/ar/en) and analytics tracking foundations.
@@ -436,3 +716,77 @@ Previously required a manual `psql` step + `read -r` pause. Now:
 - Admin.md — full API table with all endpoints
 - Analytics.md — KPI endpoint docs + frontend reference
 - Roadmap.md — all V1 items checked off (Promotions, Pricing, Admin, Analytics)
+
+---
+
+## 2026-08-11 — Quest: G1 settlement engine + admin capability gaps + resilience hardening + G2–G7
+
+**Summary:** Closed every open gap from the GapAnalysis in priority order, using parallel agentic harnesses (3 agents: backend resilience, client resilience, admin backend gaps) alongside the main critical path (G1). E2E suite grew from 59 → 121 checks, all green.
+
+**G1 Settlement Engine (CRITICAL):**
+- `settlement.service.ts` — idempotent settleDelivery (settledAt claim guard), merchant/courier wallet splits + platform commission, MerchantOrder → DELIVERED
+- `settlement.routes.ts` — merchant ledger, payout lifecycle (request → admin confirm/reject → wallet debit), settlement overview/ledger, COD pay-sender, merchant registry + suspend + commission
+- Migration `20260811110514_settlement_engine`; merchant-mobile Wallet tab (balance/payout/history, AR/EN/FR); admin-web Settlements / Payouts / Merchants pages + Finance sidebar (Payments now reachable — was a dead nav)
+- E2E Part E: 21 checks (split math, idempotency, wallet credits, payout lifecycle, COD obligations)
+
+**Admin capability gaps (backend + UI):** verification revoke + merchant-doc queue; broadcast cityId targeting + 500 fan-out cap; pricing rule DELETE; admin trip detail; driver performance scorecard (earnings/tripStats/recentTrips); user TEMPORARY/PERMANENT suspension + lift + ban/unban UI; audit-log date filters; trips page manual dispatch override (assign modal + cancel). Migration `20260811112157_admin_verification_city_suspension`.
+
+**Resilience hardening (wiki/ResilienceAudit.md top-15):** process-level unhandledRejection/uncaughtException guards; every socket handler try/catch + driver:location throttle; Redis commandTimeout + fail-open idempotency/feature-flags; .catch() on all fire-and-forget notifications; circuit breakers wired into maps (photon/osrm); haversine route fallback + degraded geocode; upstream-safe maps error envelope; Prisma connection_limit=10; client fetch timeouts + GET retry w/ backoff+jitter + single-flight refresh + JSON guards in all 5 apps; driver-store socket dedupe/backoff/cap + logout disconnect; dispatcher poll backoff + socket caps.
+
+**G2 Push:** device-token register/delete + prefs GET/PUT; FCM legacy-HTTP adapter (real send when key present, else SKIPPED trail rows); flag/pref/mutedTypes gating; NotificationDelivery trail; token wiring in all 3 mobile apps; rider settings channel toggles. Part F.
+**G6 Chat:** emitToTripRoom bridge (REST → socket), rider/driver chat screens join trip rooms (poll fallback). Part G.
+**G3 Analytics:** batch ingest + admin events list/counts/filters; server hooks (login_success, trip_requested); admin Events panel. Part H.
+**G4 Parking zones:** CRUD + GeoJSON validation + point-in-polygon unlock enforcement (lenient when no zones). Part I.
+**G7 Rehydration:** trip-store snapshot + server reconcile on app start.
+
+**Verification:** G1 smoke 16/16; live G2/G6/G3 probes; full E2E 121/121 (Parts A–I + stress); backend + all app typechecks clean. Commits `d7cf8f1` (G1+admin+resilience) + `5fdff4d` (G2–G7), pushed to origin.
+
+---
+
+## 2026-08-11 (round 2) — "Fix them all": G8 cleanup + G5 quests + real SMS/email + mic-capture + ADR-0020 Phase A
+
+**Summary:** Completed every remaining disclosed gap, sequentially. E2E grew 121 → 132 checks, all green.
+
+**G8 — AdminProfile dropped:** model + `User.adminProfile` relation removed (migration `20260811141500_drop_admin_profile`, applied non-interactively after `migrate dev` hung on a TTY prompt — used `migrate diff` → `migrate deploy`). DecisionLog + GapAnalysis updated. RBAC stays on `User.role`.
+
+**G5 — Driver quests/gamification:** `quest.routes.ts` (admin CRUD + `GET /quests/me` lazy enrollment + `POST /quests/:id/claim`), `quest.service.ts` (fire-and-forget trip-completion progress hook; claim = bonusPaid guard + wallet credit in ONE transaction, `QUEST_BONUS` ledger row), driver app Quests tab (progress bars, AR/EN/FR). Live check 8/8; E2E Part J (6 checks). Debugging notes: trip assign/start live on dispatcher routes + socket events (not /trips/:id/*); stale active trips must be pre-cancelled; driver must be ONLINE.
+
+**Real SMS/email adapters:** Twilio REST (Basic auth, Messages.json) + AWS SES (minimal SigV4 signing, Query API SendEmail) — no SDK deps; env-gated with honest SKIPPED/FAILED delivery-trail rows; verified skip path live.
+
+**Call mic-capture (r4):** `voice-recorder.ts` (web MediaRecorder / native expo-av, installed) in both apps; rider + driver call panels get a Record/Stop mic button with recording indicator + "Voice note saved"; uploads to existing POST /calls/:id/recording (multipart `audio`). E2E Part K validates the upload contract (Blob → 201 → recordingPath → hasRecording).
+
+**ADR-0020 Phase A (rendering unification):** moved the proven MapLibre web surface into ONE shared file `packages/ui/src/react-native-maps-web-stub.tsx`; both apps' metro configs alias `react-native-maps` to it on web; per-app duplicates deleted. Pitfall caught: `apps/*/metro.config.js` inside a block comment contains `*/` → terminates the comment → SyntaxError at bundle time (fixed). Verified: `expo export --platform web` bundles cleanly for BOTH apps; all 6 map screens typecheck. Phases B–D (Valhalla/instructions, navigation/animations, self-hosted tiles) remain.
+
+**Verification:** G5 live 8/8; adapter skip-path probe; Part K upload; final full E2E **132/132**; backend + all app typechecks clean; both web exports green.
+
+---
+
+## 2026-08-11 (round 3) — Design System v2: unified light/dark theming across all 5 apps
+
+**Goal:** one common design language + working dark/light mode everywhere.
+
+**Shared core (`packages/ui`):** canonical `tokens.css` (single source of truth — brand/surface/text/border/status/map tokens, hex values, `:root` light + `.dark` overrides), `ThemeProvider`/`useTheme` (light/dark/system modes, matchMedia live-follow, persistence via localStorage/SecureStore, toggles `dark` class on documentElement web / root View native), `ThemeToggle` (sun/moon for web topbars).
+
+**Per-app wiring:**
+- Mobile (rider/driver/merchant): tailwind configs + global.css converted from hardcoded hex to `var(--token)` (with dark text/border/status tokens that previously didn't exist — fixes also make `status-success/danger` classes real); root layouts wrap in ThemeProvider + themed root View + status-bar sync; Settings screens get an Appearance control (Clair/Sombre/Système, AR/EN/FR).
+- Admin-web: canonical globals.css (all 21 config-referenced vars + legacy aliases + color-scheme; previously the vars were undefined → token classes emitted invalid CSS), ThemeProvider in providers, ThemeToggle in topbar; G1 pages (settlements/payouts/merchants) got dark: variants for full dark contrast.
+- Dispatcher-web: converted from fixed-dark to full theming (token sweep of all screens + components, dual-mode status colors, new tailwind.config.ts, ThemeProvider + nav toggle). Note: the shared machine's :4001 was a foreign/un-killable process — dispatcher now runs on :4002 (CORS added).
+- tsconfigs: workspace packages added to admin/dispatcher include lists (composite TS6307).
+
+**Verification (Playwright + browser harness):** admin dashboard + settlements (light 207 / dark 30 brightness), dispatcher (225/115), rider home (223/111) + settings (244/55), merchant wallet (30 dark cards after toggle) — all toggles work, persist, and survive reload. Fixed along the way: stale Expo dev-server CSS (needed --clear), missing rider node_modules/expo-router workspace link, admin dark contrast on G1 pages.
+
+**Notes:** mobile `var()` tokens compile cleanly through NativeWind (verified in exported CSS + runtime). Native status-bar sync included. Known minor: a handful of raw-slate classes remain in some older admin pages (they already carry dark: variants where needed).
+
+## 2026-08-12 — Full cleanup + Run All Tests (multi-agent + 133-check suite)
+- Recursive cleanup (~300 MB): .tmp/, .next caches, .expo caches, tsbuildinfos,
+  test-results, stale logs (.e2e-regression.log, dispatcher .dev.log), scraper
+  artifacts (app_screenshots/, scrape_app_screenshots.py), tests/e2e/screenshots.
+  Zero tracked files touched; user assets kept (splashes tempaltes/, chat log).
+- All 7 services verified: backend :3001, socket :3002, admin :4000, dispatcher
+  :4002, rider :3030, driver :8082, merchant :8083 (driver restarted).
+- `npm run test:e2e` multi-agent harness: 6/6 scenarios, 30/30 steps passed.
+- all-in-one-e2e.ts: 132/132 passed (Parts A-K), p95 68.2ms across 223 calls.
+- Browser verification per app (Playwright): rider, driver, merchant, admin
+  (real login), dispatcher (real login + live vector map) — all render, no
+  console errors. Dispatcher/admin dev servers restarted cleanly after cache
+  cleanup (admin /login had 500'd on stale .next state).

@@ -1,60 +1,152 @@
 /**
- * (tabs)/wallet.tsx — Rider wallet.
+ * (tabs)/wallet.tsx — R-019 Wallet, Payments & Transactions.
  *
- * Cash-only economy: shows the wallet balance + recent ledger transactions and
- * lets the rider request a cash top-up. A top-up creates a PENDING request; the
- * balance is credited only after an admin/agent confirms the cash was received.
+ * Cash-only economy. Shows the wallet balance (large blue figure) with a green
+ * "Add money" action that reveals the cash top-up form, an All / Charges /
+ * Refunds transaction ledger with icon rows + relative timestamps, and the
+ * rider's pending top-up requests (balance is credited only once an agent
+ * confirms the cash was received).
  *
  * Endpoints (relative to /api/v1):
  *   GET  /wallet          — balance + recent transactions
- *   POST /wallet/topup    — request a cash top-up (PENDING)
+ *   POST /wallet/topup    — request a cash top-up (creates a PENDING request)
  *   GET  /wallet/topups   — my top-up requests
  */
 
-import { useCallback, useState } from 'react';
-import { View, Text, TextInput, TouchableOpacity, ScrollView, ActivityIndicator, StyleSheet, RefreshControl } from 'react-native';
+import { useCallback, useRef, useState } from 'react';
+import {
+  View,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  ScrollView,
+  ActivityIndicator,
+  RefreshControl,
+} from 'react-native';
 import { useFocusEffect } from 'expo-router';
+import { Ionicons } from '@expo/vector-icons';
+import { useI18n, formatCurrency, getLocale } from '@ubercole/shared';
 import { apiRequest } from '../../lib/api-client';
+
+// ---------------------------------------------------------------------------
+// Backend shapes
+// ---------------------------------------------------------------------------
 
 interface WalletTransaction {
   id: string;
-  type: string;
-  amount: number;
-  balanceAfter: number;
+  type: string; // TOP_UP | TRIP_PAYMENT | TRIP_EARNING | REFUND | WITHDRAWAL | BONUS
+  amount: string | number;
+  balanceAfter: string | number;
   description: string | null;
   createdAt: string;
 }
 
 interface Wallet {
-  balance: number;
+  balance: string | number;
   currency: string;
   transactions: WalletTransaction[];
 }
 
 interface TopUp {
   id: string;
-  amount: number;
+  amount: string | number;
   status: 'PENDING' | 'CONFIRMED' | 'REJECTED';
   reference: string | null;
   rejectionReason: string | null;
   createdAt: string;
 }
 
+const TABS = ['All', 'Charges', 'Refunds'] as const;
+type Tab = (typeof TABS)[number];
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+function fmtMoney(v: string | number | null | undefined): string {
+  const n = Number(v ?? 0);
+  return `$${(Number.isFinite(n) ? n : 0).toFixed(2)}`;
+}
+
+/** Relative timestamp — "2h ago", "1d ago", "3d ago" (matches the template). */
+function fmtRel(iso: string): string {
+  const diff = Date.now() - new Date(iso).getTime();
+  const mins = Math.floor(diff / 60000);
+  if (mins < 1) return 'just now';
+  if (mins < 60) return `${mins}m ago`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours}h ago`;
+  const days = Math.floor(hours / 24);
+  if (days < 7) return `${days}d ago`;
+  return new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+}
+
+/** Money flowing out of the wallet (charges). */
+function isCharge(type: string): boolean {
+  return type === 'TRIP_PAYMENT' || type === 'WITHDRAWAL';
+}
+
+function txIcon(type: string): keyof typeof Ionicons.glyphMap {
+  switch (type) {
+    case 'TOP_UP':
+      return 'add-circle-outline';
+    case 'TRIP_PAYMENT':
+      return 'car-outline';
+    case 'REFUND':
+      return 'return-up-back-outline';
+    case 'WITHDRAWAL':
+      return 'cash-outline';
+    case 'BONUS':
+      return 'gift-outline';
+    default:
+      return 'receipt-outline';
+  }
+}
+
+function txLabel(type: string, description: string | null): string {
+  if (description && description.trim().length > 0) return description;
+  switch (type) {
+    case 'TOP_UP':
+      return 'Top-up';
+    case 'TRIP_PAYMENT':
+      return 'Trip payment';
+    case 'REFUND':
+      return 'Refund';
+    case 'WITHDRAWAL':
+      return 'Withdrawal';
+    case 'BONUS':
+      return 'Bonus';
+    default:
+      return type.replace(/_/g, ' ');
+  }
+}
+
 const STATUS_COLOR: Record<TopUp['status'], string> = {
-  PENDING: '#f59e0b',
-  CONFIRMED: '#10b981',
-  REJECTED: '#ef4444',
+  PENDING: '#F59E0B',
+  CONFIRMED: '#10B981',
+  REJECTED: '#EF4444',
 };
 
+// ---------------------------------------------------------------------------
+// Screen
+// ---------------------------------------------------------------------------
+
 export default function WalletScreen() {
+  const { t } = useI18n();
   const [wallet, setWallet] = useState<Wallet | null>(null);
   const [topUps, setTopUps] = useState<TopUp[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [tab, setTab] = useState<Tab>('All');
+
+  // Add-money (cash top-up) form.
+  const [showForm, setShowForm] = useState(false);
   const [amount, setAmount] = useState('');
   const [reference, setReference] = useState('');
-  const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+
+  const formRef = useRef<View>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -83,21 +175,23 @@ export default function WalletScreen() {
       return;
     }
     if (value > 500) {
-      setError('Maximum top-up is $500 per request');
+      setError('Maximum top-up is 50,000 DA per request');
       return;
     }
     setSubmitting(true);
     setError(null);
     setNotice(null);
     try {
+      const trimmed = reference.trim();
       const res = await apiRequest<{ topUp: TopUp; message: string }>('/wallet/topup', {
         method: 'POST',
-        body: { amount: value, paymentMethod: 'CASH', reference: reference.trim() || undefined },
+        body: { amount: value, paymentMethod: 'CASH', reference: trimmed.length > 0 ? trimmed : undefined },
       });
       if (res.ok) {
         setNotice(res.data.message);
         setAmount('');
         setReference('');
+        setShowForm(false);
         await load();
       } else {
         setError(res.error ?? 'Failed to create top-up request');
@@ -110,100 +204,173 @@ export default function WalletScreen() {
   }
 
   const balance = wallet !== null ? Number(wallet.balance) : 0;
-  const currency = wallet?.currency ?? 'USD';
+  const transactions = wallet?.transactions ?? [];
+
+  const filtered = transactions.filter((tx) => {
+    if (tab === 'Charges') return isCharge(tx.type);
+    if (tab === 'Refunds') return !isCharge(tx.type);
+    return true;
+  });
 
   return (
     <ScrollView
-      style={styles.container}
-      contentContainerStyle={styles.content}
-      refreshControl={<RefreshControl refreshing={loading} onRefresh={() => void load()} tintColor="#94a3b8" />}
+      className="flex-1 bg-surface-background"
+      contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 56, paddingBottom: 120 }}
+      refreshControl={<RefreshControl refreshing={loading} onRefresh={() => void load()} tintColor="#0EA5E9" />}
     >
-      <Text style={styles.title}>Wallet</Text>
+      <Text className="text-heading2 text-text-primary mb-md">{t('nav.wallet')}</Text>
 
       {/* Balance card */}
-      <View style={styles.balanceCard}>
-        <Text style={styles.balanceLabel}>Available balance</Text>
-        <Text style={styles.balanceAmount}>
-          ${balance.toFixed(2)} <Text style={styles.balanceCurrency}>{currency}</Text>
-        </Text>
-      </View>
+      <View className="bg-surface-card rounded-xl p-xl border border-border shadow-sm mb-md">
+        <Text className="text-bodySmall text-text-tertiary mb-xs">{t('payment.balance')}</Text>
+        <Text className="text-display text-brand-primary font-bold">{fmtMoney(balance)}</Text>
 
-      {/* Cash top-up request */}
-      <View style={styles.card}>
-        <Text style={styles.cardTitle}>Top up with cash</Text>
-        <Text style={styles.hint}>
-          Request an amount, then pay it in cash to an agent. Your balance is credited once the payment is confirmed.
-        </Text>
-        <Text style={styles.label}>Amount</Text>
-        <TextInput style={styles.input} value={amount} onChangeText={setAmount} keyboardType="numeric" placeholder="0.00" placeholderTextColor="#64748b" />
-        <Text style={styles.label}>Reference (optional)</Text>
-        <TextInput style={styles.input} value={reference} onChangeText={setReference} placeholder="e.g. agent name" placeholderTextColor="#64748b" />
-        <TouchableOpacity style={styles.button} onPress={requestTopUp} disabled={submitting}>
-          {submitting ? <ActivityIndicator color="#fff" /> : <Text style={styles.buttonText}>Request top-up</Text>}
+        <TouchableOpacity
+          className="bg-brand-secondary rounded-lg py-md items-center mt-lg"
+          activeOpacity={0.85}
+          onPress={() => {
+            setShowForm((s) => !s);
+            setNotice(null);
+            setError(null);
+          }}
+        >
+          <Text className="text-button text-text-inverse">
+            {showForm ? t('common.close') : t('wallet.addMoney')}
+          </Text>
         </TouchableOpacity>
       </View>
 
-      {error !== null && <Text style={styles.error}>{error}</Text>}
-      {notice !== null && <Text style={styles.notice}>{notice}</Text>}
+      {/* Cash top-up form (Add money) */}
+      <View ref={formRef}>
+        {showForm && (
+          <View className="bg-surface-card rounded-xl p-lg border border-border mb-md">
+            <Text className="text-heading3 text-text-primary mb-xs">{t('wallet.topupCash')}</Text>
+            <Text className="text-caption text-text-tertiary mb-md">
+              Request an amount, then pay it in cash to an agent. Your balance is credited once the payment is confirmed.
+            </Text>
+            <Text className="text-caption text-text-secondary mb-xs">{t('wallet.amount')}</Text>
+            <TextInput
+              className="bg-surface-input rounded-md px-md py-sm text-body text-text-primary mb-md"
+              value={amount}
+              onChangeText={setAmount}
+              keyboardType="numeric"
+              placeholder="0.00"
+              placeholderTextColor="#94A3B8"
+            />
+            <Text className="text-caption text-text-secondary mb-xs">{t('wallet.ref')}</Text>
+            <TextInput
+              className="bg-surface-input rounded-md px-md py-sm text-body text-text-primary mb-md"
+              value={reference}
+              onChangeText={setReference}
+              placeholder="e.g. agent name"
+              placeholderTextColor="#94A3B8"
+            />
+            <TouchableOpacity
+              className={`rounded-lg py-md items-center ${submitting ? 'bg-border' : 'bg-brand-primary'}`}
+              onPress={() => void requestTopUp()}
+              disabled={submitting}
+            >
+              {submitting ? (
+                <ActivityIndicator color="#FFFFFF" />
+              ) : (
+                <Text className="text-button text-text-inverse">{t('wallet.requestTopup')}</Text>
+              )}
+            </TouchableOpacity>
+          </View>
+        )}
+      </View>
+
+      {error !== null && (
+        <Text className="text-bodySmall text-brand-danger text-center mb-md">{error}</Text>
+      )}
+      {notice !== null && (
+        <Text className="text-bodySmall text-brand-secondary text-center mb-md">{notice}</Text>
+      )}
+
+      {/* Transactions */}
+      <View className="flex-row items-center justify-between mb-sm">
+        <Text className="text-heading3 text-text-primary">{t('wallet.transactions')}</Text>
+      </View>
+
+      {/* Tabs: All / Charges / Refunds */}
+      <View className="flex-row mb-md">
+        {TABS.map((tabItem) => (
+          <TouchableOpacity
+            key={tabItem}
+            className={`px-md py-sm rounded-full mr-sm ${
+              tab === tabItem ? 'bg-brand-primary' : 'bg-surface-elevated border border-border'
+            }`}
+            onPress={() => setTab(tabItem)}
+          >
+            <Text className={`text-bodySmall ${tab === tabItem ? 'text-text-inverse' : 'text-text-secondary'}`}>
+              {tabItem === 'All' ? t('wallet.filterAll') : tabItem === 'Charges' ? t('wallet.filterCharges') : t('wallet.filterRefunds')}
+            </Text>
+          </TouchableOpacity>
+        ))}
+      </View>
+
+      {filtered.length === 0 ? (
+        <View className="items-center py-xl">
+          <Ionicons name="receipt-outline" size={40} color="#94A3B8" />
+          <Text className="text-body text-text-tertiary mt-md">{t('wallet.noTx')}</Text>
+        </View>
+      ) : (
+        filtered.slice(0, 20).map((tx) => {
+          const charge = isCharge(tx.type);
+          return (
+            <View
+              key={tx.id}
+              className="flex-row items-center bg-surface-card rounded-lg p-md mb-sm border border-border"
+            >
+              <View
+                className="w-10 h-10 rounded-full items-center justify-center mr-md"
+                style={{ backgroundColor: charge ? '#FEE2E2' : '#D1FAE5' }}
+              >
+                <Ionicons name={txIcon(tx.type)} size={18} color={charge ? '#EF4444' : '#10B981'} />
+              </View>
+              <View className="flex-1 pr-sm">
+                <Text className="text-body text-text-primary" numberOfLines={1}>
+                  {txLabel(tx.type, tx.description)}
+                </Text>
+                <Text className="text-caption text-text-tertiary mt-xs">{fmtRel(tx.createdAt)}</Text>
+              </View>
+              <Text className={`text-body font-bold ${charge ? 'text-brand-danger' : 'text-brand-secondary'}`}>
+                {charge ? '-' : '+'}
+                {fmtMoney(tx.amount)}
+              </Text>
+            </View>
+          );
+        })
+      )}
 
       {/* Top-up requests */}
-      <Text style={styles.sectionTitle}>Top-up requests</Text>
-      {topUps.length === 0 && <Text style={styles.empty}>No top-up requests yet.</Text>}
-      {topUps.map((t) => (
-        <View key={t.id} style={styles.row}>
-          <View style={styles.rowLeft}>
-            <Text style={styles.rowAmount}>${Number(t.amount).toFixed(2)}</Text>
-            <Text style={styles.rowMeta}>
-              {t.reference ? `${t.reference} · ` : ''}{new Date(t.createdAt).toLocaleDateString()}
-            </Text>
-            {t.status === 'REJECTED' && t.rejectionReason !== null && (
-              <Text style={styles.rowReason}>{t.rejectionReason}</Text>
-            )}
-          </View>
-          <Text style={[styles.badge, { color: STATUS_COLOR[t.status] }]}>{t.status}</Text>
+      {topUps.length > 0 && (
+        <View className="mt-lg">
+          <Text className="text-heading3 text-text-primary mb-sm">{t('wallet.topupRequests')}</Text>
+          {topUps.map((topUp) => (
+            <View
+              key={topUp.id}
+              className="flex-row items-center bg-surface-card rounded-lg p-md mb-sm border border-border"
+            >
+              <View className="flex-1 pr-sm">
+                <Text className="text-body text-text-primary">{fmtMoney(topUp.amount)}</Text>
+                <Text className="text-caption text-text-tertiary mt-xs">
+                  {topUp.reference ? `${topUp.reference} · ` : ''}
+                  {fmtRel(topUp.createdAt)}
+                </Text>
+                {topUp.status === 'REJECTED' && topUp.rejectionReason !== null && (
+                  <Text className="text-caption text-brand-danger mt-xs">{topUp.rejectionReason}</Text>
+                )}
+              </View>
+              <View className="rounded-full px-sm py-xs" style={{ backgroundColor: `${STATUS_COLOR[topUp.status]}1A` }}>
+                <Text className="text-caption" style={{ color: STATUS_COLOR[topUp.status] }}>
+                  {t(`wallet.status.${topUp.status}`)}
+                </Text>
+              </View>
+            </View>
+          ))}
         </View>
-      ))}
-
-      {/* Recent transactions */}
-      <Text style={styles.sectionTitle}>Recent transactions</Text>
-      {(wallet === null || wallet.transactions.length === 0) && <Text style={styles.empty}>No transactions yet.</Text>}
-      {wallet?.transactions.slice(0, 15).map((tx) => (
-        <View key={tx.id} style={styles.row}>
-          <View style={styles.rowLeft}>
-            <Text style={styles.rowType}>{tx.type.replace(/_/g, ' ')}</Text>
-            <Text style={styles.rowMeta}>{tx.description ?? ''}</Text>
-          </View>
-          <Text style={styles.rowAmount}>${Number(tx.amount).toFixed(2)}</Text>
-        </View>
-      ))}
+      )}
     </ScrollView>
   );
 }
-
-const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#0f172a' },
-  content: { padding: 16 },
-  title: { fontSize: 24, fontWeight: 'bold', color: '#f1f5f9', marginBottom: 16 },
-  balanceCard: { backgroundColor: '#064e3b', borderRadius: 12, padding: 20, marginBottom: 16 },
-  balanceLabel: { color: '#34d399', fontSize: 13 },
-  balanceAmount: { color: '#10b981', fontSize: 36, fontWeight: 'bold', marginTop: 6 },
-  balanceCurrency: { color: '#6ee7b7', fontSize: 16 },
-  card: { backgroundColor: '#1e293b', borderRadius: 12, padding: 16, marginBottom: 12 },
-  cardTitle: { color: '#f1f5f9', fontSize: 16, fontWeight: '700', marginBottom: 6 },
-  hint: { color: '#94a3b8', fontSize: 12, marginBottom: 8 },
-  label: { fontSize: 12, color: '#94a3b8', marginBottom: 4, marginTop: 8 },
-  input: { backgroundColor: '#0f172a', color: '#f1f5f9', borderRadius: 8, padding: 12, fontSize: 14 },
-  button: { backgroundColor: '#3b82f6', borderRadius: 10, padding: 14, alignItems: 'center', marginTop: 14 },
-  buttonText: { color: '#fff', fontSize: 15, fontWeight: '600' },
-  error: { color: '#ef4444', fontSize: 14, marginTop: 8, textAlign: 'center' },
-  notice: { color: '#10b981', fontSize: 13, marginTop: 8, textAlign: 'center' },
-  sectionTitle: { color: '#cbd5e1', fontSize: 14, fontWeight: '600', marginTop: 20, marginBottom: 8 },
-  empty: { color: '#64748b', fontSize: 13 },
-  row: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', backgroundColor: '#1e293b', borderRadius: 10, padding: 12, marginBottom: 8 },
-  rowLeft: { flex: 1, paddingRight: 8 },
-  rowAmount: { color: '#e2e8f0', fontSize: 14, fontWeight: '600' },
-  rowType: { color: '#e2e8f0', fontSize: 13, fontWeight: '600' },
-  rowMeta: { color: '#94a3b8', fontSize: 12, marginTop: 2 },
-  rowReason: { color: '#ef4444', fontSize: 12, marginTop: 2 },
-  badge: { fontSize: 12, fontWeight: '700' },
-});

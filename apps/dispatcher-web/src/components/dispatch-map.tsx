@@ -7,19 +7,17 @@ import { api } from '@/lib/api-client';
 import { type ActiveTrip, decodePolyline, statusColor, formatFare } from '@/lib/types';
 import 'maplibre-gl/dist/maplibre-gl.css';
 
-// MVP OSM raster style — no API key needed
-const OSM_STYLE = {
-  version: 8 as const,
-  sources: {
-    osm: {
-      type: 'raster' as const,
-      tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],
-      tileSize: 256,
-      attribution: '© OpenStreetMap contributors',
-    },
-  },
-  layers: [{ id: 'osm', type: 'raster' as const, source: 'osm' }],
-};
+// OpenFreeMap VECTOR styles — no API key needed (ADR-0020 rendering upgrade).
+// Liberty (light, Google-like) / Dark (dark mode), picked at map init.
+const OPENFREEMAP_LIGHT_STYLE = 'https://tiles.openfreemap.org/styles/liberty';
+const OPENFREEMAP_DARK_STYLE = 'https://tiles.openfreemap.org/styles/dark';
+
+function resolveBaseStyle(): string {
+  if (typeof document !== 'undefined' && document.documentElement.classList.contains('dark')) {
+    return OPENFREEMAP_DARK_STYLE;
+  }
+  return OPENFREEMAP_LIGHT_STYLE;
+}
 
 const ROUTE_SOURCE = 'selected-route';
 const ROUTE_LAYER = 'selected-route-line';
@@ -66,7 +64,7 @@ export function DispatchMap({ trips, selectedTripId }: DispatchMapProps) {
     try {
       map = new maplibregl.Map({
         container: containerRef.current,
-        style: OSM_STYLE as unknown as maplibregl.StyleSpecification,
+        style: resolveBaseStyle() as unknown as maplibregl.StyleSpecification,
         center: [3.0588, 36.7538], // Algiers
         zoom: 11,
       });
@@ -184,7 +182,20 @@ export function DispatchMap({ trips, selectedTripId }: DispatchMapProps) {
 
     const drawLine = (coords: LngLat[], lineColor: string) => {
       if (!map.isStyleLoaded()) {
+        // Style still loading — wait for 'load' AND poll as a fallback: a call
+        // that lands after 'load' already fired would otherwise never draw.
         map.once('load', () => drawLine(coords, lineColor));
+        let attempts = 0;
+        const poll = setInterval(() => {
+          if (attempts++ > 50) {
+            clearInterval(poll);
+            return;
+          }
+          if (map.isStyleLoaded()) {
+            clearInterval(poll);
+            drawLine(coords, lineColor);
+          }
+        }, 300);
         return;
       }
       ensureRouteLayer(map);
@@ -232,7 +243,7 @@ export function DispatchMap({ trips, selectedTripId }: DispatchMapProps) {
 
   if (webglFailed) {
     return (
-      <div className="absolute inset-0 flex items-center justify-center bg-slate-800 text-slate-400">
+      <div className="absolute inset-0 flex items-center justify-center bg-surface-card text-text-tertiary">
         <div className="text-center">
           <p className="text-lg font-semibold">Map unavailable</p>
           <p className="text-sm mt-1">WebGL is not enabled in this browser.</p>
@@ -246,7 +257,7 @@ export function DispatchMap({ trips, selectedTripId }: DispatchMapProps) {
     <>
       <div ref={containerRef} className="absolute inset-0" />
       {selectedTrip && (
-        <div className="absolute bottom-4 left-4 z-10 w-72 rounded-lg border border-slate-700 bg-slate-900/95 p-3 text-sm shadow-xl backdrop-blur">
+        <div className="absolute bottom-4 left-4 z-10 w-72 rounded-lg border border-border bg-surface-card/95 p-3 text-sm shadow-xl backdrop-blur">
           <div className="mb-2 flex items-center justify-between">
             <span
               className="rounded px-2 py-0.5 text-xs font-semibold text-slate-900"
@@ -254,11 +265,11 @@ export function DispatchMap({ trips, selectedTripId }: DispatchMapProps) {
             >
               {selectedTrip.status.replace(/_/g, ' ')}
             </span>
-            <span className="text-xs text-slate-400">{selectedTrip.vehicleType}</span>
+            <span className="text-xs text-text-tertiary">{selectedTrip.vehicleType}</span>
           </div>
-          <p className="truncate text-slate-300">▲ {selectedTrip.pickupAddress}</p>
-          <p className="truncate text-slate-300">▼ {selectedTrip.destinationAddress}</p>
-          <div className="mt-2 flex items-center justify-between border-t border-slate-800 pt-2 text-xs text-slate-400">
+          <p className="truncate text-text-secondary">▲ {selectedTrip.pickupAddress}</p>
+          <p className="truncate text-text-secondary">▼ {selectedTrip.destinationAddress}</p>
+          <div className="mt-2 flex items-center justify-between border-t border-border pt-2 text-xs text-text-tertiary">
             <span>
               {selectedTrip.driver?.user?.fullName
                 ? `Driver: ${selectedTrip.driver.user.fullName}`

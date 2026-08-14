@@ -1,9 +1,49 @@
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
 
+const REQUEST_TIMEOUT_MS = 10_000;
+const MAX_GET_RETRIES = 2;
+const RETRY_BASE_MS = 300;
+
 export class ApiError extends Error {
   constructor(public code: string, message: string, public status: number, public details?: unknown) {
     super(message);
   }
+}
+
+/** fetch() with a hard 10s timeout (AbortController + setTimeout, cleared after). */
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit = {},
+  timeoutMs: number = REQUEST_TIMEOUT_MS,
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Exponential backoff (300ms * 2^attempt) plus random jitter. */
+function backoffDelay(attempt: number): number {
+  return RETRY_BASE_MS * 2 ** attempt + Math.floor(Math.random() * 100);
+}
+
+let refreshInFlight: Promise<string | null> | null = null;
+
+/** Single-flight refresh — concurrent 401 callers share one in-flight request. */
+function refreshTokenSingleFlight(): Promise<string | null> {
+  if (!refreshInFlight) {
+    refreshInFlight = refreshToken().finally(() => {
+      refreshInFlight = null;
+    });
+  }
+  return refreshInFlight;
 }
 
 async function refreshToken(): Promise<string | null> {
@@ -11,14 +51,15 @@ async function refreshToken(): Promise<string | null> {
   const rt = localStorage.getItem('refresh_token');
   if (!rt) return null;
   try {
-    const res = await fetch(`${API_URL}/api/v1/auth/refresh`, {
+    const res = await fetchWithTimeout(`${API_URL}/api/v1/auth/refresh`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ refreshToken: rt }),
     });
     if (!res.ok) return null;
-    const json = await res.json();
-    const newToken = json.accessToken ?? json.data?.accessToken;
+    // Guard the refresh body — a non-JSON response just fails the refresh.
+    const json = await res.json().catch(() => null);
+    const newToken = json?.accessToken ?? json?.data?.accessToken;
     if (newToken) {
       localStorage.setItem('access_token', newToken);
       document.cookie = `access_token=${newToken}; path=/; max-age=${60 * 60 * 24 * 7}; SameSite=Lax`;
@@ -29,50 +70,86 @@ async function refreshToken(): Promise<string | null> {
   }
 }
 
-async function request<T>(method: string, path: string, body?: unknown, _retried = false): Promise<T> {
-  const token = typeof window !== 'undefined' ? localStorage.getItem('access_token') : null;
-  const res = await fetch(`${API_URL}${path}`, {
-    method,
-    headers: {
-      'Content-Type': 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    },
-    body: body ? JSON.stringify(body) : undefined,
-  });
+async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const maxRetries = method === 'GET' ? MAX_GET_RETRIES : 0;
+  let token = typeof window !== 'undefined' ? localStorage.getItem('access_token') : null;
+  let refreshed = false;
 
-  // Auto-refresh on 401
-  if (res.status === 401 && !_retried && typeof window !== 'undefined') {
-    const newToken = await refreshToken();
-    if (newToken) {
-      return request<T>(method, path, body, true);
+  for (let attempt = 0; ; attempt++) {
+    let res: Response;
+    try {
+      res = await fetchWithTimeout(`${API_URL}${path}`, {
+        method,
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: body ? JSON.stringify(body) : undefined,
+      });
+    } catch {
+      // Network error / timeout — retry GETs with backoff, then fail typed.
+      if (attempt < maxRetries) {
+        await sleep(backoffDelay(attempt));
+        continue;
+      }
+      throw new ApiError('NETWORK_ERROR', 'Unable to reach server. Check your connection.', 0);
     }
-    // Refresh failed — clear tokens and redirect to login
-    localStorage.removeItem('access_token');
-    localStorage.removeItem('refresh_token');
-    document.cookie = 'access_token=; path=/; max-age=0';
-    if (window.location.pathname !== '/login') {
-      window.location.href = '/login';
-    }
-    throw new ApiError('UNAUTHORIZED', 'Session expired', 401);
-  }
 
-  const text = await res.text();
-  const json = text ? JSON.parse(text) : {};
-  if (!res.ok) {
-    throw new ApiError(
-      json?.error?.code ?? 'UNKNOWN',
-      json?.error?.message ?? res.statusText,
-      res.status,
-      json?.error?.details
-    );
+    // Auto-refresh on 401 (single-flight) — retry this request once with the
+    // new token; never rotate the refresh token twice in parallel.
+    if (res.status === 401 && !refreshed && typeof window !== 'undefined') {
+      const newToken = await refreshTokenSingleFlight();
+      if (newToken) {
+        token = newToken;
+        refreshed = true;
+        continue;
+      }
+      // Refresh failed — clear tokens and redirect to login
+      localStorage.removeItem('access_token');
+      localStorage.removeItem('refresh_token');
+      document.cookie = 'access_token=; path=/; max-age=0';
+      if (window.location.pathname !== '/login') {
+        window.location.href = '/login';
+      }
+      throw new ApiError('UNAUTHORIZED', 'Session expired', 401);
+    }
+
+    // Transient HTTP failures — retry GETs only (never 4xx except 429).
+    if (attempt < maxRetries && (res.status === 429 || res.status >= 500)) {
+      await sleep(backoffDelay(attempt));
+      continue;
+    }
+
+    // JSON parse guard — a non-JSON body on a 2xx is a protocol violation;
+    // on an error response fall back to the HTTP error below.
+    let json: any = {};
+    const text = await res.text();
+    if (text) {
+      try {
+        json = JSON.parse(text);
+      } catch {
+        if (res.ok) {
+          throw new ApiError('BAD_RESPONSE', 'Server returned an unreadable response.', res.status);
+        }
+      }
+    }
+    if (!res.ok) {
+      throw new ApiError(
+        json?.error?.code ?? 'UNKNOWN',
+        json?.error?.message ?? res.statusText,
+        res.status,
+        json?.error?.details
+      );
+    }
+    return (json.data ?? json) as T;
   }
-  return (json.data ?? json) as T;
 }
 
 export const api = {
   get: <T>(p: string) => request<T>('GET', p),
   post: <T>(p: string, b?: unknown) => request<T>('POST', p, b),
   patch: <T>(p: string, b?: unknown) => request<T>('PATCH', p, b),
+  put: <T>(p: string, b?: unknown) => request<T>('PUT', p, b),
   delete: <T>(p: string) => request<T>('DELETE', p),
   baseUrl: API_URL,
 };

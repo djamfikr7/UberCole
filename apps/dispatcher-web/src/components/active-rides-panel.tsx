@@ -20,14 +20,14 @@ export function ActiveRidesPanel({ trips, isLoading, selectedTripId, onSelectTri
   return (
     <div className="p-3 max-h-[80vh] overflow-y-auto">
       <header className="flex items-center justify-between mb-3 px-1">
-        <h2 className="text-sm font-semibold text-slate-200">Active Rides</h2>
-        <span className="text-xs text-slate-500">{trips.length} active</span>
+        <h2 className="text-sm font-semibold text-text-secondary">Active Rides</h2>
+        <span className="text-xs text-text-tertiary">{trips.length} active</span>
       </header>
 
-      {isLoading && <p className="text-sm text-slate-400 p-2">Loading…</p>}
+      {isLoading && <p className="text-sm text-text-tertiary p-2">Loading…</p>}
 
       {!isLoading && trips.length === 0 && (
-        <p className="text-sm text-slate-500 p-2">No active rides</p>
+        <p className="text-sm text-text-tertiary p-2">No active rides</p>
       )}
 
       {trips.map((r) => {
@@ -45,8 +45,8 @@ export function ActiveRidesPanel({ trips, isLoading, selectedTripId, onSelectTri
             }}
             className={`p-3 mb-2 rounded-lg border transition-colors cursor-pointer ${
               selected
-                ? 'bg-slate-800 border-sky-500 ring-1 ring-sky-500/50'
-                : 'bg-slate-900 border-slate-700 hover:border-slate-600'
+                ? 'bg-surface-card border-sky-500 ring-1 ring-sky-500/50'
+                : 'bg-surface-background border-border hover:border-text-tertiary'
             }`}
           >
             <div className="flex items-center justify-between mb-2">
@@ -56,19 +56,19 @@ export function ActiveRidesPanel({ trips, isLoading, selectedTripId, onSelectTri
               >
                 {r.status.replace(/_/g, ' ')}
               </span>
-              <span className="text-xs text-slate-500">{r.vehicleType}</span>
+              <span className="text-xs text-text-tertiary">{r.vehicleType}</span>
             </div>
-            <p className="text-sm truncate text-slate-300">▲ {r.pickupAddress}</p>
-            <p className="text-sm truncate text-slate-300">▼ {r.destinationAddress}</p>
-            <div className="mt-2 pt-2 border-t border-slate-800 text-xs">
+            <p className="text-sm truncate text-text-secondary">▲ {r.pickupAddress}</p>
+            <p className="text-sm truncate text-text-secondary">▼ {r.destinationAddress}</p>
+            <div className="mt-2 pt-2 border-t border-border text-xs">
               <div className="flex items-center justify-between">
-                <span className={driverName ? 'text-slate-300' : 'text-amber-400'}>
+                <span className={driverName ? 'text-text-secondary' : 'text-amber-400'}>
                   {driverName ? `🚗 ${driverName}` : 'Awaiting driver…'}
                 </span>
-                <span className="text-slate-500">{formatFare(r.fareEstimate)}</span>
+                <span className="text-text-tertiary">{formatFare(r.fareEstimate)}</span>
               </div>
               <div className="mt-1 flex items-center justify-between">
-                <span className="text-slate-600 font-mono">{r.id.slice(-8)}</span>
+                <span className="text-text-tertiary font-mono">{r.id.slice(-8)}</span>
                 {ASSIGNABLE.includes(r.status) && (
                   <button
                     onClick={(e) => { e.stopPropagation(); setPicker({ trip: r, mode: 'assign' }); }}

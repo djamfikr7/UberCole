@@ -11,10 +11,13 @@
 
 import { create } from 'zustand';
 import { Platform } from 'react-native';
+import * as SecureStore from 'expo-secure-store';
 import {
   apiRequest,
   setTokens,
   clearTokens,
+  registerDeviceToken,
+  unregisterDeviceToken,
 } from './api-client';
 
 // Web-compatible secure storage: use SecureStore on native, localStorage on web
@@ -22,7 +25,6 @@ const secureGet = async (key: string): Promise<string | null> => {
   if (Platform.OS === 'web') {
     return typeof window !== 'undefined' ? localStorage.getItem(key) : null;
   }
-  const SecureStore = await import('expo-secure-store');
   return SecureStore.getItemAsync(key);
 };
 
@@ -34,7 +36,6 @@ const secureSet = async (key: string, value: string): Promise<void> => {
     if (typeof window !== 'undefined') localStorage.setItem(key, value);
     return;
   }
-  const SecureStore = await import('expo-secure-store');
   await SecureStore.setItemAsync(key, value);
 };
 
@@ -44,7 +45,6 @@ const secureDelete = async (key: string): Promise<void> => {
     if (typeof window !== 'undefined') localStorage.removeItem(key);
     return;
   }
-  const SecureStore = await import('expo-secure-store');
   await SecureStore.deleteItemAsync(key);
 };
 
@@ -113,6 +113,7 @@ export const useAuthStore = create<AuthState>()((set) => ({
       const { ok, data } = await apiRequest<{ user: User }>('/auth/me');
       if (ok && data.user) {
         set({ user: data.user, isLoading: false });
+        void registerDeviceToken(); // G2: re-attach this install's push token
       } else {
         // Token expired or invalid — clear
         await clearTokens();
@@ -143,6 +144,7 @@ export const useAuthStore = create<AuthState>()((set) => ({
       if (ok) {
         await setTokens(data.accessToken, data.refreshToken);
         set({ user: data.user, isAuthenticating: false });
+        void registerDeviceToken(); // G2: push token
         return true;
       }
 
@@ -175,6 +177,7 @@ export const useAuthStore = create<AuthState>()((set) => ({
       if (ok) {
         await setTokens(data.accessToken, data.refreshToken);
         set({ user: data.user, isAuthenticating: false });
+        void registerDeviceToken(); // G2: push token
         return true;
       }
 
@@ -192,6 +195,7 @@ export const useAuthStore = create<AuthState>()((set) => ({
   // -------------------------------------------------------------------------
   logout: async () => {
     const refreshToken = await secureGet('ubercole_refresh_token');
+    void unregisterDeviceToken(); // G2: detach this install's push token
 
     try {
       await apiRequest('/auth/logout', {

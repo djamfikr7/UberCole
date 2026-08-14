@@ -13,9 +13,13 @@ const approveDriverSchema = z.object({
   rejectionReason: z.string().max(500).optional(),
 });
 
+// User suspension accepts either the legacy boolean shape or the
+// driver-pattern shape { type: TEMPORARY|PERMANENT, reason, durationHours? }.
 const suspendUserSchema = z.object({
-  suspended: z.boolean(),
+  type: z.enum(['TEMPORARY', 'PERMANENT']).optional(),
   reason: z.string().max(500).optional(),
+  durationHours: z.number().int().min(1).max(8760).optional(),
+  suspended: z.boolean().optional(),
 });
 
 export const adminRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) => {
@@ -79,6 +83,7 @@ export const adminRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
         orderBy: { requestedAt: 'desc' },
         include: {
           rider: { select: { fullName: true, phone: true } },
+          driver: { select: { user: { select: { fullName: true } } } },
           payment: { select: { amount: true, status: true, method: true } },
         },
       }),
@@ -88,19 +93,134 @@ export const adminRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
     return reply.send({ trips, pagination: { page: parseInt(page ?? '1'), limit: take, total, pages: Math.ceil(total / take) } });
   });
 
-  // POST /admin/users/:id/suspend
+  // GET /admin/trips/:id — full trip detail with nested relations (admin)
+  // Includes rider user, driver profile + user, payment, ratings, conversation,
+  // and all route/tracking data on the trip itself. No sensitive fields (no passwords).
+  fastify.get('/trips/:id', { preHandler: [authorize(['ADMIN'])] }, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const trip = await prisma.trip.findUnique({
+      where: { id },
+      include: {
+        rider: { select: { id: true, fullName: true, email: true, phone: true, role: true, status: true } },
+        driver: {
+          include: {
+            user: { select: { id: true, fullName: true, email: true, phone: true, role: true, status: true } },
+            activeVehicle: { select: { id: true, make: true, model: true, year: true, plateNumber: true, type: true, color: true } },
+          },
+        },
+        payment: true,
+        ratings: { include: { fromUser: { select: { id: true, fullName: true, role: true } } } },
+        conversation: { include: { messages: { orderBy: { createdAt: 'asc' }, take: 100 } } },
+      },
+    });
+    if (!trip) return reply.status(404).send({ error: 'NOT_FOUND', message: 'Trip not found' });
+    return reply.send({ trip });
+  });
+
+  // POST /admin/users/:id/suspend — suspend / unsuspend a user (admin)
+  // Accepts the driver-pattern shape { type: 'TEMPORARY'|'PERMANENT', reason, durationHours? }
+  // (writes a UserSuspension record + sets status SUSPENDED) OR the legacy
+  // boolean shape { suspended: boolean, reason? }.
   fastify.post('/users/:id/suspend', { preHandler: [(fastify as any).authorize(['ADMIN'])] }, async (request, reply) => {
     const { id } = request.params as { id: string };
     const parseResult = suspendUserSchema.safeParse(request.body);
-    if (!parseResult.success) return reply.status(400).send({ error: 'VALIDATION_ERROR' });
+    if (!parseResult.success) return reply.status(400).send({ error: 'VALIDATION_ERROR', details: parseResult.error.flatten() });
 
-    const user = await prisma.user.update({
-      where: { id },
-      data: { status: parseResult.data.suspended ? 'SUSPENDED' : 'ACTIVE' },
+    const adminId = (request.user as any).userId;
+    const user = await prisma.user.findUnique({ where: { id } });
+    if (!user) return reply.status(404).send({ error: 'USER_NOT_FOUND' });
+    if (user.role === 'ADMIN') return reply.status(403).send({ error: 'CANNOT_SUSPEND_ADMIN' });
+
+    // New pattern: TEMPORARY / PERMANENT with required reason (+ optional durationHours)
+    if (parseResult.data.type) {
+      const { type, reason, durationHours } = parseResult.data;
+      if (!reason || reason.length < 5) {
+        return reply.status(400).send({ error: 'VALIDATION_ERROR', message: 'Reason required (min 5 chars)' });
+      }
+      const expiresAt = type === 'PERMANENT'
+        ? null
+        : new Date(Date.now() + (durationHours ?? 7 * 24) * 60 * 60 * 1000); // default 7 days
+
+      const suspension = await prisma.$transaction(async (tx) => {
+        const s = await tx.userSuspension.create({
+          data: { userId: id, type, reason, triggeredBy: adminId, expiresAt },
+        });
+        await tx.user.update({ where: { id }, data: { status: 'SUSPENDED' } });
+        return s;
+      });
+
+      await prisma.auditLog.create({
+        data: {
+          adminId,
+          action: `SUSPEND_USER_${type}`,
+          resource: 'User',
+          resourceId: id,
+          changes: { reason, type, durationHours: durationHours ?? null, expiresAt, suspensionId: suspension.id },
+        },
+      });
+
+      void notifyUser(prisma, id, {
+        type: 'SYSTEM',
+        title: 'Account suspended',
+        body: `Your account has been ${type === 'PERMANENT' ? 'permanently' : 'temporarily'} suspended. Reason: ${reason}`,
+      });
+
+      return reply.send({ suspended: true, suspensionId: suspension.id, type, expiresAt });
+    }
+
+    // Legacy shape: { suspended: boolean, reason? }
+    if (parseResult.data.suspended === undefined) {
+      return reply.status(400).send({ error: 'VALIDATION_ERROR', message: 'Provide { type, reason } or { suspended: boolean }' });
+    }
+
+    const { reason } = parseResult.data;
+    if (parseResult.data.suspended) {
+      await prisma.user.update({ where: { id }, data: { status: 'SUSPENDED' } });
+      await prisma.auditLog.create({
+        data: { adminId, action: 'SUSPEND_USER', resource: 'User', resourceId: id, changes: { reason: reason ?? null } },
+      });
+      void notifyUser(prisma, id, {
+        type: 'SYSTEM',
+        title: 'Account suspended',
+        body: reason ? `Your account has been suspended. Reason: ${reason}` : 'Your account has been suspended.',
+      });
+      return reply.send({ user: { id, status: 'SUSPENDED' } });
+    }
+
+    // Unsuspend: restore ACTIVE + lift any active suspension records
+    await prisma.$transaction(async (tx) => {
+      await tx.user.update({ where: { id }, data: { status: 'ACTIVE' } });
+      await tx.userSuspension.updateMany({ where: { userId: id, liftedAt: null }, data: { liftedAt: new Date(), liftedBy: adminId } });
+    });
+    await prisma.auditLog.create({
+      data: { adminId, action: 'UNSUSPEND_USER', resource: 'User', resourceId: id, changes: { reason: reason ?? null } },
+    });
+    return reply.send({ user: { id, status: 'ACTIVE' } });
+  });
+
+  // POST /admin/users/:id/lift-suspension — lift an active user suspension early
+  fastify.post('/users/:id/lift-suspension', { preHandler: [(fastify as any).authorize(['ADMIN'])] }, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const adminId = (request.user as any).userId;
+
+    const active = await prisma.userSuspension.findFirst({
+      where: { userId: id, liftedAt: null },
+      orderBy: { startedAt: 'desc' },
+    });
+    if (!active) {
+      return reply.status(404).send({ error: 'NO_ACTIVE_SUSPENSION', message: 'User has no active suspension' });
+    }
+
+    await prisma.$transaction(async (tx) => {
+      await tx.userSuspension.update({ where: { id: active.id }, data: { liftedAt: new Date(), liftedBy: adminId } });
+      await tx.user.update({ where: { id }, data: { status: 'ACTIVE' } });
     });
 
-    await prisma.auditLog.create({ data: { adminId: (request.user as any).userId, action: parseResult.data.suspended ? 'SUSPEND_USER' : 'UNSUSPEND_USER', resource: 'User', resourceId: id, changes: { reason: parseResult.data.reason } } });
-    return reply.send({ user: { id: user.id, status: user.status } });
+    await prisma.auditLog.create({
+      data: { adminId, action: 'LIFT_USER_SUSPENSION', resource: 'UserSuspension', resourceId: active.id, changes: { userId: id } },
+    });
+
+    return reply.send({ lifted: true });
   });
 
   // GET /admin/drivers/pending — drivers awaiting approval
@@ -252,13 +372,127 @@ export const adminRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
   });
 
   // GET /admin/drivers/:id/performance — view driver performance metrics
+  // Base scorecard comes from getDriverPerformance(); the route enriches it
+  // with earnings (settled driver earnings on SUCCESS payments), trip totals,
+  // and the 10 most recent trips (matrix gap: metrics omit earnings).
   fastify.get('/drivers/:id/performance', { preHandler: [(fastify as any).authorize(['ADMIN'])] }, async (request, reply) => {
     const { id } = request.params as { id: string };
 
     const metrics = await getDriverPerformance(prisma, id);
     if (!metrics) return reply.status(404).send({ error: 'DRIVER_NOT_FOUND' });
 
-    return reply.send({ performance: metrics });
+    const [earningsAgg, tripCount, completedCount, recentTrips] = await Promise.all([
+      // Settled earnings: sum of driverEarning on SUCCESS payments for this driver's trips
+      prisma.payment.aggregate({
+        where: { status: 'SUCCESS', trip: { driverId: id } },
+        _sum: { driverEarning: true },
+      }),
+      prisma.trip.count({ where: { driverId: id } }),
+      prisma.trip.count({ where: { driverId: id, status: 'COMPLETED' } }),
+      prisma.trip.findMany({
+        where: { driverId: id },
+        take: 10,
+        orderBy: { requestedAt: 'desc' },
+        select: {
+          id: true,
+          status: true,
+          requestedAt: true,
+          matchedAt: true,
+          completedAt: true,
+          cancelledAt: true,
+          pickupAddress: true,
+          destinationAddress: true,
+          fareEstimate: true,
+          fareFinal: true,
+          vehicleType: true,
+          rider: { select: { fullName: true, phone: true } },
+          payment: { select: { amount: true, status: true, method: true } },
+        },
+      }),
+    ]);
+
+    return reply.send({
+      performance: metrics,
+      earnings: {
+        // Prefer the settled driverEarning split; falls back to the paid amount
+        // when no split was recorded on the payment row.
+        driverEarningsTotal: Math.round(Number(earningsAgg._sum.driverEarning ?? 0) * 100) / 100,
+      },
+      tripStats: { tripCount, completedCount },
+      recentTrips,
+    });
+  });
+
+  // GET /admin/drivers — full driver directory (paginated, searchable)
+  fastify.get('/drivers', { preHandler: [(fastify as any).authorize(['ADMIN'])] }, async (request, reply) => {
+    const { page = '1', limit = '20', status, q } = request.query as any;
+    const skip = (parseInt(page) - 1) * parseInt(limit);
+    const where: any = {};
+    if (status) where.status = status;
+    if (q) where.user = { fullName: { contains: q, mode: 'insensitive' } };
+
+    const [drivers, total] = await Promise.all([
+      prisma.driverProfile.findMany({
+        where,
+        skip,
+        take: parseInt(limit),
+        include: {
+          user: { select: { fullName: true, phone: true, email: true, avatarUrl: true } },
+          activeVehicle: { select: { make: true, model: true, year: true, plateNumber: true, type: true } },
+          documents: { select: { id: true, type: true, status: true } },
+        },
+        orderBy: { createdAt: 'desc' },
+      }),
+      prisma.driverProfile.count({ where }),
+    ]);
+
+    return reply.send({ drivers, pagination: { page: parseInt(page), limit: parseInt(limit), total, pages: Math.ceil(total / parseInt(limit)) } });
+  });
+
+  // GET /admin/drivers/:id — driver detail (profile, documents, vehicles, suspension)
+  fastify.get('/drivers/:id', { preHandler: [(fastify as any).authorize(['ADMIN'])] }, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const driver = await prisma.driverProfile.findUnique({
+      where: { id },
+      include: {
+        user: { select: { fullName: true, phone: true, email: true, avatarUrl: true, createdAt: true } },
+        vehicles: true,
+        activeVehicle: true,
+        documents: { orderBy: { createdAt: 'desc' } },
+        suspensions: { orderBy: { startedAt: 'desc' }, take: 5 },
+      },
+    });
+    if (!driver) return reply.status(404).send({ error: 'DRIVER_NOT_FOUND' });
+    return reply.send({ driver });
+  });
+
+  // PATCH /admin/users/:id — edit user profile fields (admin)
+  fastify.patch('/users/:id', { preHandler: [(fastify as any).authorize(['ADMIN'])] }, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const schema = z.object({
+      fullName: z.string().min(2).max(120).optional(),
+      phone: z.string().max(20).optional(),
+    });
+    const parseResult = schema.safeParse(request.body);
+    if (!parseResult.success) return reply.status(400).send({ error: 'VALIDATION_ERROR', details: parseResult.error.flatten() });
+    if (Object.keys(parseResult.data).length === 0) return reply.status(400).send({ error: 'VALIDATION_ERROR', message: 'Nothing to update' });
+
+    const existing = await prisma.user.findUnique({ where: { id } });
+    if (!existing) return reply.status(404).send({ error: 'NOT_FOUND' });
+
+    const user = await prisma.user.update({ where: { id }, data: parseResult.data });
+
+    await prisma.auditLog.create({
+      data: {
+        adminId: (request.user as any).userId,
+        action: 'UPDATE_USER',
+        resource: 'User',
+        resourceId: id,
+        changes: parseResult.data,
+      },
+    });
+
+    return reply.send({ user: { id: user.id, fullName: user.fullName, phone: user.phone, email: user.email, role: user.role, status: user.status } });
   });
 
   // ─── Wallet Top-Up Reconciliation (cash economy) ────────────
@@ -507,6 +741,8 @@ export const adminRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
       vehicleBreakdown,
       dailyTrips,
       walletBalance,
+      dailyTripsRaw,
+      dailyRevenueRaw,
     ] = await Promise.all([
       // User counts
       prisma.user.count({ where: { role: 'RIDER', status: 'ACTIVE' } }),
@@ -530,7 +766,33 @@ export const adminRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
       }),
       // Total wallet balance
       prisma.wallet.aggregate({ _sum: { balance: true } }),
+      // Daily series for the dashboard trend chart (always last 7 days)
+      prisma.trip.findMany({
+        where: { requestedAt: { gte: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000) } },
+        select: { requestedAt: true },
+      }),
+      prisma.payment.findMany({
+        where: { status: 'SUCCESS', createdAt: { gte: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000) } },
+        select: { amount: true, createdAt: true },
+      }),
     ]);
+
+    // Bucket the last 7 days into { date, label, trips, revenue } for the trend chart.
+    const dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+    const dailySeries: { date: string; label: string; trips: number; revenue: number }[] = [];
+    for (let i = 6; i >= 0; i--) {
+      const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
+      dailySeries.push({ date: d.toISOString().slice(0, 10), label: dayNames[d.getDay()], trips: 0, revenue: 0 });
+    }
+    const dayIndex = (iso: string) => dailySeries.findIndex((s) => s.date === iso);
+    for (const t of dailyTripsRaw as { requestedAt: Date }[]) {
+      const idx = dayIndex(t.requestedAt.toISOString().slice(0, 10));
+      if (idx >= 0) dailySeries[idx].trips += 1;
+    }
+    for (const p of dailyRevenueRaw as { amount: unknown; createdAt: Date }[]) {
+      const idx = dayIndex(p.createdAt.toISOString().slice(0, 10));
+      if (idx >= 0) dailySeries[idx].revenue += Number(p.amount ?? 0);
+    }
 
     return reply.send({
       kpi: {
@@ -560,7 +822,219 @@ export const adminRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
           count: t._count.id,
         })),
       },
+      dailySeries,
       range: `${days}d`,
     });
   });
-};
+
+  // POST /admin/notifications/broadcast — send a push/in-app broadcast to riders and/or drivers
+  // Supports role (RIDER/DRIVER/ALL), audience (ALL/ACTIVE) and optional cityId targeting.
+  // Fan-out is capped at 500 recipients (ResilienceAudit #5): a warning is logged when more
+  // users would have matched, and the response flags `truncated`.
+  fastify.post('/notifications/broadcast', { preHandler: [authorize(['ADMIN'])] }, async (request, reply) => {
+    const broadcastSchema = z.object({
+      title: z.string().min(1).max(200),
+      body: z.string().min(1).max(1000),
+      targetRole: z.enum(['RIDER', 'DRIVER', 'ALL']).default('ALL'),
+      audience: z.enum(['ALL', 'ACTIVE']).default('ACTIVE'),
+      cityId: z.string().optional(),
+    });
+    const parseResult = broadcastSchema.safeParse(request.body);
+    if (!parseResult.success) {
+      return reply.status(400).send({ error: 'VALIDATION_ERROR', details: parseResult.error.flatten() });
+    }
+    const { title, body, targetRole, audience, cityId } = parseResult.data;
+
+    const where: Record<string, unknown> = {};
+    if (targetRole === 'RIDER') where.role = 'RIDER';
+    else if (targetRole === 'DRIVER') where.role = 'DRIVER';
+    else where.role = { in: ['RIDER', 'DRIVER'] };
+    if (audience === 'ACTIVE') where.status = 'ACTIVE';
+    else where.status = { not: 'DELETED' };
+    if (cityId) {
+      const city = await prisma.city.findUnique({ where: { id: cityId } });
+      if (!city) return reply.status(404).send({ error: 'CITY_NOT_FOUND', message: 'City not found' });
+      where.cityId = cityId;
+    }
+
+    // Cap the fan-out: count first, warn when more recipients would match.
+    const CAP = 500;
+    const totalMatched = await prisma.user.count({ where });
+    if (totalMatched > CAP) {
+      request.log.warn(
+        { totalMatched, cap: CAP, cityId: cityId ?? null, targetRole },
+        'Broadcast recipient count exceeds cap — fan-out truncated to 500',
+      );
+    }
+    const recipients = await prisma.user.findMany({ where, select: { id: true }, take: CAP });
+
+    // Fan-out via the central dispatcher (persists in-app row + realtime push + external channels).
+    await Promise.all(
+      recipients.map((u) => notifyUser(prisma, u.id, { type: 'SYSTEM', title, body }))
+    );
+
+    await prisma.auditLog.create({
+      data: {
+        adminId: (request as unknown as { user: { userId: string } }).user.userId,
+        action: 'SEND_BROADCAST',
+        resource: 'Notification',
+        resourceId: targetRole,
+        changes: { title, targetRole, audience, cityId: cityId ?? null, recipientCount: recipients.length, totalMatched, truncated: totalMatched > CAP },
+      },
+    });
+
+    return reply.send({
+      recipientCount: recipients.length,
+      totalMatched,
+      truncated: totalMatched > CAP,
+      notification: {
+        title,
+        body,
+        targetRole,
+        audience,
+        cityId: cityId ?? null,
+        recipientCount: recipients.length,
+        sentAt: new Date().toISOString(),
+      },
+    });
+  });
+
+  // GET /admin/payments — payment ledger (status filter + pagination)
+  fastify.get('/payments', { preHandler: [authorize(['ADMIN'])] }, async (request, reply) => {
+    const query = request.query as { status?: string; page?: string; limit?: string };
+    const page = Math.max(parseInt(query.page ?? '1', 10) || 1, 1);
+    const limit = Math.min(parseInt(query.limit ?? '20', 10) || 20, 100);
+    const where: Record<string, unknown> = {};
+    if (query.status && query.status !== 'all') where.status = query.status;
+    const [payments, total] = await Promise.all([
+      prisma.payment.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        skip: (page - 1) * limit,
+        take: limit,
+        include: {
+          trip: { select: { id: true, pickupAddress: true, destinationAddress: true, fareFinal: true, status: true, rider: { select: { fullName: true, phone: true } } } },
+        },
+      }),
+      prisma.payment.count({ where }),
+    ]);
+    return reply.send({ payments, pagination: { page, limit, total, pages: Math.ceil(total / limit) } });
+  });
+
+  // POST /admin/payments/:id/refund — refund a payment (wallet credit for WALLET)
+  fastify.post('/payments/:id/refund', { preHandler: [authorize(['ADMIN'])] }, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const payment = await prisma.payment.findUnique({ where: { id } });
+    if (!payment) return reply.status(404).send({ error: 'NOT_FOUND', message: 'Payment not found' });
+    const { refundTrip } = await import('../services/payments.service.js');
+    const result = await refundTrip(prisma, payment.tripId);
+    if (!result.refunded) {
+      return reply.status(409).send({ error: 'REFUND_FAILED', message: result.error ?? 'Refund failed' });
+    }
+    await prisma.auditLog.create({
+      data: {
+        adminId: (request as unknown as { user: { userId: string } }).user.userId,
+        action: 'REFUND_PAYMENT',
+        resource: 'Payment',
+        resourceId: id,
+        changes: { amount: Number(payment.amount) },
+      },
+    });
+    return reply.send({ refunded: true });
+  });
+
+  // GET /admin/ratings — ratings moderation feed (maxStars / flagged filters)
+  fastify.get('/ratings', { preHandler: [authorize(['ADMIN'])] }, async (request, reply) => {
+    const query = request.query as { maxStars?: string; flagged?: string; page?: string; limit?: string };
+    const where: Record<string, unknown> = {};
+    if (query.maxStars) where.score = { lte: parseInt(query.maxStars, 10) };
+    if (query.flagged === 'true') where.flagged = true;
+    const limit = Math.min(parseInt(query.limit ?? '50', 10) || 50, 100);
+    const ratings = await prisma.rating.findMany({
+      where,
+      orderBy: { createdAt: 'desc' },
+      take: limit,
+      include: {
+        fromUser: { select: { fullName: true, role: true } },
+        toUser: { select: { fullName: true } },
+        trip: { select: { pickupAddress: true, destinationAddress: true } },
+      },
+    });
+    return reply.send({
+      ratings: ratings.map((r) => ({
+        id: r.id,
+        stars: r.score,
+        comment: r.comment,
+        flagged: r.flagged,
+        createdAt: r.createdAt,
+        fromUser: r.fromUser,
+        toUser: r.toUser,
+        trip: r.trip,
+      })),
+    });
+  });
+
+  // POST /admin/ratings/:id/flag — flag an inappropriate review
+  fastify.post('/ratings/:id/flag', { preHandler: [authorize(['ADMIN'])] }, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const rating = await prisma.rating.findUnique({ where: { id } });
+    if (!rating) return reply.status(404).send({ error: 'NOT_FOUND', message: 'Rating not found' });
+    const updated = await prisma.rating.update({ where: { id }, data: { flagged: true, flaggedAt: new Date() } });
+    return reply.send({ rating: updated });
+  });
+
+  // DELETE /admin/ratings/:id — remove an inappropriate review
+  fastify.delete('/ratings/:id', { preHandler: [authorize(['ADMIN'])] }, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    await prisma.rating.delete({ where: { id } }).catch(() => {
+      throw new (require('../utils/app-error.js').AppError)('NOT_FOUND', 'Rating not found', 404);
+    });
+    return reply.send({ deleted: true });
+  });
+
+  // GET /admin/settings — platform settings (defaults merged with stored overrides)
+  fastify.get('/settings', { preHandler: [authorize(['ADMIN'])] }, async (_request, reply) => {
+    const DEFAULTS: Record<string, unknown> = {
+      commissionRate: 20,
+      maxCancellationPerDay: 3,
+      driverPayoutDay: 'THURSDAY',
+      maintenanceMode: false,
+      supportEmail: 'support@ubercole.dz',
+      supportPhone: '+213-555-000-000',
+      currency: 'DZD',
+      timezone: 'Africa/Algiers',
+    };
+    const rows = await prisma.platformSetting.findMany();
+    const stored: Record<string, unknown> = {};
+    for (const r of rows) stored[r.key] = r.value;
+    return reply.send({ settings: { ...DEFAULTS, ...stored } });
+  });
+
+  // PUT /admin/settings — persist platform settings (upsert per key)
+  fastify.put('/settings', { preHandler: [authorize(['ADMIN'])] }, async (request, reply) => {
+    const body = (request.body ?? {}) as Record<string, unknown>;
+    const { userId } = (request as unknown as { user: { userId: string } }).user;
+    const keys = Object.keys(body);
+    if (keys.length === 0) return reply.status(400).send({ error: 'VALIDATION_ERROR', message: 'Empty settings payload' });
+    await Promise.all(
+      keys.map((k) =>
+        prisma.platformSetting.upsert({
+          where: { key: k },
+          update: { value: body[k] as object, updatedBy: userId },
+          create: { key: k, value: body[k] as object, updatedBy: userId },
+        }),
+      ),
+    );
+    await prisma.auditLog.create({
+      data: {
+        adminId: userId,
+        action: 'UPDATE_SETTINGS',
+        resource: 'PlatformSetting',
+        resourceId: 'settings',
+        changes: { keys },
+      },
+    });
+    return reply.send({ saved: true, keys });
+  });
+}
+

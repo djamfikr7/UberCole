@@ -14,6 +14,10 @@ export function getSocket(): Socket {
       autoConnect: true,
       reconnection: true,
       reconnectionDelay: 1000,
+      // Cap exponential reconnect backoff and bound attempts — stop hammering
+      // a dead server forever.
+      reconnectionDelayMax: 10000,
+      reconnectionAttempts: 20,
     });
   }
   return socket;
@@ -31,5 +35,9 @@ export function updateSocketAuth(token: string) {
     autoConnect: true,
     reconnection: true,
     reconnectionDelay: 1000,
+    // Cap exponential reconnect backoff and bound attempts — stop hammering
+    // a dead server forever.
+    reconnectionDelayMax: 10000,
+    reconnectionAttempts: 20,
   });
 }

@@ -31,7 +31,79 @@ interface AnalyticsResponse {
 type Range = '24h' | '7d' | '30d';
 
 function fmt(n: number) { return n.toLocaleString('en-US'); }
-function fmt$(n: number) { return n.toLocaleString('en-US', { style: 'currency', currency: 'USD' }); }
+function fmt$(n: number) { return n.toLocaleString('en-US', { style: 'currency', currency: 'DZD' }); }
+
+interface EventCount { eventType: string; count: number }
+interface AnalyticsEventRow {
+  id: string;
+  eventType: string;
+  eventData: Record<string, unknown> | null;
+  platform: string | null;
+  userId: string | null;
+  createdAt: string;
+}
+interface EventsResponse {
+  events: AnalyticsEventRow[];
+  pagination: { page: number; limit: number; total: number; pages: number };
+  counts: EventCount[];
+}
+
+/** G3: ingested analytics events (server-side + client ingest) */
+function EventsPanel() {
+  const { data, isLoading } = useQuery({
+    queryKey: ['analytics-events'],
+    queryFn: () => api.get<EventsResponse>('/api/v1/admin/analytics/events?limit=12'),
+    refetchInterval: 60_000,
+  });
+  const counts = data?.counts ?? [];
+  const events = data?.events ?? [];
+  const maxCount = Math.max(1, ...counts.map((c) => c.count));
+
+  return (
+    <section className="mt-6 grid grid-cols-1 lg:grid-cols-2 gap-4">
+      <Card className="p-5">
+        <h3 className="mb-3 text-sm font-semibold flex items-center gap-2"><Activity size={15} /> Events by type (G3)</h3>
+        {isLoading ? (
+          <div className="py-6 text-center text-sm text-slate-400">Loading…</div>
+        ) : counts.length === 0 ? (
+          <div className="py-6 text-center text-sm text-slate-400">No analytics events yet</div>
+        ) : (
+          <div className="space-y-2">
+            {counts.slice(0, 10).map((c) => (
+              <div key={c.eventType} className="flex items-center gap-3">
+                <span className="w-36 truncate font-mono text-xs text-slate-600 dark:text-slate-300">{c.eventType}</span>
+                <div className="h-2 flex-1 rounded-full bg-slate-100 dark:bg-slate-800">
+                  <div className="h-2 rounded-full bg-sky-500" style={{ width: `${(c.count / maxCount) * 100}%` }} />
+                </div>
+                <span className="w-10 text-right text-xs font-medium">{fmt(c.count)}</span>
+              </div>
+            ))}
+          </div>
+        )}
+      </Card>
+      <Card className="p-5">
+        <h3 className="mb-3 text-sm font-semibold flex items-center gap-2"><TrendingUp size={15} /> Recent events</h3>
+        {isLoading ? (
+          <div className="py-6 text-center text-sm text-slate-400">Loading…</div>
+        ) : events.length === 0 ? (
+          <div className="py-6 text-center text-sm text-slate-400">No events ingested yet</div>
+        ) : (
+          <ul className="space-y-1.5">
+            {events.map((e) => (
+              <li key={e.id} className="flex items-center justify-between gap-3 text-xs">
+                <span className="font-mono truncate text-slate-600 dark:text-slate-300">{e.eventType}</span>
+                <span className="flex items-center gap-2 shrink-0">
+                  {e.platform && <Badge variant="neutral">{e.platform}</Badge>}
+                  <span className="text-slate-400">{new Date(e.createdAt).toLocaleString()}</span>
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Card>
+    </section>
+  );
+}
 
 export default function AnalyticsPage() {
   const [range, setRange] = useState<Range>('7d');
@@ -162,6 +234,9 @@ export default function AnalyticsPage() {
           </section>
         </>
       )}
+
+      {/* G3: analytics events — ingested server/client events with type counts */}
+      <EventsPanel />
     </div>
   );
 }

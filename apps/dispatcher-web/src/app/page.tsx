@@ -8,7 +8,7 @@ import { type ActiveTrip } from '@/lib/types';
 
 const DispatchMap = dynamic(() => import('@/components/dispatch-map').then((m) => m.DispatchMap), {
   ssr: false,
-  loading: () => <div className="flex items-center justify-center h-screen text-slate-400">Loading map…</div>,
+  loading: () => <div className="flex items-center justify-center h-screen text-text-tertiary">Loading map…</div>,
 });
 
 const ActiveRides = dynamic(() => import('@/components/active-rides-panel').then((m) => m.ActiveRidesPanel), {
@@ -23,29 +23,65 @@ const TERMINAL = [
   'NO_DRIVER_FOUND',
 ];
 
+interface Metrics {
+  activeTrips: number;
+  onlineDrivers: number;
+  busyDrivers: number;
+  waitingRequests: number;
+  completedToday: number;
+  avgWaitSeconds: number;
+  supplyDemandRatio: number;
+}
+
+function fmtWait(sec: number): string {
+  if (sec <= 0) return '0s';
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return m > 0 ? `${m}m ${s.toString().padStart(2, '0')}s` : `${s}s`;
+}
+
 export default function DispatchDashboard() {
   const [trips, setTrips] = useState<ActiveTrip[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [selectedTripId, setSelectedTripId] = useState<string | null>(null);
+  const [metrics, setMetrics] = useState<Metrics | null>(null);
 
-  const fetchActiveTrips = useCallback(async () => {
+  const fetchActiveTrips = useCallback(async (): Promise<boolean> => {
     try {
       const res = await api.get<{ trips: ActiveTrip[] }>('/api/v1/trips?status=active');
       setTrips(res.trips ?? []);
+      return true;
     } catch {
       /* keep the last known list on transient errors */
+      return false;
     } finally {
       setIsLoading(false);
     }
   }, []);
 
-  useEffect(() => {
-    fetchActiveTrips();
-    // Polling is the reliable source of truth for the dispatcher role (trip:status
-    // events are scoped to trip rooms, not broadcast to dispatchers).
-    const interval = setInterval(fetchActiveTrips, 4000);
+  const fetchMetrics = useCallback(async (): Promise<boolean> => {
+    try {
+      const res = await api.get<Metrics>('/api/v1/dispatch/metrics');
+      setMetrics(res);
+      return true;
+    } catch { /* keep last */ return false; }
+  }, []);
 
-    // Best-effort immediate updates if a trip:status event does reach us.
+  useEffect(() => {
+    // Exponential poll backoff: 2s on success, double per consecutive failure
+    // up to 30s, reset on success — stops hammering a downed backend.
+    const POLL_MIN_MS = 2000;
+    const POLL_MAX_MS = 30000;
+    let pollDelay = POLL_MIN_MS;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const tick = async () => {
+      const [tripsOk, metricsOk] = await Promise.all([fetchActiveTrips(), fetchMetrics()]);
+      pollDelay = tripsOk && metricsOk ? POLL_MIN_MS : Math.min(pollDelay * 2, POLL_MAX_MS);
+      timer = setTimeout(tick, pollDelay);
+    };
+    void tick();
+
     const socket = getSocket();
     socket.on('trip:status', (data: { tripId: string; status: string }) => {
       setTrips((prev) => {
@@ -57,15 +93,49 @@ export default function DispatchDashboard() {
     });
 
     return () => {
-      clearInterval(interval);
+      if (timer) clearTimeout(timer);
       socket.off('trip:status');
     };
-  }, [fetchActiveTrips]);
+  }, [fetchActiveTrips, fetchMetrics]);
 
   return (
     <main className="relative h-screen w-screen overflow-hidden">
       <DispatchMap trips={trips} selectedTripId={selectedTripId} />
-      <aside className="absolute top-4 right-4 w-80 bg-slate-800/95 backdrop-blur rounded-lg border border-slate-700 shadow-xl">
+
+      {/* Real-time metrics bar */}
+      <header className="absolute top-4 left-4 right-[22rem] z-10 flex items-center gap-3">
+        <div className="px-4 py-2 bg-surface-card/95 backdrop-blur rounded-lg border border-border shadow-lg">
+          <h1 className="font-bold text-sm text-text-primary">UberCole Dispatcher</h1>
+          <p className="text-[10px] text-text-tertiary">Live fleet console</p>
+        </div>
+        {metrics && (
+          <div className="flex items-center gap-2">
+            <div className="px-3 py-2 bg-surface-card/95 backdrop-blur rounded-lg border border-border text-center">
+              <p className="text-lg font-bold text-emerald-400 leading-none">{metrics.activeTrips}</p>
+              <p className="text-[9px] text-text-tertiary mt-0.5">Active Trips</p>
+            </div>
+            <div className="px-3 py-2 bg-surface-card/95 backdrop-blur rounded-lg border border-border text-center">
+              <p className="text-lg font-bold text-sky-400 leading-none">{fmtWait(metrics.avgWaitSeconds)}</p>
+              <p className="text-[9px] text-text-tertiary mt-0.5">Avg Wait</p>
+            </div>
+            <div className="px-3 py-2 bg-surface-card/95 backdrop-blur rounded-lg border border-border text-center">
+              <p className="text-lg font-bold text-amber-400 leading-none">{metrics.waitingRequests}</p>
+              <p className="text-[9px] text-text-tertiary mt-0.5">Queue</p>
+            </div>
+            <div className="px-3 py-2 bg-surface-card/95 backdrop-blur rounded-lg border border-border text-center">
+              <p className="text-lg font-bold text-green-400 leading-none">{metrics.onlineDrivers}</p>
+              <p className="text-[9px] text-text-tertiary mt-0.5">Online</p>
+            </div>
+            <div className="px-3 py-2 bg-surface-card/95 backdrop-blur rounded-lg border border-border text-center">
+              <p className={`text-lg font-bold leading-none ${metrics.supplyDemandRatio >= 100 ? 'text-green-400' : 'text-red-400'}`}>{metrics.supplyDemandRatio}%</p>
+              <p className="text-[9px] text-text-tertiary mt-0.5">Supply/Demand</p>
+            </div>
+          </div>
+        )}
+      </header>
+
+      {/* Active rides panel */}
+      <aside className="absolute top-4 right-4 w-80 bg-surface-card/95 backdrop-blur rounded-lg border border-border shadow-xl">
         <ActiveRides
           trips={trips}
           isLoading={isLoading}
@@ -74,10 +144,6 @@ export default function DispatchDashboard() {
           onTripsChanged={fetchActiveTrips}
         />
       </aside>
-      <header className="absolute top-4 left-4 px-4 py-2 bg-slate-800/95 backdrop-blur rounded-lg border border-slate-700">
-        <h1 className="font-bold">UberCole Dispatcher</h1>
-        <p className="text-xs text-slate-400">Live fleet console</p>
-      </header>
     </main>
   );
 }

@@ -2,10 +2,21 @@
 
 import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { Loader2, MapPin, Pencil, Plus, Trash2, Zap } from 'lucide-react';
 import { api } from '@/lib/api-client';
+import { Table, THead, TBody, TR, TH, TD } from '@/components/ui/table';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Plus, Edit2, Trash2, ToggleLeft, ToggleRight } from 'lucide-react';
+import { Input } from '@/components/ui/input';
+import { Modal } from '@/components/ui/overlay';
+import { ConfirmDialog } from '@/components/ui/confirm-dialog';
+import { EmptyState, ErrorState, TableSkeleton } from '@/components/ui/state-views';
+import { useToast } from '@/components/ui/toast';
+
+/**
+ * A-007 Surge Zones — 1785335023.png
+ * Geographic surge pricing zones; multiplier slider updates in real time.
+ */
 
 interface SurgeZone {
   id: string;
@@ -17,152 +28,238 @@ interface SurgeZone {
   updatedAt: string;
 }
 
-interface FormState {
+interface ZoneForm {
   name: string;
-  multiplier: string;
+  multiplier: number;
   zoneGeo: string;
   isActive: boolean;
 }
 
-const EMPTY: FormState = { name: '', multiplier: '1.5', zoneGeo: '', isActive: true };
+const EMPTY_FORM: ZoneForm = { name: '', multiplier: 1.5, zoneGeo: '', isActive: true };
 
 export default function SurgeZonesPage() {
   const qc = useQueryClient();
-  const [editing, setEditing] = useState<{ id: string } & FormState | null>(null);
-  const [showCreate, setShowCreate] = useState(false);
-  const [form, setForm] = useState<FormState>(EMPTY);
+  const { toast } = useToast();
+  const [editing, setEditing] = useState<{ id: string | null; form: ZoneForm } | null>(null);
+  const [deleting, setDeleting] = useState<SurgeZone | null>(null);
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, error, refetch } = useQuery({
     queryKey: ['surge-zones'],
     queryFn: () => api.get<{ zones: SurgeZone[] }>('/api/v1/admin/surge-zones'),
   });
 
-  const createMutation = useMutation({
-    mutationFn: (body: FormState) => api.post('/api/v1/admin/surge-zones', {
-      name: body.name,
-      multiplier: parseFloat(body.multiplier),
-      zoneGeo: body.zoneGeo,
-      isActive: body.isActive,
-    }),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ['surge-zones'] }); setShowCreate(false); setForm(EMPTY); },
+  const save = useMutation({
+    mutationFn: ({ id, form }: { id: string | null; form: ZoneForm }) => {
+      const body = {
+        name: form.name,
+        multiplier: form.multiplier,
+        zoneGeo: form.zoneGeo,
+        isActive: form.isActive,
+      };
+      return id
+        ? api.patch(`/api/v1/admin/surge-zones/${id}`, body)
+        : api.post('/api/v1/admin/surge-zones', body);
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['surge-zones'] });
+      setEditing(null);
+      toast('Surge zone saved');
+    },
+    onError: () => toast('Save failed', 'error'),
   });
 
-  const updateMutation = useMutation({
-    mutationFn: ({ id, body }: { id: string; body: Partial<FormState> }) => api.patch(`/api/v1/admin/surge-zones/${id}`, {
-      ...(body.name !== undefined ? { name: body.name } : {}),
-      ...(body.multiplier !== undefined ? { multiplier: parseFloat(body.multiplier) } : {}),
-      ...(body.zoneGeo !== undefined ? { zoneGeo: body.zoneGeo } : {}),
-      ...(body.isActive !== undefined ? { isActive: body.isActive } : {}),
-    }),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ['surge-zones'] }); setEditing(null); },
-  });
-
-  const deleteMutation = useMutation({
-    mutationFn: (id: string) => api.delete(`/api/v1/admin/surge-zones/${id}`),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['surge-zones'] }),
-  });
-
-  const toggleMutation = useMutation({
+  const toggle = useMutation({
     mutationFn: ({ id, isActive }: { id: string; isActive: boolean }) =>
       api.patch(`/api/v1/admin/surge-zones/${id}`, { isActive: !isActive }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['surge-zones'] }),
   });
 
+  const remove = useMutation({
+    mutationFn: (id: string) => api.delete(`/api/v1/admin/surge-zones/${id}`),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['surge-zones'] });
+      toast('Surge zone deleted');
+    },
+    onError: () => toast('Delete failed', 'error'),
+  });
+
   const zones = data?.zones ?? [];
+  const f = editing?.form;
+
+  function setField<K extends keyof ZoneForm>(key: K, value: ZoneForm[K]) {
+    setEditing((prev) => (prev ? { ...prev, form: { ...prev.form, [key]: value } } : prev));
+  }
 
   return (
-    <div className="p-6 space-y-6">
-      <div className="flex items-center justify-between">
+    <div className="space-y-4 p-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold">Surge Zones</h1>
-          <p className="text-sm text-slate-500 mt-1">Manage geographic surge pricing zones</p>
+          <p className="mt-1 text-sm text-slate-500">Geographic surge pricing multipliers</p>
         </div>
-        <Button onClick={() => { setShowCreate(true); setForm(EMPTY); }} size="sm">
-          <Plus size={14} className="mr-1" /> Add Zone
+        <Button size="sm" onClick={() => setEditing({ id: null, form: EMPTY_FORM })}>
+          <Plus size={14} /> Add Zone
         </Button>
       </div>
 
-      {/* Create form */}
-      {showCreate && (
-        <div className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg p-4 space-y-3">
-          <h3 className="font-semibold text-sm">New Surge Zone</h3>
-          <div className="grid grid-cols-3 gap-3">
-            <input className="border rounded px-3 py-2 text-sm dark:bg-slate-900 dark:border-slate-600" placeholder="Zone name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
-            <input className="border rounded px-3 py-2 text-sm dark:bg-slate-900 dark:border-slate-600" placeholder="Multiplier (e.g. 1.5)" type="number" step="0.1" min="1" max="5" value={form.multiplier} onChange={(e) => setForm({ ...form, multiplier: e.target.value })} />
-            <label className="flex items-center gap-2 text-sm">
-              <input type="checkbox" checked={form.isActive} onChange={(e) => setForm({ ...form, isActive: e.target.checked })} /> Active
-            </label>
-          </div>
-          <textarea className="border rounded px-3 py-2 text-sm w-full dark:bg-slate-900 dark:border-slate-600" placeholder="GeoJSON polygon (paste JSON)" rows={3} value={form.zoneGeo} onChange={(e) => setForm({ ...form, zoneGeo: e.target.value })} />
-          <div className="flex gap-2">
-            <Button size="sm" onClick={() => createMutation.mutate(form)} disabled={createMutation.isPending}>Create</Button>
-            <Button size="sm" variant="ghost" onClick={() => setShowCreate(false)}>Cancel</Button>
-          </div>
-        </div>
-      )}
-
-      {/* Edit form */}
-      {editing && (
-        <div className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg p-4 space-y-3">
-          <h3 className="font-semibold text-sm">Edit Zone</h3>
-          <div className="grid grid-cols-3 gap-3">
-            <input className="border rounded px-3 py-2 text-sm dark:bg-slate-900 dark:border-slate-600" value={editing.name} onChange={(e) => setEditing({ ...editing, name: e.target.value })} />
-            <input className="border rounded px-3 py-2 text-sm dark:bg-slate-900 dark:border-slate-600" type="number" step="0.1" min="1" max="5" value={editing.multiplier} onChange={(e) => setEditing({ ...editing, multiplier: e.target.value })} />
-            <label className="flex items-center gap-2 text-sm">
-              <input type="checkbox" checked={editing.isActive} onChange={(e) => setEditing({ ...editing, isActive: e.target.checked })} /> Active
-            </label>
-          </div>
-          <textarea className="border rounded px-3 py-2 text-sm w-full dark:bg-slate-900 dark:border-slate-600" rows={3} value={editing.zoneGeo} onChange={(e) => setEditing({ ...editing, zoneGeo: e.target.value })} />
-          <div className="flex gap-2">
-            <Button size="sm" onClick={() => updateMutation.mutate({ id: editing.id, body: { name: editing.name, multiplier: editing.multiplier, zoneGeo: editing.zoneGeo, isActive: editing.isActive } })} disabled={updateMutation.isPending}>Save</Button>
-            <Button size="sm" variant="ghost" onClick={() => setEditing(null)}>Cancel</Button>
-          </div>
-        </div>
-      )}
-
-      {/* Table */}
-      {isLoading ? (
-        <p className="text-slate-500 text-sm">Loading...</p>
-      ) : zones.length === 0 ? (
-        <p className="text-slate-500 text-sm">No surge zones configured.</p>
+      {error ? (
+        <ErrorState title="Failed to load surge zones" onRetry={() => refetch()} className="rounded-lg border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-800" />
       ) : (
-        <div className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg overflow-hidden">
-          <table className="w-full text-sm">
-            <thead className="bg-slate-50 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-700">
-              <tr>
-                <th className="px-4 py-3 text-left font-medium">Name</th>
-                <th className="px-4 py-3 text-left font-medium">Multiplier</th>
-                <th className="px-4 py-3 text-left font-medium">Status</th>
-                <th className="px-4 py-3 text-left font-medium">Created</th>
-                <th className="px-4 py-3 text-right font-medium">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-200 dark:divide-slate-700">
-              {zones.map((z) => (
-                <tr key={z.id} className="hover:bg-slate-50 dark:hover:bg-slate-700/50">
-                  <td className="px-4 py-3 font-medium">{z.name}</td>
-                  <td className="px-4 py-3">{z.multiplier.toFixed(1)}×</td>
-                  <td className="px-4 py-3">
-                    <Badge variant={z.isActive ? 'success' : 'neutral'}>{z.isActive ? 'Active' : 'Inactive'}</Badge>
-                  </td>
-                  <td className="px-4 py-3 text-slate-500">{new Date(z.createdAt).toLocaleDateString()}</td>
-                  <td className="px-4 py-3 text-right space-x-2">
-                    <button className="text-blue-500 hover:text-blue-700" onClick={() => toggleMutation.mutate({ id: z.id, isActive: z.isActive })} title={z.isActive ? 'Deactivate' : 'Activate'}>
-                      {z.isActive ? <ToggleRight size={16} /> : <ToggleLeft size={16} />}
-                    </button>
-                    <button className="text-amber-500 hover:text-amber-700" onClick={() => setEditing({ id: z.id, name: z.name, multiplier: String(z.multiplier), zoneGeo: z.zoneGeo, isActive: z.isActive })}>
-                      <Edit2 size={16} />
-                    </button>
-                    <button className="text-red-500 hover:text-red-700" onClick={() => { if (confirm(`Delete surge zone "${z.name}"?`)) deleteMutation.mutate(z.id); }}>
-                      <Trash2 size={16} />
-                    </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+        <div className="rounded-lg border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-800/40">
+          {isLoading ? (
+            <TableSkeleton rows={4} cols={5} />
+          ) : zones.length === 0 ? (
+            <EmptyState
+              icon={<MapPin size={20} />}
+              title="No surge zones"
+              description="Draw a zone to apply surge pricing during high demand."
+              action={<Button size="sm" onClick={() => setEditing({ id: null, form: EMPTY_FORM })}><Plus size={14} /> Add Zone</Button>}
+            />
+          ) : (
+            <div className="p-4">
+              <Table>
+                <THead>
+                  <TR>
+                    <TH>Zone</TH><TH>Multiplier</TH><TH>Status</TH><TH>Created</TH><TH />
+                  </TR>
+                </THead>
+                <TBody>
+                  {zones.map((z) => (
+                    <TR key={z.id}>
+                      <TD>
+                        <div className="flex items-center gap-2 font-medium">
+                          <Zap size={14} className={z.isActive ? 'text-amber-500' : 'text-slate-400'} />
+                          {z.name}
+                        </div>
+                      </TD>
+                      <TD>
+                        <div className="flex items-center gap-2">
+                          <div className="h-1.5 w-24 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700">
+                            <div
+                              className="h-full rounded-full bg-amber-500"
+                              style={{ width: `${((z.multiplier - 1) / 4) * 100}%` }}
+                            />
+                          </div>
+                          <span className="font-semibold text-amber-600 dark:text-amber-400">{z.multiplier.toFixed(1)}×</span>
+                        </div>
+                      </TD>
+                      <TD>
+                        <button onClick={() => toggle.mutate({ id: z.id, isActive: z.isActive })} title={z.isActive ? 'Deactivate' : 'Activate'}>
+                          <Badge variant={z.isActive ? 'success' : 'neutral'}>{z.isActive ? 'Active' : 'Inactive'}</Badge>
+                        </button>
+                      </TD>
+                      <TD className="text-slate-500">{new Date(z.createdAt).toLocaleDateString()}</TD>
+                      <TD>
+                        <div className="flex justify-end gap-1">
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            aria-label={`Edit ${z.name}`}
+                            onClick={() => setEditing({ id: z.id, form: { name: z.name, multiplier: z.multiplier, zoneGeo: z.zoneGeo, isActive: z.isActive } })}
+                          >
+                            <Pencil size={14} />
+                          </Button>
+                          <Button size="sm" variant="ghost" aria-label={`Delete ${z.name}`} onClick={() => setDeleting(z)}>
+                            <Trash2 size={14} className="text-red-500" />
+                          </Button>
+                        </div>
+                      </TD>
+                    </TR>
+                  ))}
+                </TBody>
+              </Table>
+            </div>
+          )}
         </div>
       )}
+
+      {/* Editor modal */}
+      <Modal
+        open={!!editing}
+        onClose={() => setEditing(null)}
+        title={editing?.id ? `Edit Zone — ${f?.name}` : 'New Surge Zone'}
+        footer={
+          <>
+            <Button variant="outline" size="sm" onClick={() => setEditing(null)}>Cancel</Button>
+            <Button
+              size="sm"
+              disabled={save.isPending || !f?.name.trim()}
+              onClick={() => editing && save.mutate({ id: editing.id, form: editing.form })}
+            >
+              {save.isPending && <Loader2 size={14} className="animate-spin" />} Save Zone
+            </Button>
+          </>
+        }
+      >
+        {f && (
+          <div className="space-y-4">
+            <div>
+              <label className="mb-1 block text-sm font-medium">Zone name</label>
+              <Input
+                placeholder="e.g. Downtown — rush hour"
+                value={f.name}
+                onChange={(e) => setField('name', e.target.value)}
+              />
+            </div>
+
+            {/* Multiplier slider — updates in real time */}
+            <div className="rounded-lg border border-slate-200 p-4 dark:border-slate-700">
+              <div className="mb-2 flex items-center justify-between">
+                <label className="text-sm font-medium">Surge multiplier</label>
+                <span className="rounded-md bg-amber-100 px-2 py-0.5 text-sm font-bold text-amber-700 dark:bg-amber-900/40 dark:text-amber-300">
+                  {f.multiplier.toFixed(1)}×
+                </span>
+              </div>
+              <input
+                type="range"
+                min="1"
+                max="5"
+                step="0.1"
+                value={f.multiplier}
+                onChange={(e) => setField('multiplier', parseFloat(e.target.value))}
+                className="w-full accent-amber-500"
+                aria-label="Surge multiplier"
+              />
+              <div className="flex justify-between text-xs text-slate-400">
+                <span>1.0×</span><span>2.5×</span><span>5.0×</span>
+              </div>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-sm font-medium">GeoJSON polygon</label>
+              <textarea
+                className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 font-mono text-xs dark:border-slate-600 dark:bg-slate-800"
+                rows={4}
+                placeholder='{"type":"Polygon","coordinates":[[[3.05,36.75],[3.07,36.75],[3.07,36.77],[3.05,36.77],[3.05,36.75]]]}'
+                value={f.zoneGeo}
+                onChange={(e) => setField('zoneGeo', e.target.value)}
+              />
+            </div>
+
+            <label className="flex items-center gap-2 text-sm font-medium">
+              <input
+                type="checkbox"
+                checked={f.isActive}
+                onChange={(e) => setField('isActive', e.target.checked)}
+                className="h-4 w-4 accent-sky-500"
+              />
+              Zone active
+            </label>
+          </div>
+        )}
+      </Modal>
+
+      {/* Delete confirm */}
+      <ConfirmDialog
+        open={!!deleting}
+        onClose={() => setDeleting(null)}
+        onConfirm={async () => {
+          if (deleting) await remove.mutateAsync(deleting.id);
+        }}
+        title="Delete surge zone?"
+        description={`"${deleting?.name}" will be removed. Trips in this area return to base pricing.`}
+        confirmLabel="Delete Zone"
+      />
     </div>
   );
 }

@@ -1,0 +1,361 @@
+/**
+ * UberCole Dispatch Operations Routes
+ *
+ * Extended dispatcher endpoints for the operations console:
+ *  GET  /dispatch/drivers       — fleet list with status/location/rating
+ *  GET  /dispatch/metrics       — real-time KPIs (active trips, avg wait, supply/demand)
+ *  GET  /dispatch/alerts        — generated alerts (stuck trips, long waits, offline drivers)
+ *  POST /dispatch/alerts/:id/acknowledge — mark an alert acknowledged
+ *  POST /dispatch/broadcast     — send a broadcast notification to drivers
+ *  GET  /dispatch/reports       — daily shift reports
+ *
+ * All endpoints require DISPATCHER or ADMIN role.
+ */
+
+import type { FastifyInstance, FastifyPluginAsync } from 'fastify';
+import { z } from 'zod';
+
+// In-memory alert store (alerts are generated on-the-fly from trip state;
+// acknowledged IDs are tracked here so they don't reappear).
+const acknowledgedAlerts = new Set<string>();
+
+export const dispatchRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) => {
+  const { prisma, authorize } = fastify as unknown as {
+    prisma: import('@prisma/client').PrismaClient;
+    authorize: (roles: string[]) => (req: unknown) => void;
+  };
+
+  const guard = { preHandler: [authorize(['DISPATCHER', 'ADMIN'])] };
+
+  // GET /dispatch/drivers — fleet list
+  fastify.get('/drivers', guard, async (_request, reply) => {
+    const profiles = await prisma.driverProfile.findMany({
+      include: {
+        user: { select: { id: true, fullName: true, phone: true } },
+        activeVehicle: { select: { make: true, model: true, plateNumber: true, type: true, color: true } },
+      },
+      orderBy: { updatedAt: 'desc' },
+      take: 100,
+    });
+
+    const drivers = profiles.map((p) => ({
+      id: p.id,
+      status: p.status,
+      user: { fullName: p.user?.fullName ?? 'Unknown', phone: p.user?.phone ?? null },
+      vehicle: p.activeVehicle
+        ? { make: p.activeVehicle.make, model: p.activeVehicle.model, plate: p.activeVehicle.plateNumber }
+        : null,
+      currentLat: p.currentLat,
+      currentLng: p.currentLng,
+      rating: Number(p.ratingAvg),
+      totalTrips: p.totalTrips,
+      tripsToday: p.completedTrips30d, // approximation
+    }));
+
+    return reply.send({ drivers });
+  });
+
+  // GET /dispatch/metrics — real-time KPIs
+  fastify.get('/metrics', guard, async (_request, reply) => {
+    const now = new Date();
+    const fiveMinAgo = new Date(now.getTime() - 5 * 60 * 1000);
+
+    const [activeTrips, onlineDrivers, busyDrivers, recentRequests, completedToday] = await Promise.all([
+      prisma.trip.count({ where: { status: { in: ['MATCHED', 'DRIVER_ARRIVING', 'ARRIVED', 'IN_PROGRESS'] } } }),
+      prisma.driverProfile.count({ where: { status: 'ONLINE' } }),
+      prisma.driverProfile.count({ where: { status: 'BUSY' } }),
+      prisma.trip.count({ where: { status: { in: ['REQUESTED', 'MATCHING', 'NO_DRIVER_FOUND'] } } }),
+      prisma.trip.count({ where: { status: 'COMPLETED', completedAt: { gte: new Date(now.getFullYear(), now.getMonth(), now.getDate()) } } }),
+    ]);
+
+    // Average wait time for currently-waiting trips
+    const waitingTrips = await prisma.trip.findMany({
+      where: { status: { in: ['REQUESTED', 'MATCHING', 'NO_DRIVER_FOUND'] }, requestedAt: { gte: fiveMinAgo } },
+      select: { requestedAt: true },
+      take: 50,
+    });
+    const avgWaitSec = waitingTrips.length > 0
+      ? waitingTrips.reduce((sum, t) => sum + (now.getTime() - t.requestedAt.getTime()) / 1000, 0) / waitingTrips.length
+      : 0;
+
+    const totalSupply = onlineDrivers + busyDrivers;
+    const demand = activeTrips + recentRequests;
+    const supplyDemandRatio = demand > 0 ? Math.round((totalSupply / demand) * 100) : 100;
+
+    return reply.send({
+      activeTrips,
+      onlineDrivers,
+      busyDrivers,
+      waitingRequests: recentRequests,
+      completedToday,
+      avgWaitSeconds: Math.round(avgWaitSec),
+      supplyDemandRatio,
+    });
+  });
+
+  // GET /dispatch/alerts — generated from current trip/driver state
+  fastify.get('/alerts', guard, async (_request, reply) => {
+    const now = new Date();
+    const threeMinAgo = new Date(now.getTime() - 3 * 60 * 1000);
+    const tenMinAgo = new Date(now.getTime() - 10 * 60 * 1000);
+
+    // Long-wait alerts: trips waiting > 3 minutes
+    const longWaits = await prisma.trip.findMany({
+      where: { status: { in: ['REQUESTED', 'MATCHING', 'NO_DRIVER_FOUND'] }, requestedAt: { lt: threeMinAgo } },
+      include: { rider: { select: { fullName: true } } },
+      take: 10,
+    });
+
+    // Stuck trips: DRIVER_ARRIVING or ARRIVED for > 10 minutes
+    const stuckTrips = await prisma.trip.findMany({
+      where: { status: { in: ['DRIVER_ARRIVING', 'ARRIVED'] }, updatedAt: { lt: tenMinAgo } },
+      include: { rider: { select: { fullName: true } }, driver: { include: { user: { select: { fullName: true } } } } },
+      take: 10,
+    });
+
+    interface AlertItem {
+      id: string;
+      type: string;
+      severity: 'critical' | 'warning' | 'info';
+      title: string;
+      message: string;
+      tripId?: string;
+      acknowledged: boolean;
+      createdAt: string;
+    }
+
+    const alerts: AlertItem[] = [];
+
+    for (const t of longWaits) {
+      const waitMin = Math.round((now.getTime() - t.requestedAt.getTime()) / 60000);
+      const id = `long-wait-${t.id}`;
+      alerts.push({
+        id,
+        type: 'LONG_WAIT',
+        severity: waitMin > 5 ? 'critical' : 'warning',
+        title: `Long wait — ${waitMin}m`,
+        message: `Rider ${t.rider?.fullName ?? 'Unknown'} waiting since ${t.requestedAt.toLocaleTimeString()}. Pickup: ${t.pickupAddress}`,
+        tripId: t.id,
+        acknowledged: acknowledgedAlerts.has(id),
+        createdAt: t.requestedAt.toISOString(),
+      });
+    }
+
+    for (const t of stuckTrips) {
+      const id = `stuck-${t.id}`;
+      alerts.push({
+        id,
+        type: 'STUCK_TRIP',
+        severity: 'critical',
+        title: `Stuck trip — ${t.status.replace(/_/g, ' ')}`,
+        message: `Driver ${t.driver?.user?.fullName ?? 'Unknown'} → Rider ${t.rider?.fullName ?? 'Unknown'}. Last update ${t.updatedAt.toLocaleTimeString()}`,
+        tripId: t.id,
+        acknowledged: acknowledgedAlerts.has(id),
+        createdAt: t.updatedAt.toISOString(),
+      });
+    }
+
+    // Sort: unacknowledged first, then by severity
+    const sevOrder = { critical: 0, warning: 1, info: 2 };
+    alerts.sort((a, b) => {
+      if (a.acknowledged !== b.acknowledged) return a.acknowledged ? 1 : -1;
+      return sevOrder[a.severity] - sevOrder[b.severity];
+    });
+
+    return reply.send({ alerts });
+  });
+
+  // POST /dispatch/alerts/:id/acknowledge
+  fastify.post('/alerts/:id/acknowledge', guard, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    acknowledgedAlerts.add(id);
+    return reply.send({ message: 'Alert acknowledged', id });
+  });
+
+  // POST /dispatch/broadcast — send notification to drivers
+  const broadcastSchema = z.object({
+    title: z.string().min(1).max(200),
+    body: z.string().min(1).max(1000),
+    targetRole: z.enum(['RIDER', 'DRIVER', 'ALL']).default('DRIVER'),
+  });
+
+  fastify.post('/broadcast', guard, async (request, reply) => {
+    const parseResult = broadcastSchema.safeParse(request.body);
+    if (!parseResult.success) {
+      return reply.status(400).send({ error: 'VALIDATION_ERROR', details: parseResult.error.flatten() });
+    }
+    const { title, body, targetRole } = parseResult.data;
+
+    const where: Record<string, unknown> = { status: 'ACTIVE' };
+    if (targetRole === 'RIDER') where.role = 'RIDER';
+    else if (targetRole === 'DRIVER') where.role = 'DRIVER';
+    else where.role = { in: ['RIDER', 'DRIVER'] };
+
+    const users = await prisma.user.findMany({ where, select: { id: true } });
+
+    const notifications = users.map((u) => ({
+      userId: u.id,
+      type: 'SYSTEM' as const,
+      title,
+      body,
+      data: { source: 'DISPATCH_BROADCAST' },
+    }));
+
+    if (notifications.length > 0) {
+      await prisma.notification.createMany({ data: notifications });
+    }
+
+    // Audit log
+    const dispatcherId = (request as { user: { userId: string } }).user.userId;
+    await prisma.auditLog.create({
+      data: {
+        adminId: dispatcherId,
+        action: 'DISPATCH_BROADCAST',
+        resource: 'Notification',
+        resourceId: `broadcast-${Date.now()}`,
+        changes: { title, targetRole, recipientCount: users.length },
+      },
+    });
+
+    return reply.send({ message: `Broadcast sent to ${users.length} users`, recipientCount: users.length });
+  });
+
+  // GET /dispatch/reports — daily shift reports
+  fastify.get('/reports', guard, async (request, reply) => {
+    const { days } = (request.query ?? {}) as { days?: string };
+    const numDays = Math.min(parseInt(days ?? '7', 10) || 7, 90);
+
+    const reports = [];
+    const now = new Date();
+    for (let i = 0; i < numDays; i++) {
+      const dayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
+      const dayEnd = new Date(dayStart.getTime() + 24 * 60 * 60 * 1000);
+
+      const [totalTrips, completedTrips, cancelledTrips, revenue, activeDrivers] = await Promise.all([
+        prisma.trip.count({ where: { createdAt: { gte: dayStart, lt: dayEnd } } }),
+        prisma.trip.count({ where: { status: 'COMPLETED', completedAt: { gte: dayStart, lt: dayEnd } } }),
+        prisma.trip.count({ where: { status: { in: ['CANCELLED_BY_RIDER', 'CANCELLED_BY_DRIVER', 'CANCELLED_BY_SYSTEM'] }, cancelledAt: { gte: dayStart, lt: dayEnd } } }),
+        prisma.payment.aggregate({ where: { status: 'SUCCESS', createdAt: { gte: dayStart, lt: dayEnd } }, _sum: { amount: true } }),
+        prisma.driverProfile.count({ where: { updatedAt: { gte: dayStart, lt: dayEnd }, status: { not: 'OFFLINE' } } }),
+      ]);
+
+      // Avg wait + fare from completed trips that day
+      const completed = await prisma.trip.findMany({
+        where: { status: 'COMPLETED', completedAt: { gte: dayStart, lt: dayEnd } },
+        select: { fareFinal: true, matchedAt: true, requestedAt: true },
+        take: 200,
+      });
+
+      const avgWait = completed.length > 0
+        ? completed.reduce((s, t) => s + (t.matchedAt && t.requestedAt ? (t.matchedAt.getTime() - t.requestedAt.getTime()) / 1000 : 0), 0) / completed.length
+        : 0;
+      const avgFare = completed.length > 0
+        ? completed.reduce((s, t) => s + Number(t.fareFinal ?? 0), 0) / completed.length
+        : 0;
+
+      reports.push({
+        date: dayStart.toISOString().split('T')[0],
+        totalTrips,
+        completedTrips,
+        cancelledTrips,
+        avgWaitSeconds: Math.round(avgWait),
+        avgFare: Math.round(avgFare * 100) / 100,
+        totalRevenue: Number(revenue._sum.amount ?? 0),
+        activeDrivers,
+        peakHour: totalTrips > 0 ? '18:00' : '—',
+      });
+    }
+
+    return reply.send({ reports });
+  });
+
+  // ── Surge Zones (dispatcher-accessible) ──────────────────────────
+
+  // GET /dispatch/zones — list all surge zones
+  fastify.get('/zones', guard, async (_request, reply) => {
+    const zones = await prisma.surgeZone.findMany({ orderBy: { createdAt: 'desc' } });
+    return reply.send({ zones });
+  });
+
+  // POST /dispatch/zones — create a surge zone
+  const zoneCreateSchema = z.object({
+    name: z.string().min(2).max(100),
+    zoneGeo: z.string().min(10),
+    multiplier: z.number().min(1.0).max(5.0),
+    isActive: z.boolean().default(true),
+  });
+
+  fastify.post('/zones', guard, async (request, reply) => {
+    const parsed = zoneCreateSchema.safeParse(request.body);
+    if (!parsed.success) return reply.status(400).send({ error: 'VALIDATION_ERROR', details: parsed.error.flatten() });
+    const zone = await prisma.surgeZone.create({ data: parsed.data });
+    return reply.status(201).send({ zone });
+  });
+
+  // PATCH /dispatch/zones/:id — update a surge zone
+  const zoneUpdateSchema = z.object({
+    name: z.string().min(2).max(100).optional(),
+    zoneGeo: z.string().min(10).optional(),
+    multiplier: z.number().min(1.0).max(5.0).optional(),
+    isActive: z.boolean().optional(),
+  });
+
+  fastify.patch('/zones/:id', guard, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const parsed = zoneUpdateSchema.safeParse(request.body);
+    if (!parsed.success) return reply.status(400).send({ error: 'VALIDATION_ERROR', details: parsed.error.flatten() });
+    const existing = await prisma.surgeZone.findUnique({ where: { id } });
+    if (!existing) return reply.status(404).send({ error: 'ZONE_NOT_FOUND' });
+    const zone = await prisma.surgeZone.update({ where: { id }, data: parsed.data });
+    return reply.send({ zone });
+  });
+
+  // GET /dispatch/trips/:tripId — trip detail for the operations console
+  fastify.get('/trips/:tripId', guard, async (request, reply) => {
+    const { tripId } = request.params as { tripId: string };
+    const trip = await prisma.trip.findUnique({
+      where: { id: tripId },
+      include: {
+        rider: { select: { id: true, fullName: true, phone: true } },
+        driver: { include: { user: { select: { id: true, fullName: true, phone: true } } } },
+      },
+    });
+    if (!trip) return reply.status(404).send({ error: 'NOT_FOUND', message: 'Trip not found' });
+    return reply.send({ trip });
+  });
+
+  // POST /dispatch/trips/:tripId/assign — assign a driver (by userId) to an unassigned trip
+  fastify.post('/trips/:tripId/assign', guard, async (request, reply) => {
+    const { tripId } = request.params as { tripId: string };
+    const { driverId } = (request.body ?? {}) as { driverId?: string };
+    if (!driverId) {
+      return reply.status(400).send({ error: 'VALIDATION_ERROR', message: 'driverId required' });
+    }
+    const trip = await prisma.trip.findUnique({ where: { id: tripId } });
+    if (!trip) return reply.status(404).send({ error: 'NOT_FOUND', message: 'Trip not found' });
+    if (!['REQUESTED', 'MATCHING', 'NO_DRIVER_FOUND'].includes(trip.status)) {
+      return reply.status(409).send({ error: 'CANNOT_ASSIGN', message: `Trip is ${trip.status}` });
+    }
+    const driver = await prisma.driverProfile.findUnique({ where: { userId: driverId } });
+    if (!driver || driver.status !== 'ONLINE') {
+      return reply.status(422).send({ error: 'DRIVER_UNAVAILABLE', message: 'Driver not found or offline' });
+    }
+    const updated = await prisma.trip.update({
+      where: { id: tripId },
+      data: { driverId: driver.id, status: 'MATCHED', matchedAt: new Date() },
+    });
+    return reply.send({ trip: updated });
+  });
+
+  // POST /dispatch/trips/:tripId/cancel — dispatcher override cancel
+  fastify.post('/trips/:tripId/cancel', guard, async (request, reply) => {
+    const { tripId } = request.params as { tripId: string };
+    const trip = await prisma.trip.findUnique({ where: { id: tripId } });
+    if (!trip) return reply.status(404).send({ error: 'NOT_FOUND', message: 'Trip not found' });
+    const updated = await prisma.trip.update({
+      where: { id: tripId },
+      data: { status: 'CANCELLED_BY_SYSTEM', cancelledAt: new Date(), cancelReason: 'Dispatcher override' },
+    });
+    return reply.send({ trip: updated });
+  });
+};

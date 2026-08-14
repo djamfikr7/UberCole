@@ -6,7 +6,7 @@
 set -euo pipefail
 
 OSM_FILE="${1:-}"
-OSRM_DIR="$(dirname "$0")/../infrastructure/osrm-data"
+OSRM_DIR="$(cd "$(dirname "$0")/../infrastructure/osrm-data" && pwd)"
 
 if [ -z "$OSM_FILE" ]; then
   echo "Usage: $0 <osm-file-or-url>"
@@ -32,17 +32,17 @@ fi
 echo "Processing OSM data with OSRM..."
 docker run --rm \
   -v "$OSRM_DIR:/data" \
-  osrm/osrm-backend:v5.27.1 \
+  osrm/osrm-backend:v5.25.0 \
   osrm-extract -p /opt/car.lua /data/planet-latest.osm.pbf
 
 docker run --rm \
   -v "$OSRM_DIR:/data" \
-  osrm/osrm-backend:v5.27.1 \
+  osrm/osrm-backend:v5.25.0 \
   osrm-partition /data/planet-latest.osrm
 
 docker run --rm \
   -v "$OSRM_DIR:/data" \
-  osrm/osrm-backend:v5.27.1 \
+  osrm/osrm-backend:v5.25.0 \
   osrm-customize /data/planet-latest.osrm
 
 echo "OSRM data ready. Start with: docker compose up osrm"

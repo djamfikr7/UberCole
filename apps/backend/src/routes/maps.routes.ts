@@ -23,6 +23,7 @@ const geocodeQuerySchema = {
     lon: { type: 'number', description: 'Longitude for reverse geocoding' },
     limit: { type: 'integer', minimum: 1, maximum: 20, default: 5 },
     lang: { type: 'string', default: 'en' },
+    countrycode: { type: 'string', maxLength: 10, description: 'ISO country filter (default dz — Algeria-first)' },
     reverse: { type: 'string', enum: ['0', '1', 'false', 'true'], default: '0' },
   },
 };
@@ -48,31 +49,48 @@ export const mapsRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       },
     },
     async (request, reply) => {
-      const { q, lat, lon, limit, lang, reverse } = request.query as {
+      const { q, lat, lon, limit, lang, countrycode, reverse } = request.query as {
         q?: string;
         lat?: number;
         lon?: number;
         limit?: number;
         lang?: string;
+        countrycode?: string;
         reverse?: string;
       };
 
       const isReverse = reverse === '1' || reverse === 'true';
 
-      if (isReverse) {
-        if (lat === undefined || lon === undefined) {
-          return reply.status(400).send({ error: 'lat and lon required for reverse geocoding' });
+      try {
+        if (isReverse) {
+          if (lat === undefined || lon === undefined) {
+            return reply.status(400).send({ error: 'lat and lon required for reverse geocoding' });
+          }
+          const result = await reverseGeocode(lat, lon);
+          return reply.send({ reverse: result });
         }
-        const result = await reverseGeocode(lat, lon);
-        return reply.send({ reverse: result });
-      }
 
-      if (!q || q.trim().length < 2) {
-        return reply.status(400).send({ error: 'q (search query) is required for forward geocoding' });
-      }
+        if (!q || q.trim().length < 2) {
+          return reply.status(400).send({ error: 'q (search query) is required for forward geocoding' });
+        }
 
-      const result = await forwardGeocode(q, { limit, lang });
-      return reply.send({ query: result.query, hits: result.hits });
+        const result = await forwardGeocode(q, { limit, lang, countrycode });
+        return reply.send({
+          query: result.query,
+          hits: result.hits,
+          ...(result.degraded ? { degraded: true } : {}),
+        });
+      } catch (err) {
+        if (err instanceof MapsServiceError) {
+          // Never leak upstream internals to clients (ResilienceAudit #8) —
+          // log the raw cause server-side and return a stable safe envelope.
+          fastify.log.error({ err, requestId: request.id }, 'Geocoding upstream failure');
+          return reply.status(502).send({
+            error: { code: 'UPSTREAM_UNAVAILABLE', message: 'Geocoding/routing temporarily unavailable' },
+          });
+        }
+        throw err;
+      }
     },
   );
 
@@ -91,10 +109,20 @@ export const mapsRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
           distanceMeters: route.distanceMeters,
           durationSeconds: route.durationSeconds,
           geometry: route.geometry, // Google-encoded polyline of the drivable route
+          // Pass through the degraded/approximate signal when OSRM was
+          // unavailable so clients can price/estimate accordingly.
+          ...(route.approximate
+            ? { approximate: true, distanceKm: route.distanceKm, durationMin: route.durationMin }
+            : {}),
         });
       } catch (err) {
         if (err instanceof MapsServiceError) {
-          return reply.status(502).send({ error: err.message });
+          // Never leak upstream internals to clients (ResilienceAudit #8) —
+          // log the raw cause server-side and return a stable safe envelope.
+          fastify.log.error({ err, requestId: request.id }, 'Routing upstream failure');
+          return reply.status(502).send({
+            error: { code: 'UPSTREAM_UNAVAILABLE', message: 'Geocoding/routing temporarily unavailable' },
+          });
         }
         throw err;
       }

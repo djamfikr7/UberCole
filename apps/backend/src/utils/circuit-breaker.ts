@@ -91,6 +91,17 @@ export class CircuitBreaker {
 }
 
 // ─── Pre-configured breakers for external services ───────────
-export const photonBreaker = new CircuitBreaker('photon', { timeoutMs: 5000, failureThreshold: 3 });
-export const osrmBreaker = new CircuitBreaker('osrm', { timeoutMs: 8000, failureThreshold: 3 });
-export const valhallaBreaker = new CircuitBreaker('valhalla', { timeoutMs: 8000, failureThreshold: 3 });
+// maxRetries: 0 — the maps service already retries internally (local → public
+// fallback), so breaker-level retries would only multiply outage latency.
+// failureThreshold: 3 consecutive failures opens the circuit; the default
+// resetTimeoutMs (30s) governs the half-open probe interval.
+export const photonBreaker = new CircuitBreaker('photon', {
+  timeoutMs: 5000,
+  failureThreshold: 3,
+  maxRetries: 0,
+});
+export const osrmBreaker = new CircuitBreaker('osrm', {
+  timeoutMs: 8000,
+  failureThreshold: 3,
+  maxRetries: 0,
+});

@@ -17,16 +17,19 @@ import {
   ScrollView,
   Alert,
 } from 'react-native';
-import { Link } from 'expo-router';
+import { Link, useRouter } from 'expo-router';
 import { useAuthStore } from '../../lib/auth';
 
 export default function LoginScreen() {
-  const [identifier, setIdentifier] = useState('');
-  const [password, setPassword] = useState('');
+  // Demo credentials pre-seeded for ease of development and debugging
+  // (matches the seeded rider account; see wiki/Contributing).
+  const [identifier, setIdentifier] = useState('rider@ubercole.test');
+  const [password, setPassword] = useState('rider12345');
   const login = useAuthStore((s) => s.login);
   const isAuthenticating = useAuthStore((s) => s.isAuthenticating);
   const error = useAuthStore((s) => s.error);
   const clearError = useAuthStore((s) => s.clearError);
+  const router = useRouter();
 
   // Detect if identifier looks like email (has @) or phone (digits)
   const isEmail = identifier.includes('@');
@@ -49,7 +52,11 @@ export default function LoginScreen() {
     }
 
     const success = await login(body);
-    if (!success && error) {
+    // Navigate on success — the auth group does not watch the store, so the
+    // redirect must happen here (mirrors driver/merchant login screens).
+    if (success) {
+      router.replace('/(tabs)/home');
+    } else if (error) {
       Alert.alert('Login Failed', error);
     }
   };
@@ -115,6 +122,17 @@ export default function LoginScreen() {
               }}
               secureTextEntry
             />
+          </View>
+
+          {/* Forgot password */}
+          <View className="items-end mb-lg">
+            <Link href="/(auth)/forgot-password" asChild>
+              <TouchableOpacity>
+                <Text className="text-bodySmall text-brand-primary font-semibold">
+                  Forgot password?
+                </Text>
+              </TouchableOpacity>
+            </Link>
           </View>
 
           {/* Login Button */}

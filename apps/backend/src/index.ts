@@ -15,6 +15,7 @@ import cors from '@fastify/cors';
 import helmet from '@fastify/helmet';
 import jwt from '@fastify/jwt';
 import rateLimit from '@fastify/rate-limit';
+import multipart from '@fastify/multipart';
 import swagger from '@fastify/swagger';
 import swaggerUi from '@fastify/swagger-ui';
 import { createServer } from 'http';
@@ -29,12 +30,14 @@ import { driverRoutes } from './routes/driver.routes.js';
 import { pricingRoutes } from './routes/pricing.routes.js';
 import { promotionRoutes } from './routes/promotion.routes.js';
 import { mapsRoutes } from './routes/maps.routes.js';
+import { googleMapsRoutes } from './routes/google-maps.routes.js';
 import { paymentRoutes } from './routes/payment.routes.js';
 import { walletRoutes } from './routes/wallet.routes.js';
 import { ratingRoutes } from './routes/rating.routes.js';
 import { adminRoutes } from './routes/admin.routes.js';
 import { notificationRoutes } from './routes/notification.routes.js';
 import { dispatcherRoutes } from './routes/dispatcher.routes.js';
+import { dispatchRoutes } from './routes/dispatch.routes.js';
 import { healthRoutes } from './routes/health.routes.js';
 import { verificationRoutes } from './routes/verification.routes.js';
 import { messagingRoutes } from './routes/messaging.routes.js';
@@ -42,10 +45,24 @@ import { supportRoutes } from './routes/support.routes.js';
 import { savedPlacesRoutes } from './routes/saved-places.routes.js';
 import { adminExtendedRoutes } from './routes/admin-extended.routes.js';
 import { driverExtendedRoutes } from './routes/driver-extended.routes.js';
+import { cityRoutes, adminCityRoutes } from './routes/city.routes.js';
+import { negotiationRoutes } from './routes/negotiation.routes.js';
+import { sharedRidesRoutes } from './routes/shared-rides.routes.js';
+import { deliveryRoutes } from './routes/delivery.routes.js';
+import { carServicesRoutes } from './routes/car-services.routes.js';
+import { foodRoutes } from './routes/food.routes.js';
+import { fleetRoutes } from './routes/fleet.routes.js';
+import { communicationsRoutes } from './routes/communications.routes.js';
+import { loyaltyRoutes } from './routes/loyalty.routes.js';
+import { settlementRoutes } from './routes/settlement.routes.js';
+import { analyticsRoutes } from './routes/analytics.routes.js';
+import { questRoutes } from './routes/quest.routes.js';
 import { registerIdempotencyHook } from './utils/idempotency.js';
 import { AppError } from './utils/app-error.js';
 import { setupSocketHandlers } from './realtime/socket.handlers.js';
 import { startMatchingWorker } from './workers/matching.worker.js';
+import { startNegotiationWorkers } from './workers/negotiation.worker.js';
+import { startSharedRidesWorker } from './workers/shared-rides.worker.js';
 import { processExpiredSuspensions } from './services/driver-suspension.service.js';
 import { initNotificationService } from './services/notification.service.js';
 
@@ -63,8 +80,14 @@ export const prisma = new PrismaClient({
 });
 
 export const redis = new Redis(REDIS_URL, {
+  // Keep maxRetriesPerRequest: null here — this shared client's duplicate()
+  // subscriptions back the BullMQ-style matching worker pub/sub, which needs
+  // unbounded retry. API-facing Redis calls are instead guarded with
+  // commandTimeout + try/catch fail-open fallbacks (idempotency, feature
+  // flags) so a Redis outage can never hang an HTTP request (ResilienceAudit #3).
   maxRetriesPerRequest: null,
   enableReadyCheck: true,
+  commandTimeout: 5000,
 });
 
 // Parse Redis connection for BullMQ (accepts redis://host:port or redis://user:pass@host:port)
@@ -80,6 +103,7 @@ export const queues = {
   matching: new Queue('matching', { connection: BULLMQ_CONNECTION }),
   notifications: new Queue('notifications', { connection: BULLMQ_CONNECTION }),
   billing: new Queue('billing', { connection: BULLMQ_CONNECTION }),
+  negotiation: new Queue('negotiation', { connection: BULLMQ_CONNECTION }),
 };
 
 // ─── Fastify App ──────────────────────────────────────────
@@ -94,12 +118,16 @@ async function startServer() {
   await fastify.register(helmet);
   await fastify.register(cors, {
     origin: process.env.CORS_ORIGIN?.split(',') || [
-      'http://localhost:3000',  // admin-web
-      'http://localhost:3010',  // dispatcher-web
+      'http://localhost:3000',  // admin-web (default dev port)
+      'http://localhost:3010',  // dispatcher-web (default dev port)
+      'http://localhost:4000',  // admin-web (current session port)
+      'http://localhost:4001',  // dispatcher-web (current session port)
+      'http://localhost:4002',  // dispatcher-web (design-session port)
       'http://localhost:3030',  // rider-mobile (expo web)
       'http://localhost:3031',  // driver-mobile (expo web)
       'http://localhost:8081',  // rider-mobile (expo go)
       'http://localhost:8082',  // driver-mobile (expo go)
+      'http://localhost:8083',  // merchant-mobile (expo go)
     ],
     credentials: true,
   });
@@ -114,6 +142,8 @@ async function startServer() {
     max: process.env.NODE_ENV === 'production' ? 100 : 1000,
     timeWindow: '1 minute',
   });
+  // Multipart uploads (voice recordings, documents) — 25MB cap
+  await fastify.register(multipart, { limits: { fileSize: 25 * 1024 * 1024 } });
   await fastify.register(swagger, {
     openapi: {
       info: {
@@ -167,17 +197,32 @@ async function startServer() {
   await fastify.register(paymentRoutes, { prefix: '/api/v1/payments' });
   await fastify.register(promotionRoutes, { prefix: '/api/v1/promotions' });
   await fastify.register(mapsRoutes, { prefix: '/api/v1/maps' });
+  await fastify.register(googleMapsRoutes, { prefix: '/api/v1/google' });
   await fastify.register(walletRoutes, { prefix: '/api/v1/wallet' });
   await fastify.register(ratingRoutes, { prefix: '/api/v1/ratings' });
   await fastify.register(adminRoutes, { prefix: '/api/v1/admin' });
   await fastify.register(notificationRoutes, { prefix: '/api/v1/notifications' });
   await fastify.register(dispatcherRoutes, { prefix: '/api/v1/dispatcher' });
+  await fastify.register(dispatchRoutes, { prefix: '/api/v1/dispatch' });
   await fastify.register(verificationRoutes, { prefix: '/api/v1/verification' });
   await fastify.register(messagingRoutes, { prefix: '/api/v1/messages' });
   await fastify.register(supportRoutes, { prefix: '/api/v1/support' });
   await fastify.register(savedPlacesRoutes, { prefix: '/api/v1/places' });
   await fastify.register(adminExtendedRoutes, { prefix: '/api/v1/admin-ext' });
   await fastify.register(driverExtendedRoutes, { prefix: '/api/v1/drivers-ext' });
+  await fastify.register(cityRoutes, { prefix: '/api/v1/cities' });
+  await fastify.register(adminCityRoutes, { prefix: '/api/v1/admin/cities' });
+  await fastify.register(negotiationRoutes, { prefix: '/api/v1/negotiation' });
+  await fastify.register(sharedRidesRoutes, { prefix: '/api/v1' });
+  await fastify.register(deliveryRoutes, { prefix: '/api/v1/deliveries' });
+  await fastify.register(carServicesRoutes, { prefix: '/api/v1/services' });
+  await fastify.register(foodRoutes, { prefix: '/api/v1' });
+  await fastify.register(fleetRoutes, { prefix: '/api/v1' });
+  await fastify.register(communicationsRoutes, { prefix: '/api/v1' });
+  await fastify.register(loyaltyRoutes, { prefix: '/api/v1' });
+  await fastify.register(settlementRoutes, { prefix: '/api/v1' });
+  await fastify.register(analyticsRoutes, { prefix: '/api/v1' });
+  await fastify.register(questRoutes, { prefix: '/api/v1' });
 
   // --- Idempotency hook (Redis-backed, spec §26.3) ---
   registerIdempotencyHook(fastify, redis);
@@ -214,9 +259,12 @@ async function startServer() {
       origin: '*',
       methods: ['GET', 'POST'],
     },
+    // Cap inbound socket payloads (chat messages, location batches) so a
+    // single client cannot flood memory (ResilienceAudit #14).
+    maxHttpBufferSize: 1e6,
   });
   setupSocketHandlers(io, prisma, redis);
-  initNotificationService(io);
+  initNotificationService(io, redis);
   httpServer.listen(SOCKET_IO_PORT, () => {
     fastify.log.info(`🔌 Socket.IO realtime server on http://localhost:${SOCKET_IO_PORT}`);
   });
@@ -224,6 +272,12 @@ async function startServer() {
   // --- BullMQ Matching Worker ---
   startMatchingWorker(io, prisma, redis);
   fastify.log.info('🧠 Matching worker started');
+
+  // --- BullMQ Negotiation Workers (fan-out + expiry) + realtime bridge ---
+  startNegotiationWorkers(io, prisma, redis);
+
+  // --- SharedRides materialization worker (5-min tick) ---
+  startSharedRidesWorker(prisma);
 
   // --- Scheduled maintenance: auto-lift expired temporary suspensions ---
   // BusinessRules: "expired temporary suspensions are lifted automatically (cron)".
@@ -240,8 +294,22 @@ async function startServer() {
   void runSuspensionExpiry();
   const suspensionExpiryTimer = setInterval(() => void runSuspensionExpiry(), 60 * 60 * 1000);
 
+  // --- Socket.IO HTTP server error guard (ResilienceAudit #14) ---
+  // Without this, an EADDRINUSE (or any listen error) surfaces as an unhandled
+  // 'error' event and kills the process with no logging or cleanup.
+  httpServer.on('error', (err: Error) => {
+    fastify.log.error({ err }, 'Socket.IO HTTP server error');
+    if ((err as NodeJS.ErrnoException).code === 'EADDRINUSE') {
+      fastify.log.error(
+        { port: SOCKET_IO_PORT },
+        `Socket.IO port ${SOCKET_IO_PORT} already in use — shutting down cleanly`,
+      );
+      void shutdown('SOCKET_EADDRINUSE', 1);
+    }
+  });
+
   // --- Graceful Shutdown ---
-  const shutdown = async (signal: string) => {
+  const shutdown = async (signal: string, exitCode = 0) => {
     // eslint-disable-next-line no-console
     console.log(`${signal} received, shutting down gracefully...`);
     clearInterval(suspensionExpiryTimer);
@@ -249,10 +317,28 @@ async function startServer() {
     await prisma.$disconnect();
     await redis.quit();
     io.close();
-    process.exit(0);
+    process.exit(exitCode);
   };
   process.on('SIGINT', () => shutdown('SIGINT'));
   process.on('SIGTERM', () => shutdown('SIGTERM'));
+
+  // --- Process-level crash guards (ResilienceAudit #1) ---
+  // Unhandled rejections (socket handlers, fire-and-forget promises) used to
+  // crash the whole Node process. Log and keep serving — the rejection is
+  // contained and cannot corrupt shared state.
+  process.on('unhandledRejection', (reason: unknown) => {
+    fastify.log.error({ err: reason }, 'Unhandled promise rejection');
+  });
+
+  // An uncaught exception leaves the process in an undefined state: log it and
+  // shut down gracefully instead of crashing mid-request or hanging forever.
+  process.on('uncaughtException', (err: Error) => {
+    fastify.log.error({ err }, 'Uncaught exception — shutting down');
+    // Safety net: force-exit if graceful shutdown stalls (corrupted state).
+    // Note: no .unref() — this project's DOM lib types setTimeout as number.
+    setTimeout(() => process.exit(1), 5000);
+    void shutdown('UNCAUGHT_EXCEPTION', 1);
+  });
 }
 
 startServer().catch((err) => {

@@ -1,7 +1,7 @@
 'use client';
 /**
- * DP-006 Zone Management
- * View/edit surge zones, geo-fences, and restricted areas.
+ * DP-006 Zone Management (DS template: Surge Zone Editor)
+ * View/edit surge zones with multiplier control.
  */
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '@/lib/api-client';
@@ -9,27 +9,18 @@ import { api } from '@/lib/api-client';
 interface Zone {
   id: string;
   name: string;
-  type: 'SURGE' | 'GEOFENCE' | 'RESTRICTED';
+  zoneGeo: string;
   multiplier: number;
   isActive: boolean;
-  centerLat: number;
-  centerLng: number;
-  radiusMeters: number;
-  startsAt?: string;
-  endsAt?: string;
+  createdAt: string;
 }
-
-const TYPE_COLORS: Record<string, string> = {
-  SURGE: 'border-orange-500 text-orange-400',
-  GEOFENCE: 'border-blue-500 text-blue-400',
-  RESTRICTED: 'border-red-500 text-red-400',
-};
 
 export default function ZonesPage() {
   const [zones, setZones] = useState<Zone[]>([]);
   const [loading, setLoading] = useState(true);
   const [showForm, setShowForm] = useState(false);
-  const [form, setForm] = useState({ name: '', type: 'SURGE', multiplier: 1.5, centerLat: 36.7538, centerLng: 3.0588, radiusMeters: 2000 });
+  const [form, setForm] = useState({ name: '', multiplier: 1.5, zoneGeo: '{"type":"Polygon","coordinates":[[[3.04,36.74],[3.08,36.74],[3.08,36.77],[3.04,36.77],[3.04,36.74]]]}' });
+  const [saving, setSaving] = useState(false);
 
   const fetchZones = useCallback(async () => {
     try {
@@ -43,9 +34,16 @@ export default function ZonesPage() {
   useEffect(() => { fetchZones(); }, [fetchZones]);
 
   const create = async () => {
-    await api.post('/api/v1/dispatch/zones', form);
-    setShowForm(false);
-    fetchZones();
+    if (!form.name.trim()) return;
+    setSaving(true);
+    try {
+      await api.post('/api/v1/dispatch/zones', { name: form.name, zoneGeo: form.zoneGeo, multiplier: form.multiplier, isActive: true });
+      setShowForm(false);
+      setForm({ name: '', multiplier: 1.5, zoneGeo: form.zoneGeo });
+      fetchZones();
+    } catch { /* */ } finally {
+      setSaving(false);
+    }
   };
 
   const toggle = async (zone: Zone) => {
@@ -53,51 +51,82 @@ export default function ZonesPage() {
     setZones(prev => prev.map(z => z.id === zone.id ? { ...z, isActive: !z.isActive } : z));
   };
 
-  if (loading) return <div className="flex items-center justify-center h-screen text-slate-400">Loading zones...</div>;
+  const updateMultiplier = async (zone: Zone, multiplier: number) => {
+    await api.patch(`/api/v1/dispatch/zones/${zone.id}`, { multiplier });
+    setZones(prev => prev.map(z => z.id === zone.id ? { ...z, multiplier } : z));
+  };
+
+  if (loading) return <div className="flex items-center justify-center h-screen text-text-tertiary">Loading zones...</div>;
 
   return (
-    <div className="min-h-screen bg-slate-900 text-white p-6">
+    <div className="min-h-screen bg-surface-background text-text-primary p-6">
       <div className="flex justify-between items-center mb-6">
-        <h1 className="text-2xl font-bold">Zone Management</h1>
-        <button onClick={() => setShowForm(!showForm)} className="px-4 py-2 bg-blue-600 rounded text-sm hover:bg-blue-700">
+        <div>
+          <h1 className="text-2xl font-bold">Surge Zone Editor</h1>
+          <p className="text-sm text-text-tertiary mt-1">Configure demand-based pricing zones</p>
+        </div>
+        <button onClick={() => setShowForm(!showForm)} className="px-4 py-2 bg-blue-600 text-white rounded-lg text-sm font-medium hover:bg-blue-700 transition-colors">
           {showForm ? 'Cancel' : '+ New Zone'}
         </button>
       </div>
 
       {showForm && (
-        <div className="bg-slate-800 rounded-lg border border-slate-700 p-4 mb-6 grid grid-cols-3 gap-4">
-          <input className="bg-slate-700 border border-slate-600 rounded px-3 py-2 text-sm" placeholder="Zone name" value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} />
-          <select className="bg-slate-700 border border-slate-600 rounded px-3 py-2 text-sm" value={form.type} onChange={e => setForm({ ...form, type: e.target.value as Zone['type'] })}>
-            <option value="SURGE">Surge</option>
-            <option value="GEOFENCE">Geofence</option>
-            <option value="RESTRICTED">Restricted</option>
-          </select>
-          <input className="bg-slate-700 border border-slate-600 rounded px-3 py-2 text-sm" type="number" step="0.1" placeholder="Multiplier" value={form.multiplier} onChange={e => setForm({ ...form, multiplier: +e.target.value })} />
-          <input className="bg-slate-700 border border-slate-600 rounded px-3 py-2 text-sm" type="number" step="0.0001" placeholder="Lat" value={form.centerLat} onChange={e => setForm({ ...form, centerLat: +e.target.value })} />
-          <input className="bg-slate-700 border border-slate-600 rounded px-3 py-2 text-sm" type="number" step="0.0001" placeholder="Lng" value={form.centerLng} onChange={e => setForm({ ...form, centerLng: +e.target.value })} />
-          <input className="bg-slate-700 border border-slate-600 rounded px-3 py-2 text-sm" type="number" placeholder="Radius (m)" value={form.radiusMeters} onChange={e => setForm({ ...form, radiusMeters: +e.target.value })} />
-          <button onClick={create} className="col-span-3 py-2 bg-green-600 rounded text-sm hover:bg-green-700">Create Zone</button>
+        <div className="bg-surface-card rounded-xl border border-border p-5 mb-6">
+          <h3 className="text-sm font-semibold text-text-secondary mb-4">Create Surge Zone</h3>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div>
+              <label className="block text-xs text-text-tertiary mb-1">Zone name</label>
+              <input className="w-full bg-surface-input border border-border rounded-lg px-3 py-2 text-sm text-text-primary placeholder-text-tertiary focus:border-blue-500 focus:outline-none" placeholder="e.g. Downtown Core" value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} />
+            </div>
+            <div>
+              <label className="block text-xs text-text-tertiary mb-1">Multiplier: {form.multiplier.toFixed(1)}x</label>
+              <input className="w-full" type="range" min="1.0" max="5.0" step="0.1" value={form.multiplier} onChange={e => setForm({ ...form, multiplier: +e.target.value })} />
+            </div>
+            <div>
+              <label className="block text-xs text-text-tertiary mb-1">GeoJSON polygon</label>
+              <input className="w-full bg-surface-input border border-border rounded-lg px-3 py-2 text-xs text-text-primary font-mono placeholder-text-tertiary focus:border-blue-500 focus:outline-none" value={form.zoneGeo} onChange={e => setForm({ ...form, zoneGeo: e.target.value })} />
+            </div>
+          </div>
+          <button onClick={create} disabled={saving} className="mt-4 px-6 py-2 bg-emerald-600 text-white rounded-lg text-sm font-medium hover:bg-emerald-700 disabled:opacity-50 transition-colors">
+            {saving ? 'Saving...' : 'Save Zone'}
+          </button>
         </div>
       )}
 
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
         {zones.map(z => (
-          <div key={z.id} className={`rounded-lg border-l-4 bg-slate-800 p-4 ${TYPE_COLORS[z.type]}`}>
-            <div className="flex justify-between items-start">
+          <div key={z.id} className={`rounded-xl border p-5 transition-colors ${z.isActive ? 'bg-surface-card border-orange-500/50' : 'bg-surface-card/50 border-border'}`}>
+            <div className="flex justify-between items-start mb-3">
               <div>
-                <p className="font-semibold text-white">{z.name}</p>
-                <p className="text-xs text-slate-400 mt-1">{z.type} · {z.radiusMeters}m radius</p>
-                {z.type === 'SURGE' && <p className="text-sm text-orange-400 font-bold mt-1">{z.multiplier}x multiplier</p>}
+                <p className="font-semibold text-text-primary">{z.name}</p>
+                <p className="text-xs text-text-tertiary mt-0.5">Created {new Date(z.createdAt).toLocaleDateString()}</p>
               </div>
-              <button onClick={() => toggle(z)} className={`px-2 py-1 rounded text-xs ${z.isActive ? 'bg-green-900 text-green-400' : 'bg-slate-700 text-slate-400'}`}>
+              <button onClick={() => toggle(z)} className={`px-2.5 py-1 rounded-full text-xs font-medium transition-colors ${z.isActive ? 'bg-orange-500/20 text-orange-500 dark:text-orange-400 border border-orange-500/30' : 'bg-surface-input text-text-tertiary'}`}>
                 {z.isActive ? 'Active' : 'Inactive'}
               </button>
             </div>
-            <p className="text-xs text-slate-500 mt-2">{z.centerLat.toFixed(4)}, {z.centerLng.toFixed(4)}</p>
+            <div className="flex items-center gap-3">
+              <span className="text-xs text-text-tertiary">Multiplier:</span>
+              <input
+                type="number"
+                min="1.0"
+                max="5.0"
+                step="0.1"
+                value={z.multiplier}
+                onChange={e => updateMultiplier(z, +e.target.value)}
+                className="w-20 bg-surface-input border border-border rounded px-2 py-1 text-sm text-orange-500 dark:text-orange-400 font-bold text-center focus:border-orange-500 focus:outline-none"
+              />
+              <span className="text-orange-500 dark:text-orange-400 font-bold text-sm">x</span>
+            </div>
           </div>
         ))}
       </div>
-      {zones.length === 0 && <p className="text-slate-500 text-center mt-8">No zones configured.</p>}
+      {zones.length === 0 && (
+        <div className="text-center py-16">
+          <p className="text-text-tertiary text-lg">No surge zones configured</p>
+          <p className="text-text-secondary text-sm mt-1">Create a zone to enable demand-based pricing</p>
+        </div>
+      )}
     </div>
   );
 }

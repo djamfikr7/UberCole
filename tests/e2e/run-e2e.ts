@@ -217,6 +217,10 @@ async function scenarioFullRideCycle(): Promise<ScenarioResult> {
   const closeDriverSocket = () => { driverSocket?.disconnect(); driverSocket = null; };
   let resolveOffer: (offer: { tripId: string }) => void = () => {};
   const offerReceived = new Promise<{ tripId: string }>((resolve) => { resolveOffer = resolve; });
+  // Declared BEFORE the socket listener below: the offer handler may fire as soon
+  // as the socket connects (other trips offered to this driver), and referencing
+  // `tripId` before initialization would throw a Temporal Dead Zone ReferenceError.
+  let tripId = '';
 
   updateAgent(driverId, { currentAction: 'Going online...' });
   const driverOnline = await runStep(scenario, 'Driver goes ONLINE + broadcasts GPS', async () => {
@@ -231,10 +235,11 @@ async function scenarioFullRideCycle(): Promise<ScenarioResult> {
       driverSocket!.once('connect_error', (err) => { clearTimeout(t); reject(err); });
     });
 
-    // Auto-accept any incoming trip offer (real matching flow). Ignore offers for
-    // other trips (concurrent scenarios share this driver) — only accept our own.
+    // Auto-accept incoming offers for OUR trip only. Offers received before the
+    // rider creates the trip (or for other trips in concurrent scenarios) are
+    // ignored — accepting them would steal another scenario's ride.
     driverSocket.on('trip:offer', (offer: { tripId: string }) => {
-      if (tripId && offer.tripId !== tripId) return;
+      if (!tripId || offer.tripId !== tripId) return;
       updateAgent(driverId, { currentAction: `Offer ${offer.tripId.slice(0, 8)} — accepting` });
       resolveOffer(offer);
       driverSocket?.emit('trip:accept', { tripId: offer.tripId });
@@ -262,7 +267,6 @@ async function scenarioFullRideCycle(): Promise<ScenarioResult> {
 
   // Step 2: Rider requests a trip
   updateAgent(riderId, { currentAction: 'Requesting ride...' });
-  let tripId = '';
   const tripCreated = await runStep(scenario, 'Rider requests trip', async () => {
     const { status, data } = await api('POST', '/trips', {
       pickupLat: 36.7538,

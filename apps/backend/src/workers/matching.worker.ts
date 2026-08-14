@@ -121,6 +121,8 @@ export function startMatchingWorker(io: SocketIOServer, prisma: PrismaClient, re
               title: 'Driver found!',
               body: `A driver is on the way to ${trip.pickupAddress}`,
               data: { tripId, driverId: driver.userId },
+            }).catch((err) => {
+              logger.warn({ err, userId: trip.riderId, tripId }, 'RIDE_MATCHED notification failed');
             });
             // Persistent notification to driver
             void notifyUser(prisma, driver.userId, {
@@ -128,6 +130,8 @@ export function startMatchingWorker(io: SocketIOServer, prisma: PrismaClient, re
               title: 'New trip assigned',
               body: `Pickup: ${trip.pickupAddress}`,
               data: { tripId },
+            }).catch((err) => {
+              logger.warn({ err, userId: driver.userId, tripId }, 'TRIP_ASSIGNED notification failed');
             });
           }
 
@@ -237,6 +241,8 @@ async function markNoDriverFound(prisma: PrismaClient, io: SocketIOServer, redis
         title: 'No drivers available',
         body: 'We couldn\u2019t find a driver nearby. Please try again in a few minutes.',
         data: { tripId },
+      }).catch((err) => {
+        logger.warn({ err, userId: trip.riderId, tripId }, 'NO_DRIVER_FOUND notification failed');
       });
     }
   }

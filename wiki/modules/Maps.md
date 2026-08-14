@@ -144,3 +144,13 @@ See [[../../RiskRegister]] — entity-specific risks documented inline.
 - [[../../APIStandards]]
 - [[Trips]]
 - [[Pricing]]
+
+### 2026-08-11 — Polyline race fix (web stub + dispatcher)
+The route polyline could silently disappear: the layer was registered with
+`map.once('load', apply)` when the style was still loading, but effect re-runs
+(after a location refinement re-set the route array identity) could land after
+'load' had already fired — so `apply` never ran again. Fix: idempotent
+remove+re-add draw, an immediate attempt, and a `once('load')` + 300ms poll
+fallback (15s cap) in both `packages/ui`'s `<Polyline>` and the dispatcher's
+`drawLine`. Verified in browser: source `rnm-polyline-*-source` + layer exist
+after tap-to-place and after the search→itinerary flow, line pixels confirmed.

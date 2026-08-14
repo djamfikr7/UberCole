@@ -1,3 +1,79 @@
+/**
+ * Global stylesheet — NativeWind/Tailwind directives + Design System v2 tokens.
+ * Token block is the canonical copy of packages/ui/src/theme/tokens.css:
+ * if you change tokens, update packages/ui/src/theme/tokens.css FIRST, then
+ * regenerate this block (all apps share the same values).
+ */
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+/* ── Design System v2 tokens (canonical: packages/ui/src/theme/tokens.css) ── */
+:root {
+  /* Brand (same in both themes — sky works on light & dark) */
+  --brand-primary: #0EA5E9;
+  --brand-primary-dark: #0284C7;
+  --brand-secondary: #10B981;
+  --brand-accent: #F59E0B;
+  --brand-danger: #EF4444;
+  --brand-purple: #8B5CF6;
+
+  /* Surfaces */
+  --surface-background: #F8FAFC;
+  --surface-card: #FFFFFF;
+  --surface-elevated: #FFFFFF;
+  --surface-input: #F1F5F9;
+  --surface-overlay: rgba(15, 23, 42, 0.5);
+
+  /* Text */
+  --text-primary: #0F172A;
+  --text-secondary: #475569;
+  --text-tertiary: #94A3B8;
+  --text-inverse: #FFFFFF;
+  --text-disabled: #CBD5E1;
+
+  /* Borders / focus / errors */
+  --border-default: #E2E8F0;
+  --border-focus: #0EA5E9;
+  --border-error: #EF4444;
+
+  /* Status */
+  --status-success: #10B981;
+  --status-warning: #F59E0B;
+  --status-info: #0EA5E9;
+  --status-danger: #EF4444;
+
+  /* Map */
+  --map-bg: #E8EAEC;
+  --map-route: #0EA5E9;
+  --map-route-completed: #CBD5E1;
+  --map-driver-pin: #10B981;
+  --map-rider-pin: #0EA5E9;
+  --map-destination-pin: #EF4444;
+}
+
+.dark {
+  /* Surfaces (slate ramp) */
+  --surface-background: #0F172A;
+  --surface-card: #1E293B;
+  --surface-elevated: #334155;
+  --surface-input: #1E293B;
+  --surface-overlay: rgba(0, 0, 0, 0.7);
+
+  /* Text (light-on-dark) */
+  --text-primary: #F1F5F9;
+  --text-secondary: #CBD5E1;
+  --text-tertiary: #94A3B8;
+  --text-inverse: #0F172A;
+  --text-disabled: #64748B;
+
+  /* Borders */
+  --border-default: #334155;
+  --border-focus: #38BDF8;
+  --border-error: #F87171;
+
+  /* Map */
+  --map-bg: #0F172A;
+  --map-route-completed: #334155;
+}

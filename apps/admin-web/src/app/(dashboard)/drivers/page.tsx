@@ -1,32 +1,179 @@
 'use client';
 
-import { useState, useMemo } from 'react';
+import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { Search, Car, Star, CheckCircle2 } from 'lucide-react';
 import { api } from '@/lib/api-client';
+import { Table, THead, TBody, TR, TH, TD } from '@/components/ui/table';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Card } from '@/components/ui/card';
+import { Pagination } from '@/components/ui/pagination';
+import { EmptyState, TableSkeleton } from '@/components/ui/state-views';
+import { DriverDetailDrawer } from '@/components/driver-detail-drawer';
+import { cn } from '@/lib/cn';
 
-interface Doc {
-  id: string; type: string; status: string; fileUrl: string;
-  reviewedBy?: string; reviewedAt?: string; expiryDate?: string;
+/**
+ * Drivers — 1785334944.png (List View + Detail Drawer) + approval queue.
+ * Tabs: All Drivers | Pending Approval | Suspended.
+ */
+
+type Tab = 'all' | 'pending' | 'suspended';
+
+interface DriverRow {
+  id: string;
+  status: string;
+  ratingAvg: number;
+  totalTrips: number;
+  user: { fullName: string; phone: string; email: string };
+  activeVehicle: { make: string; model: string; year: number; plateNumber: string; type: string } | null;
+  documents: { id: string; type: string; status: string }[];
 }
-interface Vehicle {
-  id: string; make: string; model: string; year: number; plateNumber: string;
-  type: string; status: string;
+
+interface DriversResponse {
+  drivers: DriverRow[];
+  pagination: { page: number; limit: number; total: number; pages: number };
 }
+
 interface PendingDriver {
   id: string;
-  user: { fullName: string; phone: string; email: string; avatarUrl?: string };
+  user: { fullName: string; phone: string; email: string };
   status: string;
-  documents: Doc[];
-  vehicles: Vehicle[];
+  documents: { id: string; type: string; status: string; fileUrl: string }[];
+  vehicles: { id: string; make: string; model: string; year: number; plateNumber: string; type: string; status: string }[];
 }
 
-export default function DriversApprovalPage() {
-  const qc = useQueryClient();
-  const [driversFilter] = useState<'pending' | 'all'>('pending');
-  void driversFilter;
+function statusVariant(s: string): 'success' | 'info' | 'danger' | 'warning' | 'neutral' {
+  if (s === 'ONLINE') return 'success';
+  if (s === 'ON_TRIP') return 'info';
+  if (s.startsWith('SUSPENDED')) return 'danger';
+  if (s === 'PENDING') return 'warning';
+  return 'neutral';
+}
 
+export default function DriversPage() {
+  const [tab, setTab] = useState<Tab>('all');
+
+  return (
+    <div className="space-y-4 p-6">
+      <div>
+        <h1 className="text-2xl font-bold">Drivers</h1>
+        <p className="mt-1 text-sm text-slate-500">Directory, approvals, and suspensions</p>
+      </div>
+
+      {/* Tabs */}
+      <div className="flex gap-1 rounded-lg border border-slate-200 bg-white p-1 dark:border-slate-700 dark:bg-slate-800 w-fit">
+        {([
+          ['all', 'All Drivers'],
+          ['pending', 'Pending Approval'],
+          ['suspended', 'Suspended'],
+        ] as [Tab, string][]).map(([key, label]) => (
+          <button
+            key={key}
+            onClick={() => setTab(key)}
+            className={cn(
+              'rounded-md px-4 py-1.5 text-sm font-medium transition-colors',
+              tab === key
+                ? 'bg-slate-900 text-white dark:bg-sky-500'
+                : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-700'
+            )}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {tab === 'all' && <AllDriversTab />}
+      {tab === 'pending' && <PendingTab />}
+      {tab === 'suspended' && <SuspendedTab />}
+    </div>
+  );
+}
+
+// ─── All Drivers ─────────────────────────────────────────────
+function AllDriversTab() {
+  const [page, setPage] = useState(1);
+  const [search, setSearch] = useState('');
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+
+  const { data, isLoading } = useQuery({
+    queryKey: ['admin-drivers', page, search],
+    queryFn: () => {
+      const qs = new URLSearchParams({ page: String(page), limit: '20' });
+      if (search) qs.set('q', search);
+      return api.get<DriversResponse>(`/api/v1/admin/drivers?${qs}`);
+    },
+  });
+
+  return (
+    <>
+      <div className="relative w-72">
+        <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+        <Input value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} placeholder="Search drivers…" className="pl-9" />
+      </div>
+
+      <div className="rounded-lg border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-800/40">
+        {isLoading ? (
+          <TableSkeleton rows={6} cols={6} />
+        ) : !data || data.drivers.length === 0 ? (
+          <EmptyState icon={<Car size={26} />} title="No drivers found" description={search ? `No matches for “${search}”.` : 'No driver accounts yet.'} />
+        ) : (
+          <div className="p-4">
+            <Table>
+              <THead>
+                <TR><TH>Driver</TH><TH>Status</TH><TH>Vehicle</TH><TH>Rating</TH><TH>Trips</TH><TH>Docs</TH></TR>
+              </THead>
+              <TBody>
+                {data.drivers.map((d) => (
+                  <TR key={d.id} className="cursor-pointer" onClick={() => setSelectedId(d.id)}>
+                    <TD>
+                      <div className="flex items-center gap-3">
+                        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-xs font-bold text-emerald-600 dark:bg-emerald-900/40 dark:text-emerald-400">
+                          {d.user.fullName.charAt(0)}
+                        </div>
+                        <div className="min-w-0">
+                          <p className="font-medium">{d.user.fullName}</p>
+                          <p className="truncate text-xs text-slate-400">{d.user.phone}</p>
+                        </div>
+                      </div>
+                    </TD>
+                    <TD><Badge variant={statusVariant(d.status)}>{d.status.replace(/_/g, ' ')}</Badge></TD>
+                    <TD className="text-sm text-slate-500">
+                      {d.activeVehicle ? `${d.activeVehicle.year} ${d.activeVehicle.make} ${d.activeVehicle.model}` : '—'}
+                    </TD>
+                    <TD>
+                      <span className="flex items-center gap-1 text-sm font-medium">
+                        {d.ratingAvg.toFixed(1)} <Star size={13} className="text-amber-400" />
+                      </span>
+                    </TD>
+                    <TD className="text-sm text-slate-500">{d.totalTrips}</TD>
+                    <TD>
+                      {d.documents.length > 0 ? (
+                        <Badge variant={d.documents.some((doc) => doc.status === 'PENDING') ? 'warning' : 'success'}>
+                          {d.documents.length} docs
+                        </Badge>
+                      ) : (
+                        <Badge variant="neutral">none</Badge>
+                      )}
+                    </TD>
+                  </TR>
+                ))}
+              </TBody>
+            </Table>
+            <Pagination page={data.pagination.page} pages={data.pagination.pages} onPageChange={setPage} />
+          </div>
+        )}
+      </div>
+
+      <DriverDetailDrawer driverId={selectedId} onClose={() => setSelectedId(null)} />
+    </>
+  );
+}
+
+// ─── Pending Approval ────────────────────────────────────────
+function PendingTab() {
+  const qc = useQueryClient();
   const { data, isLoading } = useQuery({
     queryKey: ['drivers-pending'],
     queryFn: () => api.get<{ drivers: PendingDriver[] }>('/api/v1/admin/drivers/pending'),
@@ -39,77 +186,66 @@ export default function DriversApprovalPage() {
   });
 
   const drivers = data?.drivers ?? [];
-  const sorted = useMemo(() => {
-    return [...drivers].sort((a, b) => b.id.localeCompare(a.id));
-  }, [drivers]);
+
+  if (isLoading) return <TableSkeleton rows={4} cols={4} />;
+
+  if (drivers.length === 0) {
+    return (
+      <EmptyState
+        icon={<CheckCircle2 size={26} className="text-emerald-500" />}
+        title="All caught up"
+        description="No drivers awaiting approval."
+        className="rounded-lg border border-dashed border-slate-300 bg-white dark:border-slate-600 dark:bg-slate-800/40"
+      />
+    );
+  }
 
   return (
-    <div>
-      <header className="flex items-center justify-between mb-4">
-        <h1 className="text-2xl font-bold">Driver Approval</h1>
-        <div className="text-sm text-slate-500">{sorted.length} drivers awaiting review</div>
-      </header>
-
-      {isLoading && <p>Loading…</p>}
-
-      {!isLoading && sorted.length === 0 && (
-        <div className="rounded-lg border border-dashed border-slate-300 p-12 text-center text-slate-500">
-          ✓ All caught up — no drivers awaiting approval.
-        </div>
-      )}
-
-      {sorted.map((driver) => {
-        const pendingDocs = driver.documents.filter((d) => d.status === 'PENDING');
+    <div className="space-y-4">
+      {drivers.map((driver) => {
         const hasAllDocs = driver.documents.length > 0;
         const hasVehicle = driver.vehicles.length > 0;
-
         return (
-          <article key={driver.id} className="bg-white dark:bg-slate-800 rounded-lg border border-slate-200 dark:border-slate-700 p-4 mb-4">
+          <Card key={driver.id} className="p-4">
             <header className="flex items-center justify-between">
               <div>
                 <h2 className="font-semibold">{driver.user.fullName}</h2>
                 <p className="text-sm text-slate-500">{driver.user.email} · {driver.user.phone}</p>
               </div>
-              <Badge variant={driver.status === 'ONLINE' ? 'success' : 'neutral'}>{driver.status}</Badge>
+              <Badge variant="warning">PENDING</Badge>
             </header>
 
-            <section className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-4">
+            <section className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2">
               <div>
-                <h3 className="text-sm font-semibold text-slate-500 mb-2">Documents ({pendingDocs.length} pending)</h3>
+                <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">
+                  Documents ({driver.documents.filter((d) => d.status === 'PENDING').length} pending)
+                </h3>
+                {driver.documents.length === 0 && <p className="text-sm text-slate-400">None uploaded</p>}
                 {driver.documents.map((doc) => (
-                  <div key={doc.id} className="flex items-center justify-between text-sm py-1">
-                    <a href={doc.fileUrl} target="_blank" rel="noreferrer" className="text-sky-600 hover:underline">
-                      {doc.type}
-                    </a>
-                    <Badge variant={doc.status === 'PENDING' ? 'warning' : doc.status === 'APPROVED' ? 'success' : 'danger'}>
-                      {doc.status}
-                    </Badge>
+                  <div key={doc.id} className="flex items-center justify-between py-1 text-sm">
+                    <a href={doc.fileUrl} target="_blank" rel="noreferrer" className="text-sky-600 hover:underline dark:text-sky-400">{doc.type}</a>
+                    <Badge variant={doc.status === 'PENDING' ? 'warning' : doc.status === 'APPROVED' ? 'success' : 'danger'}>{doc.status}</Badge>
                   </div>
                 ))}
               </div>
               <div>
-                <h3 className="text-sm font-semibold text-slate-500 mb-2">Vehicles ({driver.vehicles.length})</h3>
+                <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">Vehicles ({driver.vehicles.length})</h3>
+                {driver.vehicles.length === 0 && <p className="text-sm text-slate-400">None registered</p>}
                 {driver.vehicles.map((v) => (
-                  <div key={v.id} className="text-sm py-1">
-                    {v.year} {v.make} {v.model} · <code className="text-xs">{v.plateNumber}</code>
+                  <div key={v.id} className="py-1 text-sm">
+                    {v.year} {v.make} {v.model} · <code className="text-xs">{v.plateNumber}</code>{' '}
                     <Badge variant={v.status === 'ACTIVE' ? 'success' : 'warning'}>{v.type}</Badge>
                   </div>
                 ))}
               </div>
             </section>
 
-            <footer className="mt-4 pt-3 border-t border-slate-200 dark:border-slate-700 flex gap-2 justify-end">
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => approve.mutate({ id: driver.id, approved: false, reason: 'Documents insufficient' })}
-                disabled={approve.isPending}
-              >
+            <footer className="mt-4 flex justify-end gap-2 border-t border-slate-200 pt-3 dark:border-slate-700">
+              <Button size="sm" variant="outline" onClick={() => approve.mutate({ id: driver.id, approved: false, reason: 'Documents insufficient' })} disabled={approve.isPending}>
                 Reject
               </Button>
               <Button
                 size="sm"
-                variant="primary"
                 onClick={() => approve.mutate({ id: driver.id, approved: true })}
                 disabled={approve.isPending || !hasAllDocs || !hasVehicle}
                 title={!hasAllDocs ? 'No documents uploaded' : !hasVehicle ? 'No vehicle' : 'Approve'}
@@ -117,9 +253,79 @@ export default function DriversApprovalPage() {
                 Approve
               </Button>
             </footer>
-          </article>
+          </Card>
         );
       })}
     </div>
+  );
+}
+
+// ─── Suspended ───────────────────────────────────────────────
+function SuspendedTab() {
+  const qc = useQueryClient();
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+
+  const { data, isLoading } = useQuery({
+    queryKey: ['drivers-suspended'],
+    queryFn: () => api.get<{ drivers: (DriverRow & { suspensions: { id: string; reason: string; type: string; startedAt: string }[] })[] }>('/api/v1/admin/drivers/suspended'),
+  });
+
+  const lift = useMutation({
+    mutationFn: (id: string) => api.post(`/api/v1/admin/drivers/${id}/lift-suspension`),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['drivers-suspended'] });
+      qc.invalidateQueries({ queryKey: ['admin-drivers'] });
+    },
+  });
+
+  const drivers = data?.drivers ?? [];
+
+  if (isLoading) return <TableSkeleton rows={4} cols={5} />;
+
+  if (drivers.length === 0) {
+    return (
+      <EmptyState
+        icon={<CheckCircle2 size={26} className="text-emerald-500" />}
+        title="No suspended drivers"
+        description="Nothing to review here."
+        className="rounded-lg border border-dashed border-slate-300 bg-white dark:border-slate-600 dark:bg-slate-800/40"
+      />
+    );
+  }
+
+  return (
+    <>
+      <div className="rounded-lg border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-800/40">
+        <div className="p-4">
+          <Table>
+            <THead>
+              <TR><TH>Driver</TH><TH>Status</TH><TH>Reason</TH><TH>Since</TH><TH /></TR>
+            </THead>
+            <TBody>
+              {drivers.map((d) => (
+                <TR key={d.id} className="cursor-pointer" onClick={() => setSelectedId(d.id)}>
+                  <TD className="font-medium">{d.user.fullName}</TD>
+                  <TD><Badge variant="danger">{d.status.replace(/_/g, ' ')}</Badge></TD>
+                  <TD className="max-w-xs truncate text-sm text-slate-500">{d.suspensions[0]?.reason ?? '—'}</TD>
+                  <TD className="text-xs text-slate-500">{d.suspensions[0] ? new Date(d.suspensions[0].startedAt).toLocaleDateString() : '—'}</TD>
+                  <TD>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={(e) => { e.stopPropagation(); lift.mutate(d.id); }}
+                      disabled={lift.isPending}
+                    >
+                      Lift
+                    </Button>
+                  </TD>
+                </TR>
+              ))}
+            </TBody>
+          </Table>
+        </div>
+      </div>
+
+      <DriverDetailDrawer driverId={selectedId} onClose={() => setSelectedId(null)} />
+    </>
   );
 }

@@ -31,6 +31,8 @@ export interface FareEstimateInput {
   vehicleType: VehicleType;
   /** Rider's trip count — surge is disabled for first 3 trips. */
   riderTripCount?: number;
+  /** Tier benefit (P04): % off the booking fee (0-50). */
+  bookingFeeDiscountPct?: number;
   /** Optional Redis instance for dynamic supply/demand surge. */
   redis?: Redis | null;
 }
@@ -198,7 +200,9 @@ export async function calculateFareEstimate(
   const perKmRate = pricing ? Number(pricing.perKmRate) : 0.85;
   const perMinRate = pricing ? Number(pricing.perMinRate) : 0.18;
   const minFare = pricing ? Number(pricing.minFare) : 3.0;
-  const bookingFee = pricing ? Number(pricing.bookingFee) : 1.0;
+  const bookingFeeBase = pricing ? Number(pricing.bookingFee) : 1.0;
+  // Tier privilege: percentage off the booking fee (feeReductionPct)
+  const bookingFee = round2(bookingFeeBase * (1 - (input.bookingFeeDiscountPct ?? 0) / 100));
 
   const distanceFare = distanceKm * perKmRate;
   const timeFare = timeMin * perMinRate;
@@ -283,6 +287,31 @@ export async function calculateFareEstimate(
     minFare: round2(minFare),
     currency: 'USD',
     breakdown,
+  };
+}
+
+// ─── Negotiation floor (inDrive-style fare bargaining) ─────
+
+/**
+ * Floor factor for negotiable pricing (CompetitiveFeatures §3): riders may
+ * not offer below this fraction of the algorithmic fare, so bargaining
+ * can't sink fares below cost. Configurable per city later (admin).
+ */
+export const NEGOTIATION_FLOOR_FACTOR = 0.7;
+
+/**
+ * Computes the system floor for a negotiable-pricing offer:
+ * floor = NEGOTIATION_FLOOR_FACTOR × algorithmic fare (surge included).
+ * Returns both so the client can show the rider the market price vs floor.
+ */
+export async function computeNegotiationFloor(
+  prisma: PrismaClient,
+  input: FareEstimateInput,
+): Promise<{ floorAmount: number; algorithmicFare: number }> {
+  const fare = await calculateFareEstimate(prisma, input);
+  return {
+    floorAmount: round2(fare.fareEstimate * NEGOTIATION_FLOOR_FACTOR),
+    algorithmicFare: fare.fareEstimate,
   };
 }
 

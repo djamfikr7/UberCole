@@ -7,6 +7,7 @@
 
 import { useState } from 'react';
 import { View, Text, TextInput, TouchableOpacity, ScrollView, ActivityIndicator, StyleSheet } from 'react-native';
+import { useI18n } from '@ubercole/shared';
 import { apiRequest } from '../../lib/api-client';
 
 interface FareLineItem {
@@ -30,10 +31,11 @@ const VEHICLE_TYPES = ['ECONOMY', 'COMFORT', 'PREMIUM', 'XL', 'LUX', 'BIKE'] as 
 type VehicleType = typeof VEHICLE_TYPES[number];
 
 export default function FareEstimateScreen() {
-  const [pickupLat, setPickupLat] = useState('40.7128');
-  const [pickupLng, setPickupLng] = useState('-74.0060');
-  const [destLat, setDestLat] = useState('40.7500');
-  const [destLng, setDestLng] = useState('-73.9700');
+  const { t } = useI18n();
+  const [pickupLat, setPickupLat] = useState('36.7538');
+  const [pickupLng, setPickupLng] = useState('3.0588');
+  const [destLat, setDestLat] = useState('36.7739');
+  const [destLng, setDestLng] = useState('3.0886');
   const [vehicleType, setVehicleType] = useState<VehicleType>('ECONOMY');
   const [result, setResult] = useState<FareEstimateResult | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -64,21 +66,21 @@ export default function FareEstimateScreen() {
 
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
-      <Text style={styles.title}>Fare Estimate</Text>
+      <Text style={styles.title}>{t('ride.breakdown')}</Text>
 
-      <Text style={styles.label}>Pickup Latitude</Text>
+      <Text style={styles.label}>{t('ride.pickupLat')}</Text>
       <TextInput style={styles.input} value={pickupLat} onChangeText={setPickupLat} keyboardType="numeric" />
 
-      <Text style={styles.label}>Pickup Longitude</Text>
+      <Text style={styles.label}>{t('ride.pickupLng')}</Text>
       <TextInput style={styles.input} value={pickupLng} onChangeText={setPickupLng} keyboardType="numeric" />
 
-      <Text style={styles.label}>Destination Latitude</Text>
+      <Text style={styles.label}>{t('ride.destLat')}</Text>
       <TextInput style={styles.input} value={destLat} onChangeText={setDestLat} keyboardType="numeric" />
 
-      <Text style={styles.label}>Destination Longitude</Text>
+      <Text style={styles.label}>{t('ride.destLng')}</Text>
       <TextInput style={styles.input} value={destLng} onChangeText={setDestLng} keyboardType="numeric" />
 
-      <Text style={styles.label}>Vehicle Type</Text>
+      <Text style={styles.label}>{t('ride.vehicleType')}</Text>
       <View style={styles.pickerRow}>
         {VEHICLE_TYPES.map((vt) => (
           <TouchableOpacity
@@ -92,7 +94,7 @@ export default function FareEstimateScreen() {
       </View>
 
       <TouchableOpacity style={styles.button} onPress={getEstimate} disabled={loading}>
-        {loading ? <ActivityIndicator color="#fff" /> : <Text style={styles.buttonText}>Get Estimate</Text>}
+        {loading ? <ActivityIndicator color="#fff" /> : <Text style={styles.buttonText}>{t('ride.getEstimate')}</Text>}
       </TouchableOpacity>
 
       {error !== null && <Text style={styles.error}>{error}</Text>}
@@ -109,7 +111,7 @@ export default function FareEstimateScreen() {
             {(result.distanceMeters / 1000).toFixed(2)} km · ~{Math.round(result.estimatedDurationSec / 60)} min
           </Text>
 
-          <Text style={styles.breakdownTitle}>Breakdown</Text>
+          <Text style={styles.breakdownTitle}>{t('ride.breakdown')}</Text>
           {result.breakdown.map((item, i) => (
             <View key={i} style={styles.breakdownRow}>
               <Text style={styles.breakdownLabel}>{item.label}</Text>

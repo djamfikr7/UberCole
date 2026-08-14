@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '@/lib/api-client';
 import { Card } from '@/components/ui/card';
-import { Badge } from '@/components/ui/badge';
+import { Badge, type Variant } from '@/components/ui/badge';
 import { Users, Car, MapPin, DollarSign, Star, Wallet, TrendingUp, Activity } from 'lucide-react';
 
 interface AnalyticsResponse {
@@ -217,13 +217,13 @@ export default function AnalyticsPage() {
               ) : (
                 <div className="space-y-2">
                   {breakdowns?.tripStatuses.map((t) => {
-                    const variant = t.status === 'COMPLETED' ? 'success'
+                    const variant: Variant = t.status === 'COMPLETED' ? 'success'
                       : t.status === 'CANCELLED' ? 'danger'
                       : t.status === 'NO_DRIVER_FOUND' ? 'danger'
                       : 'neutral';
                     return (
                       <div key={t.status} className="flex items-center justify-between text-sm">
-                        <Badge variant={variant as any}>{t.status}</Badge>
+                        <Badge variant={variant}>{t.status}</Badge>
                         <span className="text-slate-600 dark:text-slate-300">{t.count}</span>
                       </div>
                     );

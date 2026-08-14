@@ -173,11 +173,11 @@ export function UserDetailDrawer({ userId, onClose }: { userId: string | null; o
             {/* Recent trips */}
             <div>
               <h4 className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">Recent Trips</h4>
-              {data!.recentTrips.length === 0 ? (
+              {data?.recentTrips.length === 0 ? (
                 <p className="text-sm text-slate-400">No trips yet</p>
               ) : (
                 <ul className="space-y-2">
-                  {data!.recentTrips.slice(0, 6).map((t) => (
+                  {data?.recentTrips.slice(0, 6).map((t) => (
                     <li key={t.id} className="rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-slate-700">
                       <div className="flex items-center justify-between gap-2">
                         <span className="truncate text-slate-600 dark:text-slate-300">

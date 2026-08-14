@@ -14,7 +14,7 @@ import { useCallback, useState } from 'react';
 import { View, Text, TextInput, TouchableOpacity, ScrollView, ActivityIndicator, RefreshControl } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
-import { useI18n, formatCurrency, getLocale } from '@ubercole/shared';
+import { useI18n } from '@ubercole/shared';
 import { api } from '../../lib/api-client';
 
 interface Earnings {

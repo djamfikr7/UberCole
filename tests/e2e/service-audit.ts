@@ -44,7 +44,7 @@ function probeHttp(probe: HealthProbe, timeoutMs: number, attempts = 2): Promise
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), timeoutMs);
       const started = performance.now();
-      fetch(url, { method, headers, signal: controller.signal, body: method === 'POST' ? '{}' : undefined })
+      fetch(url, { method, headers, signal: controller.signal, body: method === 'POST' ? '{}' : null })
         .then(async (res) => {
           const latency = Math.round(performance.now() - started);
           if (probe.expectUnauthorized) {

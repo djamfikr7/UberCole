@@ -7,6 +7,7 @@ import { FastifyInstance, FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
 import { applySuspension, liftSuspension, getDriverPerformance } from '../services/driver-suspension.service.js';
 import { notifyUser } from '../services/notification.service.js';
+import { AppError } from '../utils/app-error.js';
 
 const approveDriverSchema = z.object({
   approved: z.boolean(),
@@ -987,7 +988,7 @@ export const adminRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
   fastify.delete('/ratings/:id', { preHandler: [authorize(['ADMIN'])] }, async (request, reply) => {
     const { id } = request.params as { id: string };
     await prisma.rating.delete({ where: { id } }).catch(() => {
-      throw new (require('../utils/app-error.js').AppError)('NOT_FOUND', 'Rating not found', 404);
+      throw new AppError({ code: 'NOT_FOUND', message: 'Rating not found', statusCode: 404 });
     });
     return reply.send({ deleted: true });
   });

@@ -17,7 +17,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
+
 import { useI18n } from '@ubercole/shared';
 import { apiRequest } from '../../lib/api-client';
 

@@ -83,7 +83,7 @@ interface MerchantOrder {
 }
 
 export default function HomeScreen() {
-  const { t, locale, formatCurrency } = useI18n();
+  const { t, formatCurrency } = useI18n();
   const pickup = useTripStore((s) => s.pickup);
   const dropoff = useTripStore((s) => s.dropoff);
   const currentTrip = useTripStore((s) => s.currentTrip);

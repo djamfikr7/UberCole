@@ -122,7 +122,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 
     // JSON parse guard — a non-JSON body on a 2xx is a protocol violation;
     // on an error response fall back to the HTTP error below.
-    let json: any = {};
+    let json: { error?: { code?: string; message?: string; details?: unknown }; data?: unknown } = {};
     const text = await res.text();
     if (text) {
       try {

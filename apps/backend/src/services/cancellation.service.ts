@@ -57,7 +57,7 @@ export async function evaluateCancellation(
 
   // After grace period — fee applies
   let feeAmount = CANCELLATION_FEE;
-  let driverCompensation = DRIVER_COMPENSATION;
+  const driverCompensation = DRIVER_COMPENSATION;
 
   // Check repeat offender (rider only)
   let isRepeatOffender = false;

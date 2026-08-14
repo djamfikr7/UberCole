@@ -40,7 +40,7 @@ async function api(method: string, path: string, token?: string, body?: unknown)
   const res = await fetch(`${API}${path}`, {
     method,
     headers,
-    body: body !== undefined ? JSON.stringify(body) : undefined,
+    body: body !== undefined ? JSON.stringify(body) : null,
   });
   const json = await res.json().catch(() => ({}));
   return { status: res.status, json };

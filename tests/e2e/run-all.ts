@@ -21,6 +21,7 @@
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn, type ChildProcess } from 'node:child_process';
+import { mkdirSync, createWriteStream } from 'node:fs';
 import { ALL_SERVICES, VERTICAL_SERVICES } from './service-registry.js';
 import { auditAll, auditSummary, type AuditEntry } from './service-audit.js';
 import { startPreviewServer, type PreviewHandle } from './preview-server.js';
@@ -53,7 +54,7 @@ async function handoffPreview() {
 }
 // ─── Logging ──────────────────────────────────────────────────
 const t = () => new Date().toISOString().slice(11, 19);
-function log(msg: string, level = 'info') {
+function log(msg: string, _level = 'info') {
   const line = `[${t()}] ${msg}`;
   console.log(line);
   broadcast({ type: 'log', msg: line, ts: new Date().toISOString() });
@@ -68,14 +69,13 @@ interface SuiteResult { name: string; status: 'pass' | 'fail'; detail: string; c
 
 function runSuite(name: string, cmd: string[], args: string[], cwd: string, logFile: string, opts?: { keepAlive?: boolean; waitFor?: RegExp; timeoutMs?: number }): Promise<SuiteResult> {
   return new Promise((resolve) => {
-    const fs = require('node:fs');
-    fs.mkdirSync(REPORT_DIR, { recursive: true });
-    const stream = fs.createWriteStream(logFile, { flags: 'a' });
+    mkdirSync(REPORT_DIR, { recursive: true });
+    const stream = createWriteStream(logFile, { flags: 'a' });
     const started = Date.now();
     log(`▶ ${name}`);
     stream.write(`${new Date().toISOString()} — START ${name}\n`);
 
-    const child: ChildProcess = spawn(cmd[0], [...cmd.slice(1), ...args], { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child: ChildProcess = spawn(cmd[0] ?? '', [...cmd.slice(1), ...args], { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '';
     const sink = (chunk: Buffer) => {
       const text = chunk.toString();
@@ -85,8 +85,8 @@ function runSuite(name: string, cmd: string[], args: string[], cwd: string, logF
         // mark done early but let the child finish naturally
       }
     };
-    child.stdout.on('data', sink);
-    child.stderr.on('data', sink);
+    child.stdout?.on('data', sink);
+    child.stderr?.on('data', sink);
 
     const finish = (code: number) => {
       const ms = Date.now() - started;
@@ -105,7 +105,7 @@ function runSuite(name: string, cmd: string[], args: string[], cwd: string, logF
           clearInterval(markerTimer);
           const ms = Date.now() - started;
           const m = out.match(/Scenarios: (\d+) passed, (\d+) failed/);
-          const failed = m ? parseInt(m[2], 10) : -1;
+          const failed = m ? parseInt(m[2] ?? '0', 10) : -1;
           const status: SuiteResult['status'] = failed === 0 ? 'pass' : 'fail';
           stream.write(`${new Date().toISOString()} — READY ${name} (${m?.[0] ?? ''})\n`);
           log(`  ${status === 'pass' ? '✅' : '❌'} ${name} — ${m?.[0] ?? 'summary missing'} (${(ms / 1000).toFixed(1)}s), dashboard stays live`);
@@ -158,7 +158,7 @@ function validateCoverage(suiteResults: SuiteResult[], audit: AuditEntry[]) {
   for (const svc of VERTICAL_SERVICES) {
     const refOk = (ref: string) => {
       if (ref === 'probe') return auditUp.has(svc.id);
-      const suite = ref.split(':')[0];
+      const suite = ref.split(':')[0] ?? '';
       if (['unit', 'all-in-one', 'run-e2e', 'playwright', 'gap'].includes(suite)) return passed.has(suite);
       return false;
     };
@@ -182,7 +182,7 @@ async function main() {
   console.log('║  UberCole — Run All Tests (Service Discovery · Audit · E2E)  ║');
   console.log('╚═══════════════════════════════════════════════════════════════╝\n');
   log(`Discovered ${ALL_SERVICES.length} services — ${VERTICAL_SERVICES.length} vertical, ${ALL_SERVICES.length - VERTICAL_SERVICES.length} horizontal`);
-  await startPreviewServer();
+  await startLivePreview();
 
   // ─── 1. AUDIT ───────────────────────────────────────────────
   phase('auditing services');

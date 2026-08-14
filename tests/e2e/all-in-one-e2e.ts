@@ -29,7 +29,6 @@
 import { io } from 'socket.io-client';
 import { PrismaClient } from '@prisma/client';
 import Redis from 'ioredis';
-import argon2 from 'argon2';
 
 const API = 'http://localhost:3001/api/v1';
 const SOCKET = 'http://localhost:3002';
@@ -62,7 +61,7 @@ async function api(method: string, path: string, token?: string, body?: unknown)
     const res = await fetch(`${API}${path}`, {
       method,
       headers,
-      body: body !== undefined ? JSON.stringify(body) : undefined,
+      body: body !== undefined ? JSON.stringify(body) : null,
     });
     const json = await res.json().catch(() => ({}));
     if (res.status >= 400) totalErrors++;
@@ -78,7 +77,7 @@ const login = async (email: string, pw: string) => {
 const p95 = (arr: number[]) => {
   if (arr.length === 0) return 0;
   const sorted = [...arr].sort((a, b) => a - b);
-  return Math.round(sorted[Math.floor(sorted.length * 0.95)] * 10) / 10;
+  return Math.round((sorted[Math.floor(sorted.length * 0.95)] ?? 0) * 10) / 10;
 };
 
 // ─── Setup helpers ──────────────────────────────────────────
@@ -252,7 +251,7 @@ ok('A6', courierDone.json.delivery?.status === 'DELIVERED' && courierDone.json.d
 
 // 5. Food journey
 const merchant = await prisma.merchant.findFirst({ include: { items: true } });
-const item = merchant!.items[0];
+const item = merchant!.items[0]!;
 const order = await api('POST', `/merchants/${merchant!.id}/orders`, riderT, {
   items: [{ itemId: item.id, qty: 1 }],
   dropoffLat: 36.7538, dropoffLng: 3.0588, dropoffAddress: 'Rue Didouche Mourad',
@@ -385,6 +384,7 @@ if (!gmId) {
 } else {
   ok('C6', true, 'grocery merchant reused (already registered)');
 }
+if (!gmId) throw new Error('grocery merchant id unavailable for C6 checks');
 const slot = await api('POST', `/merchants/${gmId}/slots`, adminT, { day: 1, startMin: 540, endMin: 600, capacity: 1 });
 ok('C6', slot.status === 201, `pickup slot created, capacity 1 (${slot.status})`);
 const slotId = slot.json.slot.id;
@@ -922,7 +922,7 @@ for (let i = 0; i < 300; i++) {
 const locElapsed = Date.now() - locStart;
 await new Promise((r) => setTimeout(r, 2000));
 const geoPos = await redis.geopos('drivers:locations', negUserId);
-ok('S6', geoPos && geoPos[0] && geoPos[0][0] !== null, `location flood: 300 emits in ${locElapsed}ms, GEO updated (${geoPos?.[0]?.[0]})`);
+ok('S6', Boolean(geoPos && geoPos[0] && geoPos[0][0] !== null), `location flood: 300 emits in ${locElapsed}ms, GEO updated (${geoPos?.[0]?.[0]})`);
 
 // S7. Status flapping: 20 concurrent ONLINE/OFFLINE events (crash regression)
 const flapStart = Date.now();

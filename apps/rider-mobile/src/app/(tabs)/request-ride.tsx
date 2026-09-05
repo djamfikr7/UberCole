@@ -82,6 +82,7 @@ interface TripResponse {
   trip: {
     id: string;
     status: string;
+    scheduledFor?: string | null;
     pickupLat: number;
     pickupLng: number;
     pickupAddress: string;
@@ -121,6 +122,38 @@ const DEFAULT_REGION: Region = {
 
 function fmtMoney(n: number): string {
   return formatCurrency(n, getLocale());
+}
+
+// ---------------------------------------------------------------------------
+// Scheduled rides (Now/Later) — TextInput path (no datetimepicker dep).
+// Client-side mirror of the server window: pickup 1h–7d ahead.
+// ---------------------------------------------------------------------------
+
+const SCHEDULE_MIN_LEAD_MS = 60 * 60 * 1000;
+const SCHEDULE_MAX_AHEAD_MS = 7 * 24 * 60 * 60 * 1000;
+const SCHEDULE_WINDOW_MSG = 'Pickup must be 1 hour to 7 days ahead';
+
+type ScheduleWhen = 'now' | 'later';
+
+/** Parse `YYYY-MM-DD HH:mm` (local time). Null when malformed or rolled over. */
+function parseLaterText(text: string): Date | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})$/.exec(text.trim());
+  if (!m) return null;
+  const nums = m.slice(1, 6).map(Number);
+  if (nums.some((n) => !Number.isInteger(n))) return null;
+  const [y, mo, d, h, mi] = nums as [number, number, number, number, number];
+  const at = new Date(y, mo - 1, d, h, mi, 0, 0);
+  if (!Number.isFinite(at.getTime())) return null;
+  if (
+    at.getFullYear() !== y ||
+    at.getMonth() !== mo - 1 ||
+    at.getDate() !== d ||
+    at.getHours() !== h ||
+    at.getMinutes() !== mi
+  ) {
+    return null;
+  }
+  return at;
 }
 
 function regionFor(pickup: Location, dropoff: Location | null): Region {
@@ -197,6 +230,10 @@ export default function RequestRideScreen() {
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // Scheduled rides: 'now' = ASAP, 'later' = book 1h–7d ahead.
+  const [when, setWhen] = useState<ScheduleWhen>('now');
+  const [laterText, setLaterText] = useState('');
 
   // Route geometry for the map polyline (decoded from /maps/route).
   const [routeCoords, setRouteCoords] = useState<LatLng[]>([]);
@@ -426,6 +463,23 @@ export default function RequestRideScreen() {
       };
       if (promoCode) body.promoCode = promoCode;
 
+      // Scheduled (Later) flow: parse + window-check client-side, then send ISO.
+      let scheduledFor: string | null = null;
+      if (when === 'later') {
+        const at = parseLaterText(laterText);
+        if (!at) {
+          setError('Enter pickup time as YYYY-MM-DD HH:mm');
+          return;
+        }
+        const diff = at.getTime() - Date.now();
+        if (diff < SCHEDULE_MIN_LEAD_MS || diff > SCHEDULE_MAX_AHEAD_MS) {
+          setError(SCHEDULE_WINDOW_MSG);
+          return;
+        }
+        scheduledFor = at.toISOString();
+        body.scheduledFor = scheduledFor;
+      }
+
       const res = await apiRequest<TripResponse>('/trips', { method: 'POST', body });
       if (!res.ok) {
         setError(res.error ?? 'Failed to request ride');
@@ -436,6 +490,7 @@ export default function RequestRideScreen() {
       setTrip({
         tripId: t.id,
         status: 'searching',
+        ...(t.scheduledFor ? { scheduledFor: t.scheduledFor } : {}),
         pickup: { latitude: t.pickupLat, longitude: t.pickupLng, address: t.pickupAddress },
         dropoff: {
           latitude: t.destinationLat,
@@ -602,6 +657,10 @@ export default function RequestRideScreen() {
             promoDiscount={promoDiscount}
             onApplyPromo={applyPromo}
             onClearPromo={clearPromo}
+            when={when}
+            onWhenChange={setWhen}
+            laterText={laterText}
+            onLaterTextChange={setLaterText}
             submitting={submitting}
             error={error}
             onConfirm={confirmRide}
@@ -850,6 +909,10 @@ interface ConfirmStepProps {
   promoDiscount: number;
   onApplyPromo: () => void;
   onClearPromo: () => void;
+  when: ScheduleWhen;
+  onWhenChange: (w: ScheduleWhen) => void;
+  laterText: string;
+  onLaterTextChange: (v: string) => void;
   submitting: boolean;
   error: string | null;
   onConfirm: () => void;
@@ -866,6 +929,10 @@ function ConfirmStep({
   promoDiscount,
   onApplyPromo,
   onClearPromo,
+  when,
+  onWhenChange,
+  laterText,
+  onLaterTextChange,
   submitting,
   error,
   onConfirm,
@@ -983,6 +1050,51 @@ function ConfirmStep({
       {error && (
         <View className="bg-brand-danger/10 rounded-lg px-md py-md mb-md">
           <Text className="text-bodySmall text-brand-danger">{error}</Text>
+        </View>
+      )}
+
+      {/* Schedule: Now / Later (segmented toggle above the request button) */}
+      <Text className="text-overline text-text-tertiary mb-sm">WHEN</Text>
+      <View className="flex-row rounded-lg border border-border bg-surface-background p-xs mb-md">
+        {(['now', 'later'] as const).map((w) => {
+          const active = when === w;
+          return (
+            <TouchableOpacity
+              key={w}
+              className={`flex-1 flex-row items-center justify-center rounded-md py-sm ${
+                active ? 'bg-brand-primary' : 'bg-transparent'
+              }`}
+              onPress={() => onWhenChange(w)}
+              activeOpacity={0.7}
+            >
+              <Ionicons
+                name={w === 'now' ? 'flash-outline' : 'time-outline'}
+                size={16}
+                color={active ? '#FFFFFF' : '#475569'}
+              />
+              <Text
+                className={`text-bodySmall ml-xs ${active ? 'text-text-inverse' : 'text-text-secondary'}`}
+              >
+                {w === 'now' ? 'Now' : 'Later'}
+              </Text>
+            </TouchableOpacity>
+          );
+        })}
+      </View>
+      {when === 'later' && (
+        <View className="bg-surface-background rounded-lg border border-border px-md py-md mb-md">
+          <TextInput
+            className="text-bodySmall text-text-primary"
+            placeholder="YYYY-MM-DD HH:mm"
+            placeholderTextColor="#94A3B8"
+            value={laterText}
+            onChangeText={onLaterTextChange}
+            autoCapitalize="none"
+            autoCorrect={false}
+          />
+          <Text className="text-caption text-text-tertiary mt-xs">
+            Pickup must be 1 hour to 7 days ahead
+          </Text>
         </View>
       )}
 

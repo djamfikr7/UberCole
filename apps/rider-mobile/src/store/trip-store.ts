@@ -91,6 +91,8 @@ export interface CurrentTrip {
   driver?: TripDriver;
   driverEta?: number; // seconds
   createdAt?: string;
+  /** ISO pickup time for scheduled (Later) rides; absent = ASAP. */
+  scheduledFor?: string;
 }
 
 /** G7: server trip status → store TripStatus mapping (home card states). */
@@ -115,6 +117,7 @@ export interface ServerTrip {
   destinationAddress?: string | null;
   fareEstimate?: number | null;
   createdAt?: string;
+  scheduledFor?: string | null;
   driver?: {
     id: string;
     fullName: string;
@@ -277,6 +280,7 @@ export const useTripStore = create<TripState>()((set, get) => ({
             }
           : {}),
         ...(active.createdAt ? { createdAt: active.createdAt } : {}),
+        ...(active.scheduledFor ? { scheduledFor: active.scheduledFor } : {}),
       };
       console.log('[rehydrateTrip] setting currentTrip:', trip.tripId, trip.status);
       set({ currentTrip: trip });

@@ -67,6 +67,7 @@ function mapStatus(s: string): TripStatus {
   switch (s) {
     case 'REQUESTED':
     case 'MATCHING':
+    case 'SCHEDULED':
       return 'searching';
     case 'MATCHED':
       return 'driver_matched';
@@ -625,6 +626,7 @@ export default function TripTrackingScreen() {
             onAskCancel={() => setConfirmingCancel(true)}
             onKeepWaiting={() => setConfirmingCancel(false)}
             onConfirmCancel={() => void handleCancel()}
+            scheduledFor={currentTrip?.scheduledFor ?? null}
           />
         )}
 
@@ -827,9 +829,18 @@ function CancelControls({ confirmingCancel, cancelling, onAskCancel, onKeepWaiti
   );
 }
 
-type SearchingSheetProps = CancelControlsProps;
+type SearchingSheetProps = CancelControlsProps & {
+  /** ISO pickup time for scheduled rides — shows a clock badge when present. */
+  scheduledFor?: string | null;
+};
 
-function SearchingSheet(props: SearchingSheetProps) {
+function formatScheduled(scheduledFor: string): string {
+  const at = new Date(scheduledFor);
+  if (!Number.isFinite(at.getTime())) return scheduledFor;
+  return at.toLocaleString();
+}
+
+function SearchingSheet({ scheduledFor, ...props }: SearchingSheetProps) {
   const { t } = useI18n();
   return (
     <View>
@@ -837,6 +848,14 @@ function SearchingSheet(props: SearchingSheetProps) {
       <Text className="text-bodySmall text-text-secondary mb-lg">
         {t('driver.matching')}
       </Text>
+      {scheduledFor && (
+        <View className="flex-row items-center bg-brand-primary/10 rounded-lg px-md py-sm mb-lg">
+          <Ionicons name="time-outline" size={16} color="#0EA5E9" style={{ marginRight: 8 }} />
+          <Text className="text-bodySmall text-brand-primary">
+            Scheduled · {formatScheduled(scheduledFor)}
+          </Text>
+        </View>
+      )}
       <CancelControls {...props} />
     </View>
   );

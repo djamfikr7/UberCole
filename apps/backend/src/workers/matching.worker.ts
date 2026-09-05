@@ -48,7 +48,11 @@ export function startMatchingWorker(io: SocketIOServer, prisma: PrismaClient, re
         return;
       }
       if (dueTrip.status === 'SCHEDULED') {
-        await prisma.trip.updateMany({ where: { id: tripId, status: 'SCHEDULED' }, data: { status: 'MATCHING' } });
+        const flipped = await prisma.trip.updateMany({ where: { id: tripId, status: 'SCHEDULED' }, data: { status: 'MATCHING' } });
+        if (flipped.count === 0) {
+          logger.info({ tripId }, 'Matching: trip flip race lost, skipping');
+          return;
+        }
         void registerDemand(redis, tripId, dueTrip.pickupLat, dueTrip.pickupLng);
         io.to(`user:${dueTrip.riderId}`).emit('trip:status', { tripId, status: 'MATCHING' });
         void notifyUser(prisma, dueTrip.riderId, {

@@ -21,7 +21,7 @@ import type { PrismaClient } from '@prisma/client';
 
 // ─── Threshold constants (must match payments.service.ts) ───
 const LOW_RATING_THRESHOLD = 3.0;
-const UNCONFIRMED_PAYMENT_THRESHOLD = 5;
+const UNCONFIRMED_PAYMENT_THRESHOLD = 15;
 const COMPLAINT_THRESHOLD = 10;
 const ESCALATION_TO_PERMANENT = 3;
 
@@ -138,9 +138,9 @@ describe('evaluateSuspension', () => {
     expect(result).toBeNull();
   });
 
-  it('recommends suspension for 5+ unconfirmed payments', async () => {
+  it('recommends suspension for 15+ unconfirmed payments', async () => {
     const prisma = createMockPrisma({
-      driver: { unconfirmedPayments: 5, suspensions: [] },
+      driver: { unconfirmedPayments: 15, suspensions: [] },
     });
     const result = await evaluateSuspension(prisma, 'driver-1');
     expect(result).not.toBeNull();
@@ -192,7 +192,7 @@ describe('evaluateSuspension', () => {
       driver: {
         ratingAvg: 2.5,
         totalTrips: 50,
-        unconfirmedPayments: 7,
+        unconfirmedPayments: 15,
         complaintCount: 12,
         suspensions: [],
       },

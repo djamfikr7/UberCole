@@ -19,6 +19,7 @@
 import type { FastifyInstance, FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
 import { FeatureFlagService } from '../services/feature-flags.service.js';
+import { canMerchantCancel, shouldCascadeCancel } from './food-cancel.js';
 import { randomUUID } from 'node:crypto';
 
 const merchantSchema = z.object({
@@ -382,11 +383,43 @@ export const foodRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
     if (!order) {
       return reply.status(404).send({ error: 'NOT_FOUND', message: 'Order not found' });
     }
-    if (order.status !== 'CREATED' && order.status !== 'CONFIRMED') {
+    if (!canMerchantCancel(order.status)) {
       return reply.status(409).send({ error: 'INVALID_STATE', message: `Cannot cancel order in ${order.status}` });
     }
-    const updated = await prisma.merchantOrder.update({ where: { id }, data: { status: 'CANCELLED' } });
-    return reply.send({ order: updated });
+    const result = await prisma.$transaction(async (tx) => {
+      const fresh = await tx.merchantOrder.findFirst({ where: { id, merchantId: merchant.id } });
+      if (!fresh) {
+        return { kind: 'NOT_FOUND' as const };
+      }
+      if (!canMerchantCancel(fresh.status)) {
+        return { kind: 'INVALID_STATE' as const, status: fresh.status };
+      }
+      let deliveryCancelled = false;
+      if (fresh.deliveryId) {
+        const delivery = await tx.delivery.findUnique({ where: { id: fresh.deliveryId } });
+        if (delivery && (delivery.status === 'PICKED_UP' || delivery.status === 'DELIVERED')) {
+          return { kind: 'DELIVERY_IN_PROGRESS' as const };
+        }
+        if (delivery && shouldCascadeCancel(delivery.status)) {
+          await tx.delivery.update({ where: { id: delivery.id }, data: { status: 'CANCELLED' } });
+          deliveryCancelled = true;
+        }
+      }
+      const updated = await tx.merchantOrder.update({ where: { id }, data: { status: 'CANCELLED' } });
+      return { kind: 'OK' as const, order: updated, deliveryCancelled };
+    });
+    if (result.kind === 'NOT_FOUND') {
+      return reply.status(404).send({ error: 'NOT_FOUND', message: 'Order not found' });
+    }
+    if (result.kind === 'INVALID_STATE') {
+      return reply.status(409).send({ error: 'INVALID_STATE', message: `Cannot cancel order in ${result.status}` });
+    }
+    if (result.kind === 'DELIVERY_IN_PROGRESS') {
+      return reply
+        .status(409)
+        .send({ error: 'DELIVERY_IN_PROGRESS', message: 'Courier already picked up; contact dispatcher to cancel' });
+    }
+    return reply.send({ order: result.order, deliveryCancelled: result.deliveryCancelled });
   });
 
   // POST /merchants/:id/activate — admin approval

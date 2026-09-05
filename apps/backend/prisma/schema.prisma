@@ -381,6 +381,10 @@ model Trip {
   completedAt DateTime?
   cancelledAt DateTime?
   cancelReason String?
+
+  // Pickup PIN verification (rider shows, driver enters to start)
+  startPin    String?
+  pinAttempts Int     @default(0)
   
   // Payment
   paymentMethod PaymentMethod @default(CASH)

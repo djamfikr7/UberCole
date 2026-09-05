@@ -10,6 +10,7 @@ export enum UserRole {
   DRIVER = 'DRIVER',
   ADMIN = 'ADMIN',
   DISPATCHER = 'DISPATCHER',
+  MERCHANT = 'MERCHANT',
 }
 
 export interface User {
@@ -125,6 +126,73 @@ export interface ChatMessage {
   content: string;
   type: 'text' | 'image' | 'location' | 'system';
   createdAt: string;
+}
+
+// ─── Merchant / Orders ─────────────────────────────────────
+export type MerchantKind = 'RESTAURANT' | 'GROCERY';
+export type MerchantStatus = 'PENDING' | 'ACTIVE' | 'SUSPENDED';
+export type MerchantOrderStatus = 'CREATED' | 'CONFIRMED' | 'DELIVERED' | 'CANCELLED';
+
+export interface Merchant {
+  id: string;
+  userId: string;
+  name: string;
+  kind: MerchantKind;
+  status: MerchantStatus;
+}
+
+export interface MerchantOrderLine {
+  itemId: string;
+  name: string;
+  qty: number;
+  price: number;
+}
+
+export interface MerchantOrder {
+  id: string;
+  merchantId: string;
+  userId: string;
+  items: MerchantOrderLine[];
+  subtotal: number;
+  deliveryFee: number;
+  total: number;
+  status: MerchantOrderStatus;
+  deliveryId?: string | null;
+  createdAt: string;
+}
+
+// ─── Wallet / Payouts ──────────────────────────────────────
+export interface WalletTotals {
+  balance: number;
+}
+
+export type PayoutStatus = 'PENDING' | 'CONFIRMED' | 'REJECTED';
+export interface PayoutRequest {
+  id: string;
+  userId: string;
+  amount: number;
+  method: 'CASH' | 'BANK';
+  status: PayoutStatus;
+  createdAt: string;
+}
+
+// ─── Loyalty / Quests / Promotions ─────────────────────────
+export interface LoyaltyTier {
+  tier: string;
+  minTrips: number;
+  maxTripDistanceKm?: number | null;
+}
+
+export interface DriverQuest {
+  id: string;
+  title: string;
+  targetTrips: number;
+  bonusAmount: number;
+}
+
+export interface Promotion {
+  code: string;
+  discountPct: number;
 }
 
 // ─── API Response ──────────────────────────────────────────

@@ -99,6 +99,7 @@ export interface CurrentTrip {
 const SERVER_TO_STORE: Record<string, TripStatus> = {
   REQUESTED: 'searching',
   MATCHING: 'searching',
+  SCHEDULED: 'searching',
   NO_DRIVER_FOUND: 'no_driver_found',
   MATCHED: 'driver_matched',
   DRIVER_ARRIVING: 'driver_arriving',

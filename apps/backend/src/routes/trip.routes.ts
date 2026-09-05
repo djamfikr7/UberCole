@@ -8,6 +8,7 @@
  * - POST   /trips/:id/cancel — cancel
  * - POST   /trips/:id/rate — rate the other party
  * - POST   /trips/:id/tip — wallet-funded rider→driver tip (100% to driver)
+ * - POST   /trips/:id/start — driver starts trip with pickup PIN
  */
 
 import type { FastifyInstance, FastifyPluginAsync } from 'fastify';
@@ -15,7 +16,7 @@ import { z } from 'zod';
 import { calculateFareEstimate, haversineDistance } from '../services/pricing.service.js';
 import { validatePromo, lockPromoForUser } from '../services/promotions.service.js';
 import { chargeTrip, tipTrip } from '../services/payments.service.js';
-import { generateStartPin, redactStartPin } from '../services/trip-pin.js';
+import { canAttemptPin, generateStartPin, isPinFormat, redactStartPin } from '../services/trip-pin.js';
 import { checkAndApplyAutoSuspension } from '../services/driver-suspension.service.js';
 import { trackEvent } from '../services/analytics.service.js';
 import { advanceQuestProgress } from '../services/quest.service.js';
@@ -52,6 +53,10 @@ const rateTripSchema = z.object({
 
 const tipTripSchema = z.object({
   amount: z.number().int().min(1).max(10_000),
+});
+
+const startTripSchema = z.object({
+  pin: z.string().max(10).optional(),
 });
 
 // ─── Routes ────────────────────────────────────────────────
@@ -225,7 +230,7 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
     trackEvent(prisma, { userId: riderId, eventType: 'trip_requested', eventData: { vehicleType: data.vehicleType, fareEstimate: fareResult.fareEstimate }, platform: 'SERVER' });
 
     return reply.status(201).send({
-      trip,
+      trip: redactStartPin(trip, { role: 'RIDER', userId: riderId }),
       fare: {
         estimate: fareResult.fareEstimate,
         breakdown: fareResult.breakdown,
@@ -382,7 +387,7 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
     emitToTripRoom(id, 'trip:status', { tripId: id, status: 'COMPLETED' });
 
     return reply.send({
-      trip: completedTrip,
+      trip: redactStartPin(completedTrip, { role, userId }),
       payment: 'error' in chargeResult
         ? { status: 'pending', note: chargeResult.message }
         : {
@@ -481,7 +486,7 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
     // Notify trip room so both rider/driver get instant status update via Socket.IO
     emitToTripRoom(id, 'trip:status', { tripId: id, status: cancelStatus });
 
-    return reply.send({ trip: updated });
+    return reply.send({ trip: redactStartPin(updated, { role, userId }) });
   });
 
   // POST /trips/:id/rate — Rate trip
@@ -569,6 +574,52 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
     return reply.send({ tip: { amount: result.tip.amount, riderBalanceAfter: result.tip.riderBalanceAfter, driverBalanceAfter: result.tip.driverBalanceAfter } });
   });
 
+  // POST /trips/:id/start — driver starts trip with pickup PIN (also the
+  // production start transition; sim-advance remains as legacy fallback)
+  fastify.post('/:id/start', { preHandler: [authenticate] }, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const parseResult = startTripSchema.safeParse(request.body ?? {});
+    if (!parseResult.success) return reply.status(400).send({ error: 'VALIDATION_ERROR', details: parseResult.error.flatten() });
+
+    const { userId } = request.user as { userId: string };
+    const trip = await prisma.trip.findUnique({ where: { id } });
+    if (!trip) return reply.status(404).send({ error: 'NOT_FOUND', message: 'Trip not found' });
+
+    const driverProfile = trip.driverId
+      ? await prisma.driverProfile.findUnique({ where: { id: trip.driverId }, select: { userId: true } })
+      : null;
+    if (!driverProfile || driverProfile.userId !== userId) {
+      return reply.status(403).send({ error: 'FORBIDDEN', message: 'Only the trip driver can start the trip' });
+    }
+    if (trip.status !== 'ARRIVED') {
+      return reply.status(409).send({ error: 'TRIP_NOT_ARRIVED', message: 'Trip must be ARRIVED to start' });
+    }
+
+    // Legacy trips predate PINs — start without a check.
+    if (trip.startPin == null) {
+      const started = await prisma.trip.update({
+        where: { id },
+        data: { status: 'IN_PROGRESS', startedAt: new Date() },
+      });
+      emitToTripRoom(id, 'trip:status', { tripId: id, status: 'IN_PROGRESS' });
+      return reply.send({ trip: redactStartPin(started, { role: 'DRIVER', userId }) });
+    }
+
+    if (!canAttemptPin(trip.pinAttempts)) {
+      return reply.status(429).send({ error: 'PIN_ATTEMPTS_EXCEEDED', message: 'Too many wrong PIN attempts' });
+    }
+    if (!isPinFormat(parseResult.data.pin) || parseResult.data.pin !== trip.startPin) {
+      await prisma.trip.update({ where: { id }, data: { pinAttempts: { increment: 1 } } });
+      return reply.status(422).send({ error: 'PIN_MISMATCH', message: 'Wrong pickup PIN' });
+    }
+    const started = await prisma.trip.update({
+      where: { id },
+      data: { status: 'IN_PROGRESS', startedAt: new Date(), pinAttempts: 0 },
+    });
+    emitToTripRoom(id, 'trip:status', { tripId: id, status: 'IN_PROGRESS' });
+    return reply.send({ trip: redactStartPin(started, { role: 'DRIVER', userId }) });
+  });
+
   // POST /trips/:id/sim-assign — Simulator-only: manually assign driver to trip
   // This bridges the gap when the BullMQ matching worker can't complete (no Redis GEO data)
   if (process.env.NODE_ENV !== 'production') {
@@ -626,12 +677,13 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       // Notify trip room so rider gets instant status update via Socket.IO
       emitToTripRoom(id, 'trip:status', { tripId: id, status: 'MATCHED' });
       emitToTripRoom(id, 'match:found', { tripId: id, driverId: updated.driver?.userId ?? '' });
-      return reply.send({ trip: updated, message: 'Driver assigned (simulator)' });
+      return reply.send({ trip: redactStartPin(updated, { role, userId }), message: 'Driver assigned (simulator)' });
     });
 
     // POST /trips/:id/sim-advance — Simulator-only: advance trip status
     fastify.post('/:id/sim-advance', { preHandler: [authenticate] }, async (request, reply) => {
       const { id } = request.params as { id: string };
+      const { role, userId } = request.user as { role: string; userId: string };
       const { status } = (request.body || {}) as { status?: string };
       const validStatuses = ['DRIVER_ARRIVING', 'ARRIVED', 'IN_PROGRESS'];
       if (!status || !validStatuses.includes(status)) {
@@ -652,7 +704,7 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
 
       // Notify trip room so rider gets instant status update via Socket.IO
       emitToTripRoom(id, 'trip:status', { tripId: id, status });
-      return reply.send({ trip: updated });
+      return reply.send({ trip: redactStartPin(updated, { role, userId }) });
     });
   }
 };

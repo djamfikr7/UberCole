@@ -12,6 +12,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   RefreshControl,
   ScrollView,
   Text,
@@ -56,6 +57,7 @@ export default function MerchantDashboard() {
   const [onboarding, setOnboarding] = useState<{ name: string; kind: 'RESTAURANT' | 'GROCERY' } | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [cancellingId, setCancellingId] = useState<string | null>(null);
 
   // ── Merchant profile (404 → show onboarding) ──────────────────────
   const merchantQuery = useQuery({
@@ -185,6 +187,7 @@ export default function MerchantDashboard() {
       </View>
 
       {/* Status filter chips */}
+      {error !== null && <Text className="text-bodySmall text-brand-danger mb-sm">{error}</Text>}
       <ScrollView horizontal showsHorizontalScrollIndicator={false} className="mb-md">
         <View className="flex-row gap-sm">
           {STATUSES.map((s) => (
@@ -234,16 +237,39 @@ export default function MerchantDashboard() {
             {(o.status === 'CREATED' || o.status === 'CONFIRMED') && (
               <TouchableOpacity
                 className="mt-sm rounded-lg border border-border py-sm items-center"
+                disabled={cancellingId === o.id}
                 onPress={() => {
-                  void (async () => {
-                    const res = await apiRequest(`/merchants/me/orders/${o.id}/cancel`, { method: 'POST' });
-                    if (res.ok) void ordersQuery.refetch();
-                    else setError(res.error ?? 'Cancel failed');
-                  })();
+                  Alert.alert(
+                    t('common.confirm'),
+                    `#${o.id.slice(-8)} · ${formatCurrency(Number(o.total))}`,
+                    [
+                      { text: t('common.cancel'), style: 'cancel' },
+                      {
+                        text: t('common.confirm'),
+                        style: 'destructive',
+                        onPress: () => {
+                          void (async () => {
+                            setCancellingId(o.id);
+                            setError(null);
+                            try {
+                              const res = await apiRequest(`/merchants/me/orders/${o.id}/cancel`, { method: 'POST' });
+                              if (res.ok) void ordersQuery.refetch();
+                              else setError(res.error ?? 'Cancel failed');
+                            } finally {
+                              setCancellingId(null);
+                            }
+                          })();
+                        },
+                      },
+                    ],
+                  );
                 }}
               >
-                {/* No 'order.cancel' locale key — literal per Task 4 (do not add locale keys here). */}
-                <Text className="text-bodySmall text-brand-danger">Cancel</Text>
+                {cancellingId === o.id ? (
+                  <ActivityIndicator color="#EF4444" />
+                ) : (
+                  <Text className="text-bodySmall text-brand-danger">{t('common.cancel')}</Text>
+                )}
               </TouchableOpacity>
             )}
             {o.pickupWindow && (

@@ -53,7 +53,7 @@ export const settlementRoutes: FastifyPluginAsync = async (fastify: FastifyInsta
       { subtotal: 0, fee: 0 },
     );
     const rate = Number(merchant.commissionRate ?? 0.15);
-    const merchantPayoutNet = computeMerchantNet(round2(totals.subtotal), rate);
+    const merchantPayoutNet = round2(orders.reduce((sum, o) => sum + computeMerchantNet(Number(o.subtotal), rate), 0));
     return reply.send({ orders, totals: { subtotal: round2(totals.subtotal), deliveryFees: round2(totals.fee), merchantPayoutNet } });
   });
 

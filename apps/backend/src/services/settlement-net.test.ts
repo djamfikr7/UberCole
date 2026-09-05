@@ -30,4 +30,14 @@ describe('computeMerchantNet', () => {
   it('handles fractional subtotals (99.99 @ 15% → 84.99)', () => {
     expect(computeMerchantNet(99.99, 0.15)).toBe(84.99);
   });
+
+  it('sums per-order nets for payout total ([0.03,0.03] @ 15% → 0.06, not net-of-sum 0.05)', () => {
+    const round2 = (n: number): number => Math.round(n * 100) / 100;
+    const subtotals = [0.03, 0.03];
+    const rate = 0.15;
+    const sumOfNets = round2(subtotals.reduce((sum, s) => sum + computeMerchantNet(s, rate), 0));
+    expect(sumOfNets).toBe(0.06);
+    // net-of-sum diverges by a cent — the route must use sum-of-nets to match credited wallets
+    expect(computeMerchantNet(round2(0.03 + 0.03), rate)).toBe(0.05);
+  });
 });

@@ -7,13 +7,14 @@
  * - GET    /trips/:id      — trip details
  * - POST   /trips/:id/cancel — cancel
  * - POST   /trips/:id/rate — rate the other party
+ * - POST   /trips/:id/tip — wallet-funded rider→driver tip (100% to driver)
  */
 
 import type { FastifyInstance, FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
 import { calculateFareEstimate, haversineDistance } from '../services/pricing.service.js';
 import { validatePromo, lockPromoForUser } from '../services/promotions.service.js';
-import { chargeTrip } from '../services/payments.service.js';
+import { chargeTrip, tipTrip } from '../services/payments.service.js';
 import { checkAndApplyAutoSuspension } from '../services/driver-suspension.service.js';
 import { trackEvent } from '../services/analytics.service.js';
 import { advanceQuestProgress } from '../services/quest.service.js';
@@ -46,6 +47,10 @@ const cancelTripSchema = z.object({
 const rateTripSchema = z.object({
   score: z.number().int().min(1).max(5),
   comment: z.string().max(500).optional(),
+});
+
+const tipTripSchema = z.object({
+  amount: z.number().int().min(1).max(10_000),
 });
 
 // ─── Routes ────────────────────────────────────────────────
@@ -528,6 +533,35 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
     }
 
     return reply.send({ rating });
+  });
+
+  // POST /trips/:id/tip — wallet-funded rider→driver tip (100% to driver)
+  fastify.post('/:id/tip', { preHandler: [authenticate] }, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const parseResult = tipTripSchema.safeParse(request.body);
+    if (!parseResult.success) return reply.status(400).send({ error: 'VALIDATION_ERROR', details: parseResult.error.flatten() });
+
+    const { userId } = request.user as { userId: string };
+    const result = await tipTrip(prisma, { tripId: id, riderId: userId, amount: parseResult.data.amount });
+    if ('error' in result) {
+      const status =
+        result.error === 'TRIP_NOT_FOUND'
+          ? 404
+          : result.error === 'FORBIDDEN'
+            ? 403
+            : result.error === 'TRIP_NOT_COMPLETED' || result.error === 'TIP_ALREADY_GIVEN'
+              ? 409
+              : 422;
+      return reply.status(status).send({ error: result.error, message: result.message });
+    }
+    // Best-effort driver notification (notifyUser never throws by design).
+    await notifyUser(prisma, result.tip.driverUserId, {
+      type: 'TIP_RECEIVED',
+      title: 'Tip received',
+      body: `You received a ${result.tip.amount} DZD tip`,
+      data: { tripId: id, amount: result.tip.amount },
+    });
+    return reply.send({ tip: { amount: result.tip.amount, riderBalanceAfter: result.tip.riderBalanceAfter, driverBalanceAfter: result.tip.driverBalanceAfter } });
   });
 
   // POST /trips/:id/sim-assign — Simulator-only: manually assign driver to trip

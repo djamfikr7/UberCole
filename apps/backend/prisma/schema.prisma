@@ -40,6 +40,7 @@ enum TripStatus {
   CANCELLED_BY_DRIVER
   CANCELLED_BY_SYSTEM
   NO_DRIVER_FOUND
+  SCHEDULED
 }
 
 enum VehicleType {
@@ -381,6 +382,9 @@ model Trip {
   completedAt DateTime?
   cancelledAt DateTime?
   cancelReason String?
+
+  // Scheduled rides (null = ASAP)
+  scheduledFor DateTime?
 
   // Pickup PIN verification (rider shows, driver enters to start)
   startPin    String?

@@ -3,7 +3,7 @@
  *
  * Emergency SOS + trip safety tools. Shows the active trip reference when a
  * trip is in progress. SOS dials the local emergency number; Share trip uses
- * the system share sheet; Emergency call dials the driver (on trip) or 911.
+ * the system share sheet; Emergency call dials the driver (on trip) or 17.
  * Trusted contacts is a placeholder (no backend support yet).
  */
 

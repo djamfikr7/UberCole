@@ -18,7 +18,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { View, Text, TouchableOpacity, ActivityIndicator, Linking, StyleSheet } from 'react-native';
+import { View, Text, TextInput, TouchableOpacity, ActivityIndicator, Linking, StyleSheet } from 'react-native';
 import MapView, { PROVIDER_DEFAULT, Marker, Polyline } from 'react-native-maps';
 import type { LatLng, Region } from 'react-native-maps';
 import { useRouter } from 'expo-router';
@@ -112,6 +112,8 @@ export default function ActiveTripScreen() {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [pin, setPin] = useState('');
+  const [pinError, setPinError] = useState<string | null>(null);
   const [route, setRoute] = useState<LatLng[] | null>(null);
   const [routeMeta, setRouteMeta] = useState<{ distanceMeters: number; durationSeconds: number } | null>(null);
   const [earning, setEarning] = useState<number | null>(null);
@@ -243,6 +245,34 @@ export default function ActiveTripScreen() {
     },
     [trip, loadTrip],
   );
+
+  // ── Start with pickup PIN (real endpoint first, sim-advance fallback) ────
+  const startWithPin = useCallback(async () => {
+    if (!trip) return;
+    setBusy(true);
+    setError(null);
+    setPinError(null);
+    try {
+      await api.post(`/api/v1/trips/${trip.id}/start`, { pin });
+      setPhase('IN_PROGRESS');
+      await loadTrip();
+    } catch (e) {
+      const err = e as { status?: number; code?: string };
+      if (err?.status === 404) {
+        // Old backend without the start endpoint — fall back to sim-advance
+        // (which itself falls back to the realtime socket).
+        await advance('IN_PROGRESS');
+      } else if (err?.status === 429) {
+        setPinError('Too many attempts — contact dispatcher');
+      } else if (err?.code === 'PIN_MISMATCH') {
+        setPinError('Wrong PIN, try again');
+      } else {
+        setPinError(e instanceof Error ? e.message : 'Failed to start trip');
+      }
+    } finally {
+      setBusy(false);
+    }
+  }, [trip, pin, advance, loadTrip]);
 
   const complete = useCallback(async () => {
     if (!trip) return;
@@ -475,7 +505,19 @@ export default function ActiveTripScreen() {
               />
             )}
             {phase === 'ARRIVED' && (
-              <ActionButton label="Start trip" color="bg-brand-secondary" busy={busy} onPress={() => void advance('IN_PROGRESS')} />
+              <View>
+                {pinError !== null && <Text className="text-bodySmall text-status-error mb-sm">{pinError}</Text>}
+                <TextInput
+                  className="bg-surface-input rounded-lg px-md py-md mb-md text-body text-text-primary"
+                  value={pin}
+                  onChangeText={setPin}
+                  keyboardType="numeric"
+                  maxLength={4}
+                  placeholder="Pickup PIN from rider"
+                  editable={!busy}
+                />
+                <ActionButton label="Start trip" color="bg-brand-secondary" busy={busy} onPress={() => void startWithPin()} />
+              </View>
             )}
             {phase === 'IN_PROGRESS' && (
               <ActionButton label="Complete trip" color="bg-text-primary" busy={busy} onPress={() => void complete()} />

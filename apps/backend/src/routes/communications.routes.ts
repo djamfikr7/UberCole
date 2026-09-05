@@ -163,7 +163,7 @@ export const communicationsRoutes: FastifyPluginAsync = async (fastify: FastifyI
     return reply.send({ call: updated });
   });
 
-  // POST /calls/:id/recording — multipart voice recording (dev: local disk)
+  // POST /calls/:id/recording — multipart voice recording (local disk: RECORDINGS_DIR; MinIO/S3 migration tracked as V2 — see wiki/Roadmap.md)
   fastify.post('/calls/:id/recording', { preHandler: [authenticate] }, async (request, reply) => {
     const { userId } = request.user as { userId: string };
     const { id } = request.params as { id: string };

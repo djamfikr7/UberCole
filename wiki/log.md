@@ -790,3 +790,9 @@ Previously required a manual `psql` step + `read -r` pause. Now:
   (real login), dispatcher (real login + live vector map) — all render, no
   console errors. Dispatcher/admin dev servers restarted cleanly after cache
   cleanup (admin /login had 500'd on stale .next state).
+
+## 2026-09-05 — Wiring-first gap fill (specs + 2026 baseline + code audit)
+- Shared types: MERCHANT role + merchant/wallet/loyalty contracts; thin @ubercole/api client (no app migration).
+- Merchant: POST /merchants/me/orders/:id/cancel + dashboard Cancel + wallet settlements/payouts history (existing endpoints).
+- Rider: honest disabled Trusted-contacts/attachments/soon settings; dispatch zones header fixed; recordings local-disk documented.
+- Infra unchanged: Photon disabled → public fallback, OSRM needs prepare-osrm.sh data, Valhalla needs custom_files (local-first gaps tracked, no behavior change).

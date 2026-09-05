@@ -21,6 +21,17 @@ import type { PrismaClient } from '@prisma/client';
 
 const round2 = (n: number): number => Math.round(n * 100) / 100;
 
+/**
+ * Pure helper: merchant net payout for a goods subtotal at a commission rate.
+ * Mirrors the settlement engine math below (commission then net, both round2):
+ *   commission = round2(subtotal × commissionRate)
+ *   net = round2(subtotal − commission)
+ */
+export function computeMerchantNet(subtotal: number, commissionRate: number): number {
+  const commission = round2(subtotal * commissionRate);
+  return round2(subtotal - commission);
+}
+
 /** Credit (or create) a user wallet inside a transaction, returning new balance. */
 export async function creditWalletTx(
   tx: any,

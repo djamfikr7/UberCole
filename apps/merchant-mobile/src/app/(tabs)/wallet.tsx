@@ -83,7 +83,7 @@ export default function MerchantWallet() {
       (
         await apiRequest<{
           orders: SettledOrder[];
-          totals: { subtotal: number; deliveryFees: number };
+          totals: { subtotal: number; deliveryFees: number; merchantPayoutNet?: number };
         }>('/merchants/me/settlements')
       ).data,
     refetchInterval: 15000,
@@ -105,9 +105,10 @@ export default function MerchantWallet() {
 
   const balance = Number(walletQ.data?.balance ?? 0);
   const totals = settlementsQ.data?.totals ?? { subtotal: 0, deliveryFees: 0 };
-  // Merchant's realized revenue is the food subtotal they earned. Delivery fees
+  // Merchant's realized revenue is the net-of-commission payout. Delivery fees
   // are passed through to the courier and do NOT belong to the merchant.
-  const revenue = totals.subtotal;
+  // Falls back to gross subtotal when the backend field is absent (old API).
+  const revenue = totals.merchantPayoutNet ?? totals.subtotal;
   const loading = walletQ.isLoading || settlementsQ.isLoading || payoutsQ.isLoading;
 
   const requestPayout = async () => {

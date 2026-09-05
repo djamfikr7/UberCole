@@ -21,7 +21,7 @@
 
 import type { FastifyInstance, FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
-import { creditWalletTx } from '../services/settlement.service.js';
+import { creditWalletTx, computeMerchantNet } from '../services/settlement.service.js';
 
 const payoutSchema = z.object({
   amount: z.number().min(1).max(10_000_000),
@@ -41,7 +41,7 @@ export const settlementRoutes: FastifyPluginAsync = async (fastify: FastifyInsta
   // ── Merchant: my settled orders ───────────────────────────────────────
   fastify.get('/merchants/me/settlements', { preHandler: [authenticate] }, async (request, reply) => {
     const { userId } = request.user as { userId: string };
-    const merchant = await prisma.merchant.findUnique({ where: { userId }, select: { id: true } });
+    const merchant = await prisma.merchant.findUnique({ where: { userId }, select: { id: true, commissionRate: true } });
     if (!merchant) return reply.status(404).send({ error: 'NOT_FOUND', message: 'No merchant account' });
     const orders = await prisma.merchantOrder.findMany({
       where: { merchantId: merchant.id, status: 'DELIVERED' },
@@ -52,7 +52,9 @@ export const settlementRoutes: FastifyPluginAsync = async (fastify: FastifyInsta
       (acc, o) => ({ subtotal: acc.subtotal + Number(o.subtotal), fee: acc.fee + Number(o.deliveryFee) }),
       { subtotal: 0, fee: 0 },
     );
-    return reply.send({ orders, totals: { subtotal: round2(totals.subtotal), deliveryFees: round2(totals.fee) } });
+    const rate = Number(merchant.commissionRate ?? 0.15);
+    const merchantPayoutNet = computeMerchantNet(round2(totals.subtotal), rate);
+    return reply.send({ orders, totals: { subtotal: round2(totals.subtotal), deliveryFees: round2(totals.fee), merchantPayoutNet } });
   });
 
   // ── Payout requests (merchant/driver cash-out) ────────────────────────

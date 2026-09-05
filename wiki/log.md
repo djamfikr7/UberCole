@@ -860,3 +860,7 @@ Previously required a manual `psql` step + `read -r` pause. Now:
 ## 2026-09-05 — Trip-start PIN verification (stored random PIN, 100% driver flow)
 - Backend: trip_start_pin migration (startPin/pinAttempts), PIN issued at creation, redacted on reads except rider-owner/support, POST /trips/:id/start (ARRIVED→IN_PROGRESS, 5-attempt lockout, legacy null-PIN start, trip:status emit). Deployed to staging via migrate deploy.
 - Rider: pickup PIN card on tracking (enroute/arrived). Driver: PIN entry, real-endpoint-first with sim-advance/socket fallbacks kept.
+
+## 2026-09-05 — Scheduled rides (7-day window, 15-min lead, delayed jobs)
+- Backend: trip_scheduled migration (SCHEDULED + scheduledFor), window helpers, delayed find-driver (jobId match-<id>), worker due-gate + RIDE_MATCHING_STARTED notify, cancel removes job, SCHEDULED counts as active. Staging deployed.
+- Rider: Now/Later toggle + picker on request screen; scheduled badge; tracking handles SCHEDULED.

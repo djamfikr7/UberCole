@@ -12,6 +12,7 @@
  *  POST /merchants/me/items            owner: add menu item
  *  POST /merchants/:id/orders          rider: place order (creates Delivery)
  *  GET  /merchants/:id                 menu
+ *  POST /merchants/me/orders/:id/cancel owner cancels CREATED/CONFIRMED → CANCELLED
  *  POST /merchants/:id/activate        admin: approve merchant
  */
 
@@ -51,12 +52,15 @@ const orderSchema = z.object({
 const DELIVERY_FEE_DZD = 150;
 
 export const foodRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) => {
-  const { prisma, redis, authenticate, authorize } = fastify as unknown as {
+  const { prisma, redis } = fastify as unknown as {
     prisma: import('@prisma/client').PrismaClient;
     redis: import('ioredis').default;
-    authenticate: (req: unknown) => void;
-    authorize: (roles: string[]) => (req: unknown) => void;
   };
+  // Pull decorators that were attached on the parent instance via fastify.decorate().
+  // tsx strips the named binding when we destructure directly, so we read them off
+  // the instance with a `any` cast (same pattern used by wallet.routes).
+  const authenticate = (fastify as any).authenticate as (req: unknown) => void;
+  const authorize = (fastify as any).authorize as (roles: string[]) => (req: unknown) => void;
   const flags = new FeatureFlagService(redis);
   const requireFlag = async (): Promise<boolean> => flags.isEnabled('food_delivery');
 
@@ -364,6 +368,25 @@ export const foodRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       return { order: createdOrder, delivery: createdDelivery };
     });
     return reply.status(201).send({ order, deliveryId: delivery.id, trackingToken: delivery.trackingToken });
+  });
+
+  // POST /merchants/me/orders/:id/cancel — owner cancels an open order
+  fastify.post('/merchants/me/orders/:id/cancel', { preHandler: [authenticate] }, async (request, reply) => {
+    const { userId } = request.user as { userId: string };
+    const { id } = request.params as { id: string };
+    const merchant = await prisma.merchant.findUnique({ where: { userId }, select: { id: true } });
+    if (!merchant) {
+      return reply.status(404).send({ error: 'NOT_FOUND', message: 'No merchant account' });
+    }
+    const order = await prisma.merchantOrder.findFirst({ where: { id, merchantId: merchant.id } });
+    if (!order) {
+      return reply.status(404).send({ error: 'NOT_FOUND', message: 'Order not found' });
+    }
+    if (order.status !== 'CREATED' && order.status !== 'CONFIRMED') {
+      return reply.status(409).send({ error: 'INVALID_STATE', message: `Cannot cancel order in ${order.status}` });
+    }
+    const updated = await prisma.merchantOrder.update({ where: { id }, data: { status: 'CANCELLED' } });
+    return reply.send({ order: updated });
   });
 
   // POST /merchants/:id/activate — admin approval

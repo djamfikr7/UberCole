@@ -15,6 +15,7 @@ import { z } from 'zod';
 import { calculateFareEstimate, haversineDistance } from '../services/pricing.service.js';
 import { validatePromo, lockPromoForUser } from '../services/promotions.service.js';
 import { chargeTrip, tipTrip } from '../services/payments.service.js';
+import { generateStartPin, redactStartPin } from '../services/trip-pin.js';
 import { checkAndApplyAutoSuspension } from '../services/driver-suspension.service.js';
 import { trackEvent } from '../services/analytics.service.js';
 import { advanceQuestProgress } from '../services/quest.service.js';
@@ -191,6 +192,7 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
           promoCode,
           promoDiscount,
           routeEncoded,
+          startPin: generateStartPin(),
           status: 'MATCHING',
         },
       });
@@ -274,8 +276,11 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       prisma.trip.count({ where }),
     ]);
 
+    const viewer = { role, userId } as { role: string; userId: string };
+    const visibleTrips = trips.map((t) => redactStartPin(t, viewer));
+
     return reply.send({
-      trips,
+      trips: visibleTrips,
       pagination: {
         page: parseInt(page ?? '1'),
         limit: take,
@@ -305,7 +310,7 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       return reply.status(403).send({ error: 'FORBIDDEN' });
     }
 
-    return reply.send({ trip });
+    return reply.send({ trip: redactStartPin(trip, { role, userId }) });
   });
 
   // POST /trips/:id/complete — Complete a trip (driver only)

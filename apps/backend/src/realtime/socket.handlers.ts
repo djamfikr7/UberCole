@@ -109,9 +109,14 @@ export function setupSocketHandlers(io: SocketIOServer, prisma: PrismaClient, re
           heading: data.heading,
         });
 
-        // Broadcast to active trip room (if driver is on a trip)
+        // Broadcast to active trip room (if driver is on a trip).
+        // Include all active statuses so the rider sees the driver approaching
+        // during pickup (MATCHED/DRIVER_ARRIVING/ARRIVED) as well as the ride itself.
         const activeTrip = await prisma.trip.findFirst({
-          where: { driverId: socket.data.driverProfileId, status: 'IN_PROGRESS' },
+          where: {
+            driverId: socket.data.driverProfileId,
+            status: { in: ['MATCHED', 'DRIVER_ARRIVING', 'ARRIVED', 'IN_PROGRESS'] },
+          },
           select: { id: true, riderId: true },
         });
         if (activeTrip) {
@@ -260,21 +265,52 @@ export function setupSocketHandlers(io: SocketIOServer, prisma: PrismaClient, re
     });
 
     // --- Disconnect ---
+    // Grace period: don't immediately mark driver OFFLINE on socket disconnect.
+    // Mobile networks drop sockets frequently (backgrounding, tunnel switch).
+    // Only mark OFFLINE if no reconnect within 10s AND no active trip.
     socket.on('disconnect', async () => {
       try {
         logger.info({ userId, socketId: socket.id }, 'Client disconnected');
 
-        // If driver, remove from Redis geo set
+        // If driver, schedule deferred OFFLINE transition (cancelled if they reconnect)
         if (role === 'DRIVER') {
-          await redis.zrem('drivers:locations', userId);
-          await prisma.driverProfile.updateMany({
-            where: { userId },
-            data: { status: 'OFFLINE' },
-          });
-          socket.to('role:DISPATCHER').emit('driver:status', {
-            driverId: userId,
-            status: 'OFFLINE',
-          });
+          const GRACE_MS = 10_000;
+          const disconnectTime = Date.now();
+          socket.data.disconnectTime = disconnectTime;
+
+          setTimeout(async () => {
+            try {
+              // Only proceed if this socket hasn't reconnected
+              if (socket.data.disconnectTime !== disconnectTime) return;
+
+              // Check if driver has an active trip — don't offline mid-trip
+              const activeTrip = await prisma.trip.findFirst({
+                where: {
+                  driverId: socket.data.driverProfileId,
+                  status: { in: ['MATCHED', 'DRIVER_ARRIVING', 'ARRIVED', 'IN_PROGRESS'] },
+                },
+              });
+
+              if (activeTrip) {
+                logger.info({ userId, tripId: activeTrip.id }, 'Driver disconnected but has active trip — keeping ONLINE');
+                return;
+              }
+
+              // No active trip and grace period elapsed — mark OFFLINE
+              await redis.zrem('drivers:locations', userId);
+              await prisma.driverProfile.updateMany({
+                where: { userId },
+                data: { status: 'OFFLINE' },
+              });
+              socket.to('role:DISPATCHER').emit('driver:status', {
+                driverId: userId,
+                status: 'OFFLINE',
+              });
+              logger.info({ userId }, 'Driver marked OFFLINE after disconnect grace period');
+            } catch (err) {
+              logger.error({ userId, err: (err as Error).message }, 'Deferred OFFLINE failed');
+            }
+          }, GRACE_MS);
         }
       } catch (err) {
         logger.error({ userId, err: (err as Error).message }, 'disconnect cleanup failed');

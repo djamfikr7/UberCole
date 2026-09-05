@@ -1746,6 +1746,7 @@ const THOUSAND_SEP: Record<Locale, string> = { fr: '\u202F', ar: ',', en: ',' };
 
 /** 3500.5 → "3 500,50" (fr) / "3,500.50" (en/ar) */
 export function formatNumber(value: number, locale: Locale, maxFrac = 2): string {
+  if (value == null || typeof value !== 'number' || isNaN(value)) return '0';
   const [intPart = '0', fracPart] = value.toFixed(maxFrac).split('.');
   const grouped = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, THOUSAND_SEP[locale]);
   return fracPart ? `${grouped}${DECIMAL_SEP[locale]}${fracPart}` : grouped;

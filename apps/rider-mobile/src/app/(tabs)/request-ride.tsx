@@ -33,6 +33,7 @@ import { apiRequest } from '../../lib/api-client';
 import { decodePolylineToLatLngs } from '../../lib/polyline';
 import { useTripStore } from '../../store/trip-store';
 import type { Location } from '../../store/trip-store';
+import { useAuthStore } from '../../lib/auth';
 import LocationSearchSheet from '../../components/booking/LocationSearchSheet';
 import type { LocationField, LocationSelection } from '../../components/booking/LocationSearchSheet';
 
@@ -168,6 +169,7 @@ function regionForCoords(coords: LatLng[]): Region {
 
 export default function RequestRideScreen() {
   const { t } = useI18n();
+  const riderId = useAuthStore((s) => s.user?.id ?? null);
   const pickup = useTripStore((s) => s.pickup);
   const dropoff = useTripStore((s) => s.dropoff);
   const setPickup = useTripStore((s) => s.setPickup);
@@ -364,12 +366,17 @@ export default function RequestRideScreen() {
     if (code.length === 0 || !selectedEstimate) return;
     setPromoState('checking');
     setPromoMsg(null);
+    if (!riderId) {
+      setPromoState('invalid');
+      setPromoMsg(t('auth.required'));
+      return;
+    }
     try {
       const res = await apiRequest<PromoValidateResponse>('/pricing/promo/validate', {
         method: 'POST',
         body: {
           code,
-          userId: 'self',
+          userId: riderId,
           tripFare: selectedEstimate.fareEstimate,
           vehicleType,
         },

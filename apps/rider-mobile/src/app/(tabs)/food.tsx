@@ -218,7 +218,7 @@ export default function FoodScreen() {
               <View className="flex-1">
                 <Text className="text-body text-text-primary">{m.name}</Text>
                 <Text className="text-caption text-text-tertiary">
-                  ⭐ {m.ratingAvg.toFixed(1)} · {m.items.length} {t('food.itemCount')}
+                  ⭐ {m.ratingAvg?.toFixed(1) ?? '—'} · {m.items.length} {t('food.itemCount')}
                 </Text>
               </View>
               <Ionicons name="chevron-forward" size={20} color="#94A3B8" />

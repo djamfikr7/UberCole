@@ -7,7 +7,7 @@
 
 import { useState } from 'react';
 import { View, Text, TextInput, TouchableOpacity, ScrollView, ActivityIndicator, StyleSheet } from 'react-native';
-import { useI18n } from '@ubercole/shared';
+import { formatCurrency, useI18n } from '@ubercole/shared';
 import { apiRequest } from '../../lib/api-client';
 
 interface FareLineItem {
@@ -31,7 +31,7 @@ const VEHICLE_TYPES = ['ECONOMY', 'COMFORT', 'PREMIUM', 'XL', 'LUX', 'BIKE'] as 
 type VehicleType = typeof VEHICLE_TYPES[number];
 
 export default function FareEstimateScreen() {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [pickupLat, setPickupLat] = useState('36.7538');
   const [pickupLng, setPickupLng] = useState('3.0588');
   const [destLat, setDestLat] = useState('36.7739');
@@ -115,7 +115,7 @@ export default function FareEstimateScreen() {
           {result.breakdown.map((item, i) => (
             <View key={i} style={styles.breakdownRow}>
               <Text style={styles.breakdownLabel}>{item.label}</Text>
-              <Text style={styles.breakdownAmount}>${item.amount.toFixed(2)}</Text>
+              <Text style={styles.breakdownAmount}>{formatCurrency(item.amount, locale)}</Text>
             </View>
           ))}
         </View>

@@ -1,7 +1,7 @@
 ---
 title: Realtime
 status: implemented
-last_updated: 2026-07-29
+last_updated: 2026-08-25
 parent_module: Realtime
 ---
 
@@ -30,10 +30,15 @@ Specific rules this module enforces:
 - All connections require a valid JWT access token (verified via `jsonwebtoken` library)
 - Connections join role-based rooms (`role:RIDER`, `role:DRIVER`, `role:DISPATCHER`) and personal rooms (`user:{userId}`)
 - Driver locations are stored in Redis GEO set (`drivers:locations`) for nearby queries by the matching worker
-- Driver disconnects automatically set status to OFFLINE and remove from Redis GEO set
+- **Driver disconnect grace period (2026-08-25):** Driver disconnects do NOT immediately set status to OFFLINE. Instead:
+  - If driver has active trip (MATCHED, DRIVER_ARRIVING, ARRIVED, IN_PROGRESS) → keep ONLINE
+  - Otherwise, start 10-second grace timer (`GRACE_MS = 10_000`)
+  - If driver reconnects within 10s → cancel timer, stay ONLINE
+  - If timer expires → mark OFFLINE, remove from Redis GEO, notify dispatchers
 - Chat messages are capped at 500 characters and persisted to the `Message` model
 - Trip accept/decline signals use Redis pub/sub channels (`trip:offer:{tripId}:{driverUserId}`)
 - Dispatcher rooms receive all driver location and status broadcasts
+- **Real-time driver location broadcast (2026-08-25):** Driver location updates are broadcast to active trip room (rider + dispatcher) via Socket.IO `driver:location` event, supplementing HTTP polling
 
 ## Architecture
 
@@ -93,8 +98,15 @@ No dedicated Prisma models for realtime. Uses:
 2. Middleware verifies JWT, sets `socket.data.{userId, role, driverProfileId}`
 3. Client joins `role:{role}` and `user:{userId}` rooms
 4. **Driver connect:** Location tracked in Redis GEO set
-5. **Driver disconnect:** Removed from Redis GEO set, status set to OFFLINE, dispatchers notified
+5. **Driver disconnect (2026-08-25):**
+   - Check for active trip (MATCHED, DRIVER_ARRIVING, ARRIVED, IN_PROGRESS)
+   - If active trip exists → keep ONLINE, log "Driver disconnected but has active trip — keeping ONLINE"
+   - Otherwise → start 10s grace timer
+   - On timer expiry → remove from Redis GEO set, set status OFFLINE, notify dispatchers
+   - On reconnect within 10s → cancel timer
 6. Rider/admin/dispatcher disconnect: Room cleanup handled automatically by Socket.IO
+
+**Implementation:** `apps/backend/src/realtime/socket.handlers.ts` lines 272-308. Grace period prevents false OFFLINE status during transient network issues.
 
 ## Error Cases
 
@@ -136,8 +148,10 @@ See [[../../RiskRegister]] — entity-specific risks documented inline.
 | Risk | Mitigation |
 |------|-----------|
 | Unauthenticated connections | JWT middleware rejects invalid tokens |
-| Stale driver locations | Disconnect handler removes from Redis GEO |
+| Stale driver locations | Disconnect handler removes from Redis GEO (after grace period) |
 | Message flooding | 500-char limit; rate limiting on Fastify API |
+| **False OFFLINE during active trip (2026-08-25)** | Active trip check before grace timer; driver stays ONLINE if trip in progress |
+| **Grace period race condition (2026-08-25)** | Timer cancelled on reconnect; only fires if driver truly offline for 10s |
 
 ## Future Improvements
 

@@ -11,7 +11,7 @@ import { Platform } from 'react-native';
 import { Audio } from 'expo-av';
 import * as SecureStore from 'expo-secure-store';
 
-const API_URL = (process.env as Record<string, string>).EXPO_PUBLIC_API_URL || 'http://localhost:3001';
+const API_URL = process.env.EXPO_PUBLIC_API_URL || 'http://localhost:3001';
 
 type RecorderState = 'idle' | 'recording' | 'stopping';
 let state: RecorderState = 'idle';

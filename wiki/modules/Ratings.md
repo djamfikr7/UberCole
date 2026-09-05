@@ -1,7 +1,7 @@
 ---
 title: Ratings
 status: implemented
-last_updated: 2026-07-29
+last_updated: 2026-08-25
 parent_module: Ratings
 ---
 
@@ -35,6 +35,7 @@ Specific rules this module enforces:
 - Rating records are immutable once created (no edit or delete)
 - Trip must be in `COMPLETED` status to be rated
 - The `riderRating` and `driverRating` fields on Trip are set for quick reference
+- **Auto-navigation to rating prompt (2026-08-25):** Rider app automatically navigates from trip-tracking screen to trip-summary screen 2.5 seconds after trip completion. The trip-summary screen displays the rating prompt. This ensures riders are prompted to rate immediately after their trip ends, improving rating completion rates.
 
 ## Architecture
 
@@ -44,6 +45,17 @@ Pattern: Rating creation is handled in `trip.routes.ts` (`POST /trips/:id/rate`)
 src/
   routes/trip.routes.ts    # POST /trips/:id/rate (creation + avg update)
   routes/rating.routes.ts  # GET /ratings/user/:userId, GET /ratings/me
+```
+
+**Rider app flow (2026-08-25):**
+
+```
+trip-tracking.tsx (status === 'completed')
+  ↓ wait 2.5s
+  ↓ auto-navigate
+trip-summary.tsx (displays receipt + rating prompt)
+  ↓ user submits rating
+POST /trips/:id/rate
 ```
 
 ## Database

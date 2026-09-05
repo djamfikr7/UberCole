@@ -13,8 +13,14 @@ import { useAuthStore } from '../../lib/auth';
 export default function LoginScreen() {
   const { t } = useI18n();
   const router = useRouter();
-  const [identifier, setIdentifier] = useState('merchant@ubercole.test');
-  const [password, setPassword] = useState('merchant12345');
+  // Seeded demo account is merchant@ubercole.test / merchant12345 (see prisma/seed.ts).
+  // Values are read from .env so the same login works across local, staging, and prod.
+  const [identifier, setIdentifier] = useState(
+    process.env.EXPO_PUBLIC_DEMO_IDENTIFIER || 'merchant@ubercole.test'
+  );
+  const [password, setPassword] = useState(
+    process.env.EXPO_PUBLIC_DEMO_PASSWORD || 'merchant12345'
+  );
   const login = useAuthStore((s) => s.login);
   const isAuthenticating = useAuthStore((s) => s.isAuthenticating);
   const error = useAuthStore((s) => s.error);

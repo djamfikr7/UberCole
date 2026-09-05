@@ -28,6 +28,9 @@ function WalletIcon({ color, size }: TabIconProps) {
 function SettingsIcon({ color, size }: TabIconProps) {
   return <Ionicons name="person-outline" size={size} color={color} />;
 }
+function DemoIcon({ color, size }: TabIconProps) {
+  return <Ionicons name="flash-outline" size={size} color={color} />;
+}
 
 export default function TabsLayout() {
   // Localized tab labels (P05) — re-renders on locale change via the store.
@@ -88,6 +91,16 @@ export default function TabsLayout() {
         options={{
           title: t('nav.settings'),
           tabBarIcon: ({ color, size }) => <SettingsIcon color={color} size={size} />,
+        }}
+      />
+      {/* Demo Control — on-press button panel for triggering real platform
+          actions (rides, orders, admin stats, dispatcher rebalance) via the
+          platform-orchestrator HTTP API. Hidden in production. */}
+      <Tabs.Screen
+        name="demo-control"
+        options={{
+          title: 'Demo',
+          tabBarIcon: ({ color, size }) => <DemoIcon color={color} size={size} />,
         }}
       />
       {/* Secondary / flow screens — still routable via router.push()/Link, but

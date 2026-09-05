@@ -11,6 +11,7 @@
 import { create } from 'zustand';
 import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
+import { apiRequest } from '../lib/api-client';
 
 // ─── G7: snapshot persistence (web localStorage / native SecureStore) ──
 const SNAPSHOT_KEY = 'ubercole_trip_snapshot';
@@ -118,6 +119,8 @@ export interface ServerTrip {
     id: string;
     fullName: string;
     ratingAvg: number;
+    currentLat: number | null;
+    currentLng: number | null;
     phone?: string | null;
     activeVehicle?: { make: string; model: string; color: string; plateNumber: string } | null;
   } | null;
@@ -194,28 +197,42 @@ export const useTripStore = create<TripState>()((set, get) => ({
   // (instant UI), then reconcile with the server's truth (/trips?status=active).
   rehydrateTrip: async () => {
     try {
+      console.log('[rehydrateTrip] starting…');
       const snapshot = await storageGet(SNAPSHOT_KEY);
+      console.log('[rehydrateTrip] snapshot:', snapshot ? 'found' : 'none');
       if (snapshot) {
         try {
           const parsed = JSON.parse(snapshot) as CurrentTrip;
           set({ currentTrip: parsed });
+          console.log('[rehydrateTrip] snapshot restored, status:', parsed.status);
         } catch {
           await storageRemove(SNAPSHOT_KEY);
         }
       }
 
       // Reconcile with the backend — the server is the source of truth.
+      // Use apiRequest (not raw fetch) so the auto-refresh handles expired tokens.
       const token = await storageGet('ubercole_access_token');
-      if (!token) return;
-      const res = await fetch(`${(process.env as Record<string, string>).EXPO_PUBLIC_API_URL || 'http://localhost:3001'}/api/v1/trips?status=active&limit=1`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (!res.ok) return;
-      const { trips } = (await res.json()) as { trips: ServerTrip[] };
+      if (token) {
+        try {
+          const payload = JSON.parse(atob(token.split('.')[1]));
+          console.log('[rehydrateTrip] token userId:', payload.userId, 'role:', payload.role);
+        } catch {}
+      }
+      const res = await apiRequest<{ trips: ServerTrip[] }>('/trips?status=active&limit=1');
+      if (!res.ok) {
+        console.log('[rehydrateTrip] API not ok:', res.status, res.error);
+        return;
+      }
+      const trips = res.data.trips ?? [];
+      console.log('[rehydrateTrip] active trips from server:', trips.length);
       const active = trips[0];
       if (!active) {
         // Nothing active on the server — drop any stale snapshot
-        if (get().currentTrip) void storageRemove(SNAPSHOT_KEY).catch(() => {});
+        if (get().currentTrip) {
+          set({ currentTrip: null });
+          void storageRemove(SNAPSHOT_KEY).catch(() => {});
+        }
         return;
       }
       const mapped = SERVER_TO_STORE[active.status] ?? 'searching';
@@ -252,15 +269,20 @@ export const useTripStore = create<TripState>()((set, get) => ({
                   color: active.driver.activeVehicle?.color ?? '',
                   licensePlate: active.driver.activeVehicle?.plateNumber ?? '',
                 },
+                // Include driver's live location from backend
+                ...(active.driver.currentLat != null && active.driver.currentLng != null
+                  ? { location: { latitude: active.driver.currentLat, longitude: active.driver.currentLng } }
+                  : {}),
               } as TripDriver
             }
           : {}),
         ...(active.createdAt ? { createdAt: active.createdAt } : {}),
       };
+      console.log('[rehydrateTrip] setting currentTrip:', trip.tripId, trip.status);
       set({ currentTrip: trip });
       await storageSet(SNAPSHOT_KEY, JSON.stringify(trip)).catch(() => {});
-    } catch {
-      // Non-fatal: rehydration failure just leaves the store empty
+    } catch (e) {
+      console.log('[rehydrateTrip] ERROR:', e);
     }
   },
 }));

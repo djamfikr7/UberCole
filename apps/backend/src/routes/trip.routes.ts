@@ -18,8 +18,11 @@ import { checkAndApplyAutoSuspension } from '../services/driver-suspension.servi
 import { trackEvent } from '../services/analytics.service.js';
 import { advanceQuestProgress } from '../services/quest.service.js';
 import { notifyUser } from '../services/notification.service.js';
+import { emitToTripRoom } from '../realtime/socket.handlers.js';
 import { registerDemand, removeDemand } from '../services/surge.service.js';
 import { computeUserTier } from './loyalty.routes.js';
+import { getRoute } from '../services/maps.service.js';
+import { logger } from '../utils/logger.js';
 import type { VehicleType } from '@prisma/client';
 
 // ─── Zod Schemas ────────────────────────────────────────────
@@ -142,6 +145,21 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       }
     }
 
+    // Fetch OSRM route geometry for map display (non-blocking, best-effort)
+    let routeEncoded: string | null = null;
+    try {
+      const routeResult = await getRoute(
+        data.pickupLat,
+        data.pickupLng,
+        data.destinationLat,
+        data.destinationLng,
+      );
+      routeEncoded = routeResult.geometry ?? null;
+    } catch (err) {
+      // Routing is best-effort — trip creation should not fail if OSRM is down
+      logger.warn({ err }, 'Failed to fetch route geometry for trip');
+    }
+
     // Persist trip atomically with promo lock
     const trip = await prisma.$transaction(async (tx) => {
       // Create trip
@@ -167,6 +185,7 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
           surgeMultiplier: fareResult.surgeMultiplier,
           promoCode,
           promoDiscount,
+          routeEncoded,
           status: 'MATCHING',
         },
       });
@@ -244,7 +263,7 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
         orderBy: { requestedAt: 'desc' },
         include: {
           rider: { select: { fullName: true, phone: true } },
-          driver: { include: { user: { select: { id: true, fullName: true, phone: true } } } },
+          driver: { include: { user: { select: { id: true, fullName: true, phone: true } }, activeVehicle: true } },
         },
       }),
       prisma.trip.count({ where }),
@@ -341,13 +360,16 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       await checkAndApplyAutoSuspension(prisma, driverProfile.id);
     }
 
-    // Notify rider that trip is completed
+    // Notify rider that trip is completed (push notification)
     void notifyUser(prisma, completedTrip.riderId, {
       type: 'TRIP_COMPLETED',
       title: 'Trip completed',
       body: `Your trip to ${completedTrip.destinationAddress} is complete. Fare: $${Number(completedTrip.fareEstimate).toFixed(2)}`,
       data: { tripId: id },
     });
+
+    // Notify trip room so rider gets instant status update via Socket.IO
+    emitToTripRoom(id, 'trip:status', { tripId: id, status: 'COMPLETED' });
 
     return reply.send({
       trip: completedTrip,
@@ -445,6 +467,9 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
         data: { tripId: id },
       });
     }
+
+    // Notify trip room so both rider/driver get instant status update via Socket.IO
+    emitToTripRoom(id, 'trip:status', { tripId: id, status: cancelStatus });
 
     return reply.send({ trip: updated });
   });
@@ -559,6 +584,9 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
         },
       });
 
+      // Notify trip room so rider gets instant status update via Socket.IO
+      emitToTripRoom(id, 'trip:status', { tripId: id, status: 'MATCHED' });
+      emitToTripRoom(id, 'match:found', { tripId: id, driverId: updated.driver?.userId ?? '' });
       return reply.send({ trip: updated, message: 'Driver assigned (simulator)' });
     });
 
@@ -583,6 +611,8 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
         },
       });
 
+      // Notify trip room so rider gets instant status update via Socket.IO
+      emitToTripRoom(id, 'trip:status', { tripId: id, status });
       return reply.send({ trip: updated });
     });
   }

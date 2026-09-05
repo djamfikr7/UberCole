@@ -23,8 +23,9 @@ import {
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { useI18n } from '@ubercole/shared';
+import { formatCurrency, useI18n } from '@ubercole/shared';
 import { apiRequest } from '../../lib/api-client';
+import { useTripStore } from '../../store/trip-store';
 
 const VEHICLE_TYPES = ['ECONOMY', 'COMFORT', 'PREMIUM', 'XL', 'LUX', 'BIKE'] as const;
 const PAYMENT_METHODS = ['CASH', 'WALLET'] as const;
@@ -64,7 +65,7 @@ interface NegotiationResponse {
 }
 
 export default function NegotiateScreen() {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const router = useRouter();
   const queryClient = useQueryClient();
 
@@ -97,6 +98,26 @@ export default function NegotiateScreen() {
     if (offer && status && status !== 'OPEN' && !createdTripId) {
       if (status === 'ACCEPTED' && detail?.offer.tripId) {
         setCreatedTripId(detail.offer.tripId);
+        // The offer was accepted server-side (driver pick via another client or
+        // auto-accept) — seed the trip store so trip-tracking has a tripId.
+        const agreedAmount = Number(detail.offer.offeredAmount ?? 0);
+        useTripStore.getState().setTrip({
+          tripId: detail.offer.tripId,
+          status: 'driver_matched',
+          pickup: { latitude: DEMO_PICKUP.lat, longitude: DEMO_PICKUP.lng, address: pickupAddress },
+          dropoff: { latitude: DEMO_DROPOFF.lat, longitude: DEMO_DROPOFF.lng, address: destinationAddress },
+          fareEstimate: {
+            currency: 'DZD',
+            baseFare: 0,
+            distanceFare: 0,
+            timeFare: 0,
+            surgeMultiplier: 1,
+            total: agreedAmount,
+            estimatedDuration: 0,
+            estimatedDistance: 0,
+          },
+          createdAt: new Date().toISOString(),
+        });
       } else {
         // Expired / withdrawn — return to the form
         setOffer(null);
@@ -127,7 +148,7 @@ export default function NegotiateScreen() {
       return;
     }
     if (floor && offered < floor.floorAmount) {
-      setError(`Offer must be at least $${floor.floorAmount.toFixed(2)}`);
+      setError(`Offer must be at least ${formatCurrency(floor.floorAmount, locale)}`);
       return;
     }
     setBusy(true);
@@ -169,6 +190,30 @@ export default function NegotiateScreen() {
       return;
     }
     setCreatedTripId(res.data.tripId);
+    // Seed the trip store so trip-tracking can render the negotiated trip.
+    // Without this the screen mounts with tripId=null and bounces home (B4).
+    const agreedAmount = Number(res.data.agreedAmount ?? 0);
+    useTripStore.getState().setTrip({
+      tripId: res.data.tripId,
+      status: 'driver_matched',
+      pickup: { latitude: DEMO_PICKUP.lat, longitude: DEMO_PICKUP.lng, address: pickupAddress },
+      dropoff: { latitude: DEMO_DROPOFF.lat, longitude: DEMO_DROPOFF.lng, address: destinationAddress },
+      ...(offer
+        ? {
+            fareEstimate: {
+              currency: 'DZD',
+              baseFare: 0,
+              distanceFare: 0,
+              timeFare: 0,
+              surgeMultiplier: 1,
+              total: agreedAmount,
+              estimatedDuration: 0,
+              estimatedDistance: 0,
+            },
+          }
+        : {}),
+      createdAt: new Date().toISOString(),
+    });
     await queryClient.invalidateQueries({ queryKey: ['negotiation-offer'] });
   };
 
@@ -214,7 +259,7 @@ export default function NegotiateScreen() {
             {isFetching ? <ActivityIndicator size="small" color="#0EA5E9" /> : null}
           </View>
           <Text className="text-bodySmall text-text-secondary mb-xs">
-            Offered ${Number(amount).toFixed(2)} · {vehicleType} · {paymentMethod}
+            Offered {formatCurrency(Number(amount), locale)} · {vehicleType} · {paymentMethod}
           </Text>
           <Text className="text-caption text-text-tertiary mb-sm" numberOfLines={1}>
             {pickupAddress} → {destinationAddress}
@@ -258,7 +303,7 @@ export default function NegotiateScreen() {
                 <ActivityIndicator color="#FFFFFF" />
               ) : (
                 <Text className="text-button text-text-inverse">
-                  {r.type === 'COUNTER' ? `Accept $${r.amount.toFixed(2)}` : 'Accept offer'}
+                  {r.type === 'COUNTER' ? `Accept ${formatCurrency(r.amount, locale)}` : 'Accept offer'}
                 </Text>
               )}
             </TouchableOpacity>
@@ -356,11 +401,11 @@ export default function NegotiateScreen() {
           <View className="mb-md">
             <View className="flex-row justify-between mb-xs">
               <Text className="text-bodySmall text-text-secondary">{t('neg.algorithmic')}</Text>
-              <Text className="text-bodySmall text-text-primary">${floor.algorithmicFare.toFixed(2)}</Text>
+              <Text className="text-bodySmall text-text-primary">{formatCurrency(floor.algorithmicFare, locale)}</Text>
             </View>
             <View className="flex-row justify-between">
               <Text className="text-bodySmall text-text-secondary">{t('neg.minAllowed')}</Text>
-              <Text className="text-bodySmall text-text-primary">${floor.floorAmount.toFixed(2)}</Text>
+              <Text className="text-bodySmall text-text-primary">{formatCurrency(floor.floorAmount, locale)}</Text>
             </View>
           </View>
         ) : (

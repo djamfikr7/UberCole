@@ -16,9 +16,11 @@ FROM base AS builder
 # Copy workspace root manifests + lockfile for npm ci
 COPY package.json package-lock.json ./
 COPY apps/backend/package.json ./apps/backend/package.json
+# Root tsconfig — every app tsconfig extends it
+COPY tsconfig.json ./tsconfig.json
 
 # Install all deps (monorepo workspace)
-RUN npm ci --no-audit --no-fund
+RUN npm config set fetch-retries 5 && npm config set fetch-retry-mintimeout 20000 && npm config set fetch-retry-maxtimeout 120000 && npm ci --no-audit --no-fund
 
 # Copy source
 COPY apps/backend/tsconfig.json ./apps/backend/tsconfig.json
@@ -40,8 +42,6 @@ COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/apps/backend/package.json ./apps/backend/package.json
 COPY --from=builder /app/apps/backend/dist ./apps/backend/dist
 COPY --from=builder /app/apps/backend/prisma ./apps/backend/prisma
-COPY --from=builder /app/apps/backend/node_modules/.prisma ./apps/backend/node_modules/.prisma
-COPY --from=builder /app/apps/backend/node_modules/@prisma ./apps/backend/node_modules/@prisma
 
 WORKDIR /app/apps/backend
 
@@ -52,7 +52,7 @@ EXPOSE 3001 3002
 
 # Health check (readiness endpoint)
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD wget --no-verbose --tries=1 --spider http://localhost:3001/health/live || exit 1
+  CMD wget --no-verbose --tries=1 --spider http://127.0.0.1:3001/health/live || exit 1
 
 # Apply migrations then start (ensures schema is up-to-date on boot)
 CMD ["sh", "-c", "npx prisma migrate deploy && node dist/index.js"]

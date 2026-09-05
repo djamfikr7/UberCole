@@ -60,7 +60,7 @@ type CallPhase = 'IDLE' | 'RINGING' | 'ACTIVE' | 'ENDED';
 
 const POLL_MS = 4000;
 const CALL_POLL_MS = 2500;
-const SOCKET_URL = (process.env as Record<string, string>).EXPO_PUBLIC_SOCKET_URL || 'http://localhost:3002';
+const SOCKET_URL = process.env.EXPO_PUBLIC_SOCKET_URL || 'http://localhost:3002';
 
 export default function DriverTripChatScreen() {
   const { tripId: paramTripId } = useLocalSearchParams<{ tripId?: string }>();

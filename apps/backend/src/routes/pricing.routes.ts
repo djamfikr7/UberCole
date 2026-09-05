@@ -8,8 +8,8 @@
 
 import type { FastifyInstance, FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
-import { calculateFareEstimate } from '../services/pricing.service';
-import { validatePromo } from '../services/promotions.service';
+import { calculateFareEstimate } from '../services/pricing.service.js';
+import { validatePromo } from '../services/promotions.service.js';
 
 const fareEstimateSchema = z.object({
   pickupLat: z.number().min(-90).max(90),

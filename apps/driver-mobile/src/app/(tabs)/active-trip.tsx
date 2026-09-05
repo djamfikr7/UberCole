@@ -11,8 +11,9 @@
  * Data: polls GET /api/v1/trips?status=active for the driver's current trip.
  * Lifecycle transitions:
  *   - arrive / start use the dev-only POST /trips/:id/sim-advance endpoint
- *     (the production backend has no driver-facing arrive/start; the dispatcher
- *     advances those states). sim-advance exists only when NODE_ENV !== production.
+ *     when present; otherwise they fall back to the realtime socket
+ *     `trip:status` emit (deployed backends pre-O1 lack arrive/start —
+ *     the socket path applies + broadcasts the same transition, 2026-09-04).
  *   - complete uses the real POST /trips/:id/complete.
  */
 
@@ -24,6 +25,7 @@ import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useI18n } from '@ubercole/shared';
 import { api } from '../../lib/api-client';
+import { emitTripStatusUpdate } from '../../store/driver-store';
 import { decodePolylineToLatLngs } from '../../lib/polyline';
 
 type TripPhase = 'TO_PICKUP' | 'ARRIVED' | 'IN_PROGRESS' | 'COMPLETED';
@@ -86,13 +88,19 @@ function phaseForStatus(status: string): TripPhase {
 
 /** Build a map region that frames both pickup and destination. */
 function regionForTrip(trip: Trip): Region {
-  const lat = (trip.pickupLat + trip.destinationLat) / 2;
-  const lng = (trip.pickupLng + trip.destinationLng) / 2;
+  // Number() coercion: Prisma Decimals arrive as strings over JSON and
+  // `a + b` would concatenate instead of averaging (NaN camera, 2026-09-04).
+  const pLat = Number(trip.pickupLat);
+  const pLng = Number(trip.pickupLng);
+  const dLat = Number(trip.destinationLat);
+  const dLng = Number(trip.destinationLng);
+  const lat = (pLat + dLat) / 2;
+  const lng = (pLng + dLng) / 2;
   return {
     latitude: lat,
     longitude: lng,
-    latitudeDelta: Math.max(Math.abs(trip.pickupLat - trip.destinationLat) * 1.6, 0.02),
-    longitudeDelta: Math.max(Math.abs(trip.pickupLng - trip.destinationLng) * 1.6, 0.02),
+    latitudeDelta: Math.max(Math.abs(pLat - dLat) * 1.6, 0.02),
+    longitudeDelta: Math.max(Math.abs(pLng - dLng) * 1.6, 0.02),
   };
 }
 
@@ -147,6 +155,20 @@ export default function ActiveTripScreen() {
     const to = { lat: trip.destinationLat, lon: trip.destinationLng };
     if (phase !== 'IN_PROGRESS' && from.lat === to.lat && from.lon === to.lon) return;
 
+    // Optimistic track (2026-09-04): paint the straight pickup→destination
+    // line IMMEDIATELY so the map always shows a trace to the rider position,
+    // then upgrade to the drivable road route when the fetch resolves.
+    // Number() coercion: Prisma Decimals serialize as strings over JSON and
+    // some map renderers drop polylines with non-numeric coordinates.
+    const num = (v: unknown): number => Number(v);
+    const straight: LatLng[] = [
+      { latitude: num(trip.pickupLat), longitude: num(trip.pickupLng) },
+      { latitude: num(trip.destinationLat), longitude: num(trip.destinationLng) },
+    ];
+    if (straight.every((p) => Number.isFinite(p.latitude) && Number.isFinite(p.longitude))) {
+      setRoute(straight);
+    }
+
     api
       .post<RouteInfo>('/api/v1/maps/route', {
         fromLat: from.lat,
@@ -156,11 +178,26 @@ export default function ActiveTripScreen() {
       })
       .then((r) => {
         if (cancelled) return;
+        console.log('[Route] ok, geom len=', r.geometry?.length ?? 0, 'dist=', r.distanceMeters);
         setRoute(decodePolylineToLatLngs(r.geometry));
         setRouteMeta({ distanceMeters: r.distanceMeters, durationSeconds: r.durationSeconds });
       })
-      .catch(() => {
-        /* route is a progressive enhancement — fallback to straight-line pins */
+      .catch((e) => {
+        console.log('[Route] FAILED:', e instanceof Error ? `${e.name}:${e.message}` : String(e));
+        // Guaranteed visible trace: real route preferred, straight line
+        // between the two pins when routing fails (2026-09-04 — the map
+        // must never render without a track).
+        if (cancelled) return;
+        const n2 = (v: unknown): number => Number(v);
+        const fallback: LatLng[] = [
+          { latitude: n2(trip.pickupLat), longitude: n2(trip.pickupLng) },
+          { latitude: n2(trip.destinationLat), longitude: n2(trip.destinationLng) },
+        ];
+        if (fallback.every((p) => Number.isFinite(p.latitude) && Number.isFinite(p.longitude))) {
+          setRoute(fallback);
+        }
+        const msg = e instanceof Error ? e.message : String(e);
+        setError(`Route trace: live routing failed (${msg}) — straight line shown`);
       });
     return () => {
       cancelled = true;
@@ -188,7 +225,18 @@ export default function ActiveTripScreen() {
         setPhase(phaseForStatus(status));
         await loadTrip();
       } catch (e) {
-        setError(e instanceof Error ? e.message : 'Failed to update trip');
+        // Fallback: dev-only sim-advance is absent from the deployed backend
+        // (404). Emit the transition over the realtime socket instead — the
+        // server applies + broadcasts it (2026-09-04).
+        const restErr = e instanceof Error ? e.message : 'Failed to update trip';
+        const emitted = emitTripStatusUpdate(trip.id, status);
+        if (emitted) {
+          await new Promise((r) => setTimeout(r, 800));
+          setPhase(phaseForStatus(status));
+          await loadTrip();
+        } else {
+          setError(restErr);
+        }
       } finally {
         setBusy(false);
       }
@@ -222,6 +270,22 @@ export default function ActiveTripScreen() {
   const messageRider = () => {
     if (!trip) return;
     router.push({ pathname: '/(tabs)/trip-chat', params: { tripId: trip.id } });
+  };
+
+  // External turn-by-turn navigation (2026-09-04): opens the device's
+  // installed navigation app (Google Maps / OsmAnd / Waze) via a geo: URI —
+  // pickup while heading there, destination once the rider is aboard.
+  const navigateExternal = () => {
+    if (!trip || (phase !== 'TO_PICKUP' && phase !== 'IN_PROGRESS')) return;
+    const dest =
+      phase === 'IN_PROGRESS'
+        ? { lat: trip.destinationLat, lng: trip.destinationLng, label: trip.destinationAddress }
+        : { lat: trip.pickupLat, lng: trip.pickupLng, label: trip.pickupAddress };
+    if (!Number.isFinite(dest.lat) || !Number.isFinite(dest.lng)) return;
+    const uri = `geo:${dest.lat},${dest.lng}?q=${encodeURIComponent(`${dest.lat},${dest.lng}(${dest.label ?? 'Destination'})`)}`;
+    void Linking.openURL(uri).catch(() => {
+      setError('No navigation app found on this device');
+    });
   };
 
   const triggerSos = async () => {
@@ -280,12 +344,12 @@ export default function ActiveTripScreen() {
       <View style={StyleSheet.absoluteFill}>
         <MapView provider={PROVIDER_DEFAULT} initialRegion={regionForTrip(trip)} showsUserLocation>
           <Marker
-            coordinate={{ latitude: trip.pickupLat, longitude: trip.pickupLng }}
+            coordinate={{ latitude: Number(trip.pickupLat), longitude: Number(trip.pickupLng) }}
             title="Pickup"
             pinColor="#0EA5E9"
           />
           <Marker
-            coordinate={{ latitude: trip.destinationLat, longitude: trip.destinationLng }}
+            coordinate={{ latitude: Number(trip.destinationLat), longitude: Number(trip.destinationLng) }}
             title="Destination"
             pinColor="#EF4444"
           />
@@ -293,10 +357,15 @@ export default function ActiveTripScreen() {
         </MapView>
       </View>
 
-      {/* Top status banner */}
-      <View className="absolute top-12 left-0 right-0 px-lg">
+      {/* Top status banner — inline styles (not classNames): the NativeWind
+          absolute-positioned banner measured zero-size on device (nodes in
+          hierarchy, nothing painted), so layout + colors are explicit here
+          (2026-09-04). */}
+      <View style={{ position: 'absolute', top: 48, left: 16, right: 16, zIndex: 10, elevation: 10 }}>
         {phase === 'TO_PICKUP' && (
-          <View className="bg-brand-secondary rounded-lg px-lg py-md flex-row items-center justify-between shadow-md">
+          <View
+            style={{ backgroundColor: '#10B981', borderRadius: 12, paddingHorizontal: 16, paddingVertical: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}
+          >
             <View className="flex-row items-center">
               <Ionicons name="navigate" size={18} color="#fff" />
               <Text className="text-button text-text-inverse ml-sm">{distanceKm.toFixed(1)} km</Text>
@@ -305,12 +374,16 @@ export default function ActiveTripScreen() {
           </View>
         )}
         {phase === 'ARRIVED' && (
-          <View className="bg-status-warning rounded-lg px-lg py-md items-center shadow-md">
+          <View
+            style={{ backgroundColor: '#F59E0B', borderRadius: 12, paddingHorizontal: 16, paddingVertical: 12, alignItems: 'center' }}
+          >
             <Text className="text-button text-text-inverse">Waiting for rider · {waitLabel}</Text>
           </View>
         )}
         {phase === 'IN_PROGRESS' && (
-          <View className="bg-surface-card rounded-lg px-lg py-md flex-row items-center justify-between shadow-md">
+          <View
+            style={{ backgroundColor: '#FFFFFF', borderRadius: 12, paddingHorizontal: 16, paddingVertical: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}
+          >
             <Text className="text-heading3 text-text-primary">Fare {money(trip.fareEstimate)}</Text>
             <View className="flex-row items-center bg-status-success/15 rounded-full px-md py-xs">
               <Ionicons name="checkmark-circle" size={14} color={GREEN} />
@@ -406,6 +479,17 @@ export default function ActiveTripScreen() {
             )}
             {phase === 'IN_PROGRESS' && (
               <ActionButton label="Complete trip" color="bg-text-primary" busy={busy} onPress={() => void complete()} />
+            )}
+            {(phase === 'TO_PICKUP' || phase === 'IN_PROGRESS') && (
+              <TouchableOpacity
+                className="bg-surface-input rounded-lg py-md items-center mt-md flex-row justify-center"
+                onPress={navigateExternal}
+              >
+                <Ionicons name="navigate-outline" size={18} color="#475569" />
+                <Text className="text-button text-text-secondary ml-sm">
+                  {phase === 'IN_PROGRESS' ? 'Navigate to destination' : 'Navigate to pickup'}
+                </Text>
+              </TouchableOpacity>
             )}
           </View>
         )}

@@ -1,7 +1,7 @@
 ---
 title: Trips
 status: implemented
-last_updated: 2026-07-29
+last_updated: 2026-08-25
 parent_module: Trips
 ---
 
@@ -36,6 +36,8 @@ Specific rules this module enforces:
 - Trip completion triggers payment creation via `chargeTrip` and updates driver stats
 - Rating a trip updates receiver's average and may trigger driver suspension evaluation
 - Simulator endpoints exist for E2E testing (non-production only)
+- **Route polyline persistence (2026-08-25):** Trip creation fetches OSRM route geometry and stores in `routeEncoded` field; best-effort operation (trip succeeds even if OSRM unavailable)
+- **Auto-navigation to rating (2026-08-25):** Rider app auto-navigates to trip-summary screen 2.5s after trip completion, where rating prompt is displayed
 
 ## Architecture
 
@@ -54,6 +56,8 @@ src/
 Prisma models: `apps/backend/prisma/schema.prisma` — relevant model: `Trip`.
 
 **Trip** — full ride record. Key fields: `riderId`, `driverId` (nullable until matched), locations (`pickupLat/Lng`, `destinationLat/Lng`, addresses), route (`routeEncoded`, `distanceMeters`, `estimatedDurationSec`, `actualDurationSec`), vehicle type, fare breakdown (`fareEstimate`, `fareFinal`, `surgeMultiplier`, `baseFare`, `distanceFare`, `timeFare`, `surgeFare`, `promoDiscount`), status (TripStatus enum), timing (`requestedAt`, `matchedAt`, `driverArrivedAt`, `startedAt`, `completedAt`, `cancelledAt`, `cancelReason`), payment (`paymentMethod`, `paymentStatus`, `paymentId`), ratings (`riderRating`, `driverRating`), `conversationId`, `promoCode`.
+
+**routeEncoded field (2026-08-25):** Stores OSRM route geometry (polyline) for map display. Populated during trip creation via `getRoute()` call. Nullable — trip creation succeeds even if OSRM is unavailable (best-effort). Used by rider-mobile trip-tracking screen to render route polyline on map.
 
 ## API
 
@@ -96,9 +100,10 @@ REST endpoints (versioned `/api/v1/trips/...`):
 2. Count rider's completed trips (for new-user surge suppression)
 3. Calculate fare with pricing service
 4. Validate and lock promo code (if provided)
-5. Create trip atomically with promo lock
-6. Enqueue matching job to BullMQ
-7. Register demand in Redis GEO set
+5. **Fetch OSRM route geometry (2026-08-25):** `getRoute(pickup, destination)` → `routeEncoded` (best-effort, non-blocking)
+6. Create trip atomically with promo lock and `routeEncoded`
+7. Enqueue matching job to BullMQ
+8. Register demand in Redis GEO set
 
 ### POST /trips/:id/complete
 

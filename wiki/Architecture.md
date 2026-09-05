@@ -1,6 +1,6 @@
 ---
 status: implemented
-last_updated: 2026-07-25
+last_updated: 2026-08-25
 title: System Architecture
 ---
 
@@ -160,6 +160,27 @@ ubercole/
 
 ## Realtime Infrastructure
 
+### Real-Time Driver Location Flow (2026-08-25)
+
+Rider apps now receive driver location updates via Socket.IO in addition to 3-second HTTP polling. This provides sub-second location updates during active trips.
+
+```mermaid
+sequenceDiagram
+    participant Driver as Driver App
+    participant SocketIO as Socket.IO Server
+    participant Redis as Redis GEO
+    participant Rider as Rider App
+    
+    Driver->>SocketIO: driver:location {lat, lng, heading}
+    SocketIO->>Redis: GEOADD drivers:locations
+    SocketIO->>Rider: driver:location (via trip room)
+    Note over Rider: Updates map marker in real-time
+```
+
+**Implementation:** `apps/rider-mobile/src/app/(tabs)/trip-tracking.tsx` connects to Socket.IO server and listens for `driver:location` and `trip:status` events, supplementing the polling mechanism.
+
+### Trip Event Broadcasting
+
 ```mermaid
 sequenceDiagram
     participant Rider as Rider App
@@ -181,6 +202,32 @@ sequenceDiagram
     Driver->>RT: Emit driver:location (position)
     RT->>Rider: driver:location update (live)
 ```
+
+### Socket.IO Disconnect Grace Period (2026-08-25)
+
+Drivers are not immediately marked OFFLINE on socket disconnect. A 10-second grace period allows for transient network issues without affecting driver availability.
+
+```mermaid
+graph LR
+    A[Driver Disconnects] --> B{Has Active Trip?}
+    B -->|Yes| C[Keep ONLINE]
+    B -->|No| D[Start 10s Grace Timer]
+    D --> E{Reconnects within 10s?}
+    E -->|Yes| F[Cancel Timer]
+    E -->|No| G[Mark OFFLINE + Remove from Redis GEO]
+```
+
+**Implementation:** `apps/backend/src/realtime/socket.handlers.ts` — `GRACE_MS = 10_000`. Active trip statuses protected: `MATCHED`, `DRIVER_ARRIVING`, `ARRIVED`, `IN_PROGRESS`.
+
+### Route Polyline Storage (2026-08-25)
+
+Trip creation now fetches OSRM route geometry and stores it in the `routeEncoded` field. This is a best-effort operation — trip creation succeeds even if OSRM is unavailable.
+
+```
+POST /trips → getRoute(pickup, destination) → routeResult.geometry → routeEncoded field
+```
+
+**Implementation:** `apps/backend/src/routes/trip.routes.ts` lines 147-160. Geometry is fetched before trip creation and persisted atomically with the trip record.
 
 ### Socket.IO Redis Adapter
 

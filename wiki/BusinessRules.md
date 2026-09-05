@@ -1,7 +1,7 @@
 ---
 title: Business Rules
 status: implemented
-last_updated: 2026-07-25
+last_updated: 2026-08-25
 ---
 
 # Business Rules
@@ -123,7 +123,7 @@ Each transition is logged with timestamp for analytics.
 - Driver MUST confirm cash receipt via app (`POST /payments/:tripId/confirm`)
 - Confirmation credits driver wallet with 75% of fare atomically
 - Late confirmations (>24h after trip completion) are tracked for performance scoring
-- 5+ unconfirmed payments triggers automatic suspension review
+- **15+ unconfirmed payments triggers automatic suspension review** (raised from 5 on 2026-08-25 to accommodate high-volume cash testing and production use)
 - Wallet payments require sufficient rider balance (rejected otherwise)
 - Payment creation is idempotent (duplicate charges rejected with 422)
 - Refunds reverse both rider charge and driver earning atomically
@@ -135,11 +135,16 @@ Each transition is logged with timestamp for analytics.
 
 | Condition | Threshold | Action |
 |-----------|-----------|--------|
-| Low average rating | < 3.0 | Temporary suspension (7 days) |
-| Unconfirmed cash payments | ≥ 5 | Temporary suspension (7 days) |
-| Rider complaints | ≥ 10 | Temporary suspension (7 days) |
-| Cancellation rate (30d) | > 40% | Temporary suspension (7 days) |
+| Low average rating | < 3.0 (over 10+ trips) | Temporary suspension (7 days) |
+| Unconfirmed cash payments | **≥ 15** (updated 2026-08-25) | Temporary suspension (7 days) |
+| Rider complaints | ≥ 10 (in 30 days) | Temporary suspension (7 days) |
+| Cancellation rate (30d) | > 40% (over 20+ trips) | Temporary suspension (7 days) |
 | 3rd temporary suspension | cumulative | **Escalation to permanent** |
+
+**Notes:**
+- Unconfirmed payment threshold raised from 5 → 15 on 2026-08-25 to reduce false positives during intensive testing and accommodate real-world cash payment workflows
+- Rating and cancellation thresholds require minimum trip counts for statistical significance
+- All thresholds are configurable in `payments.service.ts`
 
 ### Suspension Behavior
 

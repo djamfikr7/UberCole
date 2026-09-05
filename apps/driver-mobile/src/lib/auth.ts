@@ -1,32 +1,7 @@
 import { create } from 'zustand';
-import { Platform } from 'react-native';
-import * as SecureStore from 'expo-secure-store';
 import { api, ApiError, registerDeviceToken, unregisterDeviceToken } from './api-client';
-import { disconnectDriverSocket } from '../store/driver-store';
-
-// Web-compatible secure storage
-export async function secureGet(key: string): Promise<string | null> {
-  if (Platform.OS === 'web') {
-    return typeof window !== 'undefined' ? localStorage.getItem(key) : null;
-  }
-  return SecureStore.getItemAsync(key);
-}
-
-export async function secureSet(key: string, value: string): Promise<void> {
-  if (Platform.OS === 'web') {
-    if (typeof window !== 'undefined') localStorage.setItem(key, value);
-    return;
-  }
-  await SecureStore.setItemAsync(key, value);
-}
-
-export async function secureDelete(key: string): Promise<void> {
-  if (Platform.OS === 'web') {
-    if (typeof window !== 'undefined') localStorage.removeItem(key);
-    return;
-  }
-  await SecureStore.deleteItemAsync(key);
-}
+import { secureGet, secureSet, secureDelete } from './secure-storage';
+import { disconnectDriverSocket, initDriverSocket } from '../store/driver-store';
 
 export type DriverRole = 'RIDER' | 'DRIVER' | 'ADMIN' | 'DISPATCHER';
 interface User { id: string; email: string; phone?: string; fullName: string; role: DriverRole; }
@@ -54,6 +29,11 @@ export const useAuth = create<AuthState>((set) => ({
       await secureSet('driver_refresh_token', res.refreshToken);
       set({ user: res.user, isLoading: false, isAuthenticating: false });
       void registerDeviceToken(); // G2: push token
+      // The socket is a module singleton torn down on logout. Re-create it
+      // with the fresh JWT so trip:offer / negotiation:offer / driver:location
+      // start flowing immediately after sign-in (the root layout only inits
+      // once at cold start when there may be no token yet).
+      void initDriverSocket();
     } catch (e) {
       const msg = e instanceof ApiError ? e.message : 'Login failed';
       set({ isLoading: false, isAuthenticating: false, error: msg });

@@ -12,7 +12,7 @@
  * Localized AR/EN/FR via @ubercole/shared i18n.
  */
 
-import { useEffect } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
   View,
@@ -27,6 +27,7 @@ import type { Region } from 'react-native-maps';
 import { Ionicons } from '@expo/vector-icons';
 import { useI18n } from '@ubercole/shared';
 import { useTripStore } from '../../store/trip-store';
+import { useAuthStore } from '../../lib/auth';
 import { apiRequest } from '../../lib/api-client';
 
 const DEFAULT_REGION: Region = {
@@ -36,14 +37,13 @@ const DEFAULT_REGION: Region = {
   longitudeDelta: 0.05,
 };
 
-/** Simulated nearby drivers for the "real-time driver proximity" visual. */
-const NEARBY_DRIVERS = [
-  { id: 'd1', latitude: 36.7565, longitude: 3.061 },
-  { id: 'd2', latitude: 36.7515, longitude: 3.055 },
-  { id: 'd3', latitude: 36.7555, longitude: 3.0538 },
-  { id: 'd4', latitude: 36.7508, longitude: 3.0622 },
-  { id: 'd5', latitude: 36.7578, longitude: 3.0574 },
-];
+/** Live driver telemetry fetched from the platform orchestrator (/status). */
+interface LiveDriverInfo {
+  id: string;
+  lat: number;
+  lng: number;
+  phase?: string;
+}
 
 /** Recent destinations (Algiers landmarks). */
 const RECENT_DESTINATIONS = [
@@ -90,17 +90,64 @@ export default function HomeScreen() {
   const setPickup = useTripStore((s) => s.setPickup);
   const setDropoff = useTripStore((s) => s.setDropoff);
   const rehydrateTrip = useTripStore((s) => s.rehydrateTrip);
+  const authUser = useAuthStore((s) => s.user);
+  const authLoading = useAuthStore((s) => s.isLoading);
 
-  // G7: restore the active-trip card after an app restart (snapshot + server truth)
+  // Live driver proximity — poll the platform orchestrator every 4s so the
+  // map shows the REAL roaming driver, not static mock dots.
+  const ORCH = process.env.EXPO_PUBLIC_ORCHESTRATOR_URL || 'http://localhost:8787';
+  const [liveDrivers, setLiveDrivers] = useState<LiveDriverInfo[]>([]);
   useEffect(() => {
-    void rehydrateTrip();
-  }, [rehydrateTrip]);
+    let active = true;
+    const poll = async () => {
+      try {
+        const res = await fetch(`${ORCH}/status`);
+        const st = await res.json();
+        if (!res.ok || !st?.driver?.pos) return;
+        if (active) {
+          const d = st.driver;
+          setLiveDrivers([
+            {
+              id: 'demo-driver',
+              lat: d.pos.lat,
+              lng: d.pos.lng,
+              phase: d.state?.phase ?? 'IDLE',
+            },
+          ]);
+        }
+      } catch { /* orchestrator offline — keep last known */ }
+    };
+    poll();
+    const t = setInterval(poll, 4000);
+    return () => { active = false; clearInterval(t); };
+  }, [ORCH]);
+
+  // G7: restore the active-trip card after an app restart.
+  // Wait until auth bootstrap finishes so the token is fresh (avoids 401 race).
+  useEffect(() => {
+    if (!authLoading && authUser) {
+      void rehydrateTrip();
+    }
+  }, [authLoading, authUser, rehydrateTrip]);
 
   const hasActiveTrip =
     currentTrip &&
     currentTrip.status !== 'completed' &&
     currentTrip.status !== 'cancelled' &&
     currentTrip.status !== 'no_driver_found';
+
+  // DEV: auto-navigate to trip-tracking when active trip detected (remove after demo).
+  const navScheduled = useRef(false);
+  useEffect(() => {
+    if (__DEV__ && hasActiveTrip && !navScheduled.current) {
+      navScheduled.current = true;
+      console.log('[home] will navigate to trip-tracking in 3s');
+      setTimeout(() => {
+        console.log('[home] navigating to trip-tracking now');
+        router.replace('/(tabs)/trip-tracking');
+      }, 3000);
+    }
+  }, [hasActiveTrip]);
 
   // ── Live strip: nearby scooters + open stores ────────────────────────
   const scootersQuery = useQuery({
@@ -170,10 +217,10 @@ export default function HomeScreen() {
           showsMyLocationButton
           showsCompass
         >
-          {NEARBY_DRIVERS.map((d) => (
-            <Marker key={d.id} coordinate={{ latitude: d.latitude, longitude: d.longitude }} tracksViewChanges={false}>
+          {liveDrivers.map((d) => (
+            <Marker key={d.id} coordinate={{ latitude: d.lat, longitude: d.lng }} tracksViewChanges={false}>
               <View className="w-9 h-9 rounded-full bg-surface-card items-center justify-center shadow-md">
-                <Ionicons name="car" size={20} color="#0EA5E9" />
+                <Ionicons name="car" size={20} color="#10B981" />
               </View>
             </Marker>
           ))}

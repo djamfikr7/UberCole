@@ -300,6 +300,14 @@ async function fetchOsrmRoute(
     }
 
     const route = parsed.data.routes[0];
+
+    // Guard against empty/degenerate routes (e.g. local OSRM with wrong map data
+    // returning distance=0, duration=0). Treat these as failures so the caller
+    // can fall through to the fallback OSRM instance.
+    if (route.distance <= 0 && route.duration <= 0) {
+      throw new MapsServiceError('OSRM returned empty route (distance=0, duration=0)', 'osrm');
+    }
+
     return {
       distanceMeters: route.distance,
       durationSeconds: route.duration,

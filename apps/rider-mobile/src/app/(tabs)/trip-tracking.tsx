@@ -21,12 +21,15 @@ import {
   ActivityIndicator,
   StyleSheet,
   Linking,
+  Platform,
 } from 'react-native';
 import MapView, { PROVIDER_DEFAULT, Marker, Polyline } from 'react-native-maps';
 import type { LatLng, Region } from 'react-native-maps';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useI18n, formatCurrency, getLocale } from '@ubercole/shared';
+import { io, type Socket } from 'socket.io-client';
+import * as SecureStore from 'expo-secure-store';
 import { useTripStore } from '../../store/trip-store';
 import type { TripDriver, TripStatus } from '../../store/trip-store';
 import { apiRequest } from '../../lib/api-client';
@@ -46,6 +49,8 @@ interface BackendVehicle {
 interface BackendDriver {
   id: string;
   ratingAvg: number;
+  currentLat: number | null;
+  currentLng: number | null;
   user: { fullName: string; phone: string | null; avatarUrl: string | null } | null;
   activeVehicle: BackendVehicle | null;
 }
@@ -94,6 +99,10 @@ function mapDriver(d: BackendDriver): TripDriver {
       color: d.activeVehicle?.color ?? '',
       licensePlate: d.activeVehicle?.plateNumber ?? '',
     },
+    // Include driver's live location from backend (updated by Socket.IO broadcasts)
+    ...(d.currentLat != null && d.currentLng != null
+      ? { location: { latitude: d.currentLat, longitude: d.currentLng } }
+      : {}),
   };
 }
 
@@ -105,8 +114,10 @@ const POLL_MS = 3000;
 const DRIVER_ETA_BASE_SEC = 300; // simulated driver ETA while heading to pickup
 const DEFAULT_TRIP_DURATION_SEC = 600;
 
-function fmtMoney(n: number): string {
-  return formatCurrency(n, getLocale());
+function fmtMoney(n: number | undefined | null): string {
+  const num = Number(n ?? 0);
+  if (isNaN(num)) return '—';
+  return formatCurrency(num, getLocale());
 }
 
 function fmtMin(sec: number): string {
@@ -168,6 +179,18 @@ function circleAround(lat: number, lng: number, radiusMeters: number, segments =
   return points;
 }
 
+/** Haversine distance in meters between two WGS84 points. */
+function haversineMeters(lat1: number, lng1: number, lat2: number, lng2: number): number {
+  const R = 6371000;
+  const toRad = (d: number) => (d * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
 /** Counts elapsed seconds while `active`; resets each time it becomes active. */
 function useElapsedSeconds(active: boolean): number {
   const [elapsed, setElapsed] = useState(0);
@@ -223,7 +246,8 @@ export default function TripTrackingScreen() {
       { latitude: pickup.latitude, longitude: pickup.longitude },
       { latitude: dropoff.latitude, longitude: dropoff.longitude },
     ];
-    apiRequest<{ geometry?: string }>('/maps/route', {
+    console.log('[TripTracking] Fetching route from', pickup.latitude.toFixed(5), pickup.longitude.toFixed(5), '→', dropoff.latitude.toFixed(5), dropoff.longitude.toFixed(5));
+    apiRequest<{ geometry?: string; distanceMeters?: number }>('/maps/route', {
       method: 'POST',
       body: {
         fromLat: pickup.latitude,
@@ -234,14 +258,18 @@ export default function TripTrackingScreen() {
     })
       .then((res) => {
         if (cancelled) return;
+        console.log('[TripTracking] Route API ok='+res.ok, 'status='+res.status, 'geometry?', !!res.data?.geometry, 'geomLen=', res.data?.geometry?.length ?? 0, 'dist=', res.data?.distanceMeters);
         if (res.ok && res.data.geometry) {
           const decoded = decodePolylineToLatLngs(res.data.geometry);
+          console.log('[TripTracking] Decoded', decoded.length, 'polyline points');
           setRouteCoords(decoded.length >= 2 ? decoded : straightLine);
         } else {
+          console.log('[TripTracking] Using straightLine fallback, ok='+res.ok, 'err='+res.error);
           setRouteCoords(straightLine);
         }
       })
-      .catch(() => {
+      .catch((err) => {
+        console.warn('[TripTracking] Route API FAILED:', err?.message ?? err);
         if (!cancelled) setRouteCoords(straightLine);
       });
     return () => {
@@ -255,7 +283,10 @@ export default function TripTrackingScreen() {
     let cancelled = false;
     const poll = async () => {
       const res = await apiRequest<{ trip: BackendTrip }>(`/trips/${tripId}`);
-      if (cancelled || !res.ok || !res.data.trip) return;
+      if (cancelled || !res.ok || !res.data.trip) {
+        if (!cancelled) console.log('[TripTracking] Poll failed ok='+res.ok);
+        return;
+      }
       const bt = res.data.trip;
       const existing = useTripStore.getState().currentTrip;
       if (!existing || existing.tripId !== bt.id) return;
@@ -263,6 +294,7 @@ export default function TripTrackingScreen() {
       const nextDriver = bt.driver ? mapDriver(bt.driver) : existing.driver;
       const driverChanged = JSON.stringify(nextDriver ?? null) !== JSON.stringify(existing.driver ?? null);
       if (nextStatus !== existing.status || driverChanged) {
+        console.log('[TripTracking] Poll status update:', existing.status, '→', nextStatus, 'backend='+bt.status);
         setTrip({
           ...existing,
           status: nextStatus,
@@ -271,10 +303,129 @@ export default function TripTrackingScreen() {
       }
     };
     void poll();
-    const iv = setInterval(() => void poll(), POLL_MS);
+    const iv = setInterval(() => {
+      console.log('[TripTracking] Polling GET /trips/' + tripId?.substring(0, 8) + '...');
+      void poll();
+    }, POLL_MS);
     return () => {
       cancelled = true;
       clearInterval(iv);
+    };
+  }, [tripId, setTrip]);
+
+  // --- Socket.IO: real-time driver location + status updates ---
+  // Supplements polling with sub-second location updates and instant status
+  // transitions (no 3s polling lag for match/arrive/complete events).
+  const socketRef = useRef<Socket | null>(null);
+  useEffect(() => {
+    if (!tripId) return;
+    let cancelled = false;
+
+    // Retrieve the auth token from SecureStore for Socket.IO handshake
+    const getToken = async (): Promise<string> => {
+      try {
+        if (Platform.OS === 'web') {
+          return (typeof window !== 'undefined' ? localStorage.getItem('ubercole_access_token') : null) ?? '';
+        }
+        return (await SecureStore.getItemAsync('ubercole_access_token')) ?? '';
+      } catch {
+        return '';
+      }
+    };
+
+    void (async () => {
+      if (cancelled) return;
+      const token = await getToken();
+      if (cancelled) return;
+      console.log('[Socket.IO] Connecting to', process.env.EXPO_PUBLIC_SOCKET_URL || 'http://localhost:3002', 'token:', token ? token.substring(0, 20) + '...' : 'EMPTY');
+
+      const socketUrl = process.env.EXPO_PUBLIC_SOCKET_URL || 'http://localhost:3002';
+      const socket: Socket = io(socketUrl, {
+        transports: ['websocket'],
+        auth: { token: token || 'anonymous' },
+      });
+      socketRef.current = socket;
+
+      // Debug: log connection outcome
+      socket.on('connect', () => {
+        console.log('[Socket.IO] Connected, id:', socket.id, '— joining trip room', tripId);
+        socket.emit('trip:join', tripId);
+      });
+      socket.on('connect_error', (err: any) => {
+        console.warn('[Socket.IO] Connection error:', err?.message ?? err);
+      });
+
+      // If already connected (rare race), join immediately
+      if (socket.connected) {
+        console.log('[Socket.IO] Already connected on setup, joining trip room', tripId);
+        socket.emit('trip:join', tripId);
+      }
+
+      // Listen for driver location updates (broadcast from backend to trip room)
+      socket.on('driver:location', (data: { lat: number; lng: number; heading?: number }) => {
+        console.log('[Socket.IO] driver:location', data.lat?.toFixed(5), data.lng?.toFixed(5));
+        const existing = useTripStore.getState().currentTrip;
+        if (!existing || existing.tripId !== tripId) return;
+        if (existing.driver) {
+          setTrip({
+            ...existing,
+            driver: {
+              ...existing.driver,
+              location: { latitude: data.lat, longitude: data.lng },
+            },
+          });
+        } else {
+          // Driver not yet in store — create a minimal entry so the marker shows
+          setTrip({
+            ...existing,
+            driver: {
+              id: data.driverId ?? 'unknown',
+              fullName: 'Your driver',
+              rating: 5,
+              vehicle: { make: '', model: '', color: '', licensePlate: '' },
+              location: { latitude: data.lat, longitude: data.lng },
+            },
+          });
+        }
+      });
+
+      // Listen for instant status transitions (backend emits to trip room)
+      socket.on('trip:status', (data: { tripId: string; status: string }) => {
+        console.log('[Socket.IO] trip:status', data.status, 'tripId=', data.tripId?.substring(0, 8));
+        if (data.tripId !== tripId) return;
+        const existing = useTripStore.getState().currentTrip;
+        if (!existing) return;
+        const nextStatus = mapStatus(data.status);
+        console.log('[Socket.IO] trip:status mapped:', existing.status, '→', nextStatus);
+        if (nextStatus !== existing.status) {
+          setTrip({ ...existing, status: nextStatus });
+        }
+      });
+
+      // Match found — backend emits this when the matching worker assigns a driver
+      socket.on('match:found', async (data: { tripId: string; driverId: string }) => {
+        console.log('[Socket.IO] match:found tripId=', data.tripId?.substring(0, 8), 'driverId=', data.driverId?.substring(0, 8));
+        if (data.tripId !== tripId) return;
+        // Refresh trip from server to get full driver details
+        const res = await apiRequest<{ trip: BackendTrip }>(`/trips/${tripId}`);
+        if (res.ok && res.data.trip) {
+          const bt = res.data.trip;
+          const existing = useTripStore.getState().currentTrip;
+          if (existing && existing.tripId === tripId) {
+            setTrip({
+              ...existing,
+              status: 'driver_matched',
+              ...(bt.driver ? { driver: mapDriver(bt.driver) } : {}),
+            });
+          }
+        }
+      });
+    })();
+
+    return () => {
+      cancelled = true;
+      socketRef.current?.disconnect();
+      socketRef.current = null;
     };
   }, [tripId, setTrip]);
 
@@ -286,16 +437,38 @@ export default function TripTrackingScreen() {
   const arrivedElapsed = useElapsedSeconds(isArrived);
   const inProgressElapsed = useElapsedSeconds(isInProgress);
 
+  // --- Auto-navigate to trip-summary + rating on completion ---
+  // After a brief delay (so the rider sees the completion banner), hand off to
+  // the summary screen where the rating prompt lives (R-012 / R-013).
+  useEffect(() => {
+    if (status !== 'completed' || !tripId || leavingRef.current) return;
+    const timer = setTimeout(() => {
+      goSummary();
+    }, 2500);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [status, tripId]);
+
   if (!currentTrip || !pickup) return null;
 
   const driver = currentTrip.driver ?? null;
-  const fareTotal = currentTrip.fareEstimate?.total ?? 0;
+  const fareTotal = Number(currentTrip.fareEstimate?.total ?? 0);
   const estimatedDuration =
     currentTrip.fareEstimate?.estimatedDuration && currentTrip.fareEstimate.estimatedDuration > 0
       ? currentTrip.fareEstimate.estimatedDuration
       : DEFAULT_TRIP_DURATION_SEC;
 
-  const driverEtaSec = Math.max(0, DRIVER_ETA_BASE_SEC - enRouteElapsed);
+  // Driver ETA: real GPS-based estimate when the driver's live position is
+  // known (socket/REST), ~25 km/h urban speed; otherwise the simulated
+  // countdown fallback (2026-09-04).
+  const driverEtaSec = (() => {
+    const dl = driver?.location;
+    if (dl && pickup) {
+      const meters = haversineMeters(dl.latitude, dl.longitude, pickup.latitude, pickup.longitude);
+      if (Number.isFinite(meters)) return Math.max(0, Math.round((meters / 1000 / 25) * 3600));
+    }
+    return Math.max(0, DRIVER_ETA_BASE_SEC - enRouteElapsed);
+  })();
   const tripEtaSec = Math.max(0, estimatedDuration - inProgressElapsed);
   const tripProgress = Math.min(1, inProgressElapsed / estimatedDuration);
 
@@ -384,6 +557,15 @@ export default function TripTrackingScreen() {
           )}
           {routeCoords.length >= 2 && (
             <Polyline coordinates={routeCoords} strokeColor="#0EA5E9" strokeWidth={5} />
+          )}
+          {/* Driver live location marker (real-time via Socket.IO) */}
+          {driver?.location && (
+            <Marker
+              coordinate={{ latitude: driver.location.latitude, longitude: driver.location.longitude }}
+              title={driver.fullName}
+              description="Your driver"
+              pinColor="#10B981"
+            />
           )}
           {status === 'searching' && (
             <>

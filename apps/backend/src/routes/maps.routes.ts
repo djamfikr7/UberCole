@@ -13,7 +13,7 @@ import {
   reverseGeocode,
   getRoute,
   MapsServiceError,
-} from '../services/maps.service';
+} from '../services/maps.service.js';
 
 const geocodeQuerySchema = {
   type: 'object',

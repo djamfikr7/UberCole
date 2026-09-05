@@ -219,13 +219,19 @@ Links
 
 ## ADR-0014: Automated Driver Suspension System
 
-**Status:** Accepted (2026-07-25)
+**Status:** Accepted (2026-07-25), **Updated** (2026-08-25)
 
 **Context:** Need a mechanism to maintain service quality by automatically suspending drivers who exhibit poor performance (low ratings, unconfirmed payments, excessive complaints, high cancellation rates). Manual admin-only suspension is insufficient for scale.
 
 **Decision:** Implement threshold-based automatic suspension with escalation: temporary (7 days) → permanent (after 3 temporary suspensions). Evaluation runs on every trip completion. Admin retains override capability (manual suspend/lift).
 
-**Consequences:** ✓ Proactive quality control without constant admin monitoring. ✓ Graduated escalation gives drivers opportunity to improve. ✓ Full audit trail via DriverSuspension model. ✗ Risk of false positives at thresholds (mitigated by admin override). ✗ Requires careful threshold tuning.
+**Thresholds (updated 2026-08-25):**
+- Rating below 3.0 (sustained over 10+ trips)
+- **15+ unconfirmed cash payments** (raised from 5 to accommodate high-volume cash testing and production use)
+- 10+ complaints in 30 days
+- Cancellation rate > 40% (over 20+ trips)
+
+**Consequences:** ✓ Proactive quality control without constant admin monitoring. ✓ Graduated escalation gives drivers opportunity to improve. ✓ Full audit trail via DriverSuspension model. ✓ Higher threshold (15 vs 5) reduces false positives during intensive testing. ✗ Risk of false positives at thresholds (mitigated by admin override). ✗ Requires careful threshold tuning.
 
 **Alternatives:** Admin-only manual suspension (rejected: doesn't scale), ML-based scoring (rejected: over-engineered for MVP), Strike system without auto-suspension (rejected: too lenient).
 

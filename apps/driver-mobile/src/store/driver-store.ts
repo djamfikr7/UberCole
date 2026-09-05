@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { io, type Socket } from 'socket.io-client';
-import { secureGet } from '../lib/auth';
+import { secureGet } from '../lib/secure-storage';
 import { api } from '../lib/api-client';
 
 const SOCKET_URL =
@@ -116,9 +116,10 @@ function driverSocket(): Socket {
       transports: ['websocket'],
       autoConnect: false,
       // Exponential reconnect backoff (default delay 1s, ×2 per attempt)
-      // capped at 10s, bounded to 30 attempts instead of infinite 1s retries.
+      // capped at 10s, unbounded attempts: a driver app must NEVER stop
+      // trying (a capped count left backgrounded drivers permanently
+      // disconnected → "unavailable while toggled online", 2026-09-04).
       reconnectionDelayMax: 10000,
-      reconnectionAttempts: 30,
     });
   }
   return _socket;
@@ -138,11 +139,29 @@ export function disconnectDriverSocket(): void {
 }
 
 /** Stream the driver's position to the backend (Redis GEO set for matching). */
+let _lastLocation: { lat: number; lng: number } | null = null;
+
 export function reportDriverLocation(lat: number, lng: number): void {
+  _lastLocation = { lat, lng };
   const socket = driverSocket();
   if (socket.connected) {
     socket.emit('driver:location', { lat, lng });
   }
+}
+
+/**
+ * Realtime lifecycle fallback (2026-09-04): advance a trip's status over the
+ * driver socket when the REST path is unavailable (e.g. dev-only sim-advance
+ * missing from the deployed backend). Returns true if emitted.
+ */
+export function emitTripStatusUpdate(tripId: string, status: string): boolean {
+  const socket = driverSocket();
+  console.log('[Socket] emitTripStatusUpdate', status, 'connected=', socket.connected);
+  if (socket.connected) {
+    socket.emit('trip:status', { tripId, status });
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -161,6 +180,12 @@ export async function initDriverSocket(): Promise<() => void> {
   const onConnect = async () => {
     const { status } = useDriverStore.getState();
     socket.emit('driver:status', { status });
+    // Re-register position immediately: after a reconnect the server-side
+    // GEO entry may have expired (grace) while the UI still shows ONLINE.
+    // Without this the driver is invisible to matching (2026-09-04).
+    if (status !== 'OFFLINE' && _lastLocation) {
+      socket.emit('driver:location', _lastLocation);
+    }
   };
 
   const onOffer = (payload: unknown) => {
@@ -184,15 +209,18 @@ export async function initDriverSocket(): Promise<() => void> {
     }
   };
 
-  // Offer window lapsed without a response — clear the stale offer card
+  // Fare-bargaining: if the driver's offer window lapses we clear the stale
+  // card locally. (The backend only broadcasts `negotiation:expired` to the
+  // rider's room, so we also keep a client-side expiry — see B1.)
   const onNegotiationExpired = () => {
     useDriverStore.setState({ negotiationOffer: null });
   };
 
-  const onStatus = (payload: unknown) => {
-    if (payload && typeof payload === 'object') {
-      useDriverStore.setState(payload as Partial<DriverState>);
-    }
+  // The backend broadcasts `trip:status` as { tripId, status, timestamp }
+  // into the trip room — a trip lifecycle status (e.g. IN_PROGRESS), NOT this
+  // driver's own ONLINE/OFFLINE/BUSY state. Do not write it into the store.
+  const onTripStatus = () => {
+    /* intentionally ignored — driver online-state is only set by driver:status */
   };
 
   socket.on('connect', onConnect);
@@ -200,7 +228,7 @@ export async function initDriverSocket(): Promise<() => void> {
   socket.on('negotiation:offer', onNegotiationOffer);
   socket.on('negotiation:chosen', onNegotiationChosen);
   socket.on('negotiation:expired', onNegotiationExpired);
-  socket.on('trip:status', onStatus);
+  socket.on('trip:status', onTripStatus);
 
   return () => {
     socket.off('connect', onConnect);
@@ -208,6 +236,6 @@ export async function initDriverSocket(): Promise<() => void> {
     socket.off('negotiation:offer', onNegotiationOffer);
     socket.off('negotiation:chosen', onNegotiationChosen);
     socket.off('negotiation:expired', onNegotiationExpired);
-    socket.off('trip:status', onStatus);
+    socket.off('trip:status', onTripStatus);
   };
 }

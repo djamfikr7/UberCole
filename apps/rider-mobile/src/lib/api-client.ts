@@ -60,7 +60,7 @@ async function secureDelete(key: string): Promise<void> {
 }
 
 const BASE_URL =
-  (process.env as Record<string, string>).EXPO_PUBLIC_API_URL || 'http://localhost:3001';
+  process.env.EXPO_PUBLIC_API_URL || 'http://localhost:3001';
 
 // ---------------------------------------------------------------------------
 // Helpers

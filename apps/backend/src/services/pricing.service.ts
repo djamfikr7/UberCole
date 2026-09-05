@@ -285,7 +285,7 @@ export async function calculateFareEstimate(
     promoCode: undefined,
     fareEstimate: round2(fareEstimate),
     minFare: round2(minFare),
-    currency: 'USD',
+    currency: 'DZD',
     breakdown,
   };
 }

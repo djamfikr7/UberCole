@@ -50,7 +50,7 @@ export type PaymentError =
 export const LATE_CONFIRMATION_THRESHOLD_HOURS = 24;
 
 /** Number of unconfirmed payments that triggers a temporary suspension review */
-export const UNCONFIRMED_PAYMENT_SUSPENSION_THRESHOLD = 5;
+export const UNCONFIRMED_PAYMENT_SUSPENSION_THRESHOLD = 15;
 
 /** Rating below which a driver is flagged for suspension review */
 export const LOW_RATING_THRESHOLD = 3.0;

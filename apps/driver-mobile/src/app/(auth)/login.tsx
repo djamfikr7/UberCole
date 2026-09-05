@@ -6,8 +6,13 @@ import { useAuth } from '../../lib/auth';
 export default function LoginScreen() {
   const router = useRouter();
   const { login, isAuthenticating, error } = useAuth();
-  const [email, setEmail] = useState('driver@ubercole.test');
-  const [password, setPassword] = useState('driver12345');
+  // Pre-fill with seeded demo credentials (see apps/backend/prisma/seed.ts).
+  const [email, setEmail] = useState(
+    process.env.EXPO_PUBLIC_DEMO_IDENTIFIER || 'driver@ubercole.test'
+  );
+  const [password, setPassword] = useState(
+    process.env.EXPO_PUBLIC_DEMO_PASSWORD || 'driver12345'
+  );
 
   async function handleSubmit() {
     try {

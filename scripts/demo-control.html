@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>UberCole — Demo Control</title>
+  <style>
+    :root {
+      --bg: #0F172A;
+      --card: #1E293B;
+      --text: #F8FAFC;
+      --muted: #94A3B8;
+      --accent: #0EA5E9;
+      --ok: #10B981;
+      --warn: #F59E0B;
+      --err: #EF4444;
+    }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      margin: 0;
+      padding: 24px;
+      max-width: 920px;
+      margin-inline: auto;
+    }
+    h1 { margin: 0 0 4px 0; font-size: 28px; }
+    .sub { color: var(--muted); font-size: 13px; margin-bottom: 20px; }
+    .row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .card { background: var(--card); padding: 16px; border-radius: 12px; }
+    .card h2 { margin: 0 0 12px 0; font-size: 14px; color: var(--muted); text-transform: uppercase; letter-spacing: 1px; }
+    button {
+      display: flex; align-items: center; gap: 12px;
+      width: 100%; padding: 14px 16px; margin-bottom: 8px;
+      border: none; border-radius: 10px; cursor: pointer;
+      color: #fff; font-size: 14px; font-weight: 600;
+      text-align: left;
+    }
+    button:hover { filter: brightness(1.1); }
+    button:disabled { opacity: 0.5; cursor: wait; }
+    .icon {
+      width: 28px; height: 28px; border-radius: 6px;
+      background: rgba(255,255,255,0.18);
+      display: flex; align-items: center; justify-content: center;
+      font-size: 14px;
+    }
+    .label { display: block; }
+    .desc { display: block; font-size: 11px; opacity: 0.85; font-weight: 400; margin-top: 2px; }
+    pre {
+      background: #020617; color: #A5F3FC; padding: 12px;
+      border-radius: 8px; font-size: 11px; overflow: auto; max-height: 240px;
+    }
+    .status-pill {
+      display: inline-block; padding: 2px 8px; border-radius: 999px;
+      font-size: 11px; font-weight: 600;
+    }
+    .pill-on { background: #064E3B; color: #6EE7B7; }
+    .pill-off { background: #4B5563; color: #D1D5DB; }
+    #status { font-size: 12px; }
+    #status .row { grid-template-columns: 1fr 1fr; }
+    #status .label { color: var(--muted); font-size: 11px; }
+  </style>
+</head>
+<body>
+  <h1>UberCole — Demo Control</h1>
+  <p class="sub">
+    One-tap buttons for real-world platform use cases across all 4 personas
+    (Rider, Driver, Merchant, Admin, Dispatcher). Press any button to trigger
+    the corresponding action on the live UberCole platform running on
+    <code>localhost:3005</code>. The Android device (Rider app) sees every
+    event in real time.
+  </p>
+
+  <div class="row">
+    <div class="card">
+      <h2>Rider</h2>
+      <button style="background:#0EA5E9" onclick="run('trigger-ride', this)">
+        <span class="icon">🚗</span>
+        <span class="label">Request ride (ECONOMY)
+          <span class="desc">Rider requests economy → driver auto-accepts → full lifecycle</span>
+        </span>
+      </button>
+      <button style="background:#8B5CF6" onclick="run('trigger-ride-premium', this)">
+        <span class="icon">🚙</span>
+        <span class="label">Request ride (PREMIUM)
+          <span class="desc">Premium ride paid via wallet</span>
+        </span>
+      </button>
+      <button style="background:#EF4444" onclick="run('trigger-ride-cancel', this)">
+        <span class="icon">✖</span>
+        <span class="label">Cancel active ride
+          <span class="desc">Rider cancels the current trip</span>
+        </span>
+      </button>
+      <button style="background:#10B981" onclick="run('trigger-order', this)">
+        <span class="icon">📦</span>
+        <span class="label">Create delivery order
+          <span class="desc">Rider creates a delivery; merchant auto-fulfills</span>
+        </span>
+      </button>
+    </div>
+
+    <div class="card">
+      <h2>Driver (simulated)</h2>
+      <button style="background:#0EA5E9" onclick="run('reset', this)">
+        <span class="icon">↺</span>
+        <span class="label">Reset platform
+          <span class="desc">Cancels all active trips & orders</span>
+        </span>
+      </button>
+      <button style="background:#DC2626" onclick="run('run-all', this)">
+        <span class="icon">⚡</span>
+        <span class="label">Run ALL use cases
+          <span class="desc">Triggers every action in sequence — full platform demo</span>
+        </span>
+      </button>
+    </div>
+
+    <div class="card">
+      <h2>Admin</h2>
+      <button style="background:#F59E0B" onclick="run('trigger-admin-stats', this)">
+        <span class="icon">📊</span>
+        <span class="label">Platform stats
+          <span class="desc">Live users / drivers / trips / payments</span>
+        </span>
+      </button>
+    </div>
+
+    <div class="card">
+      <h2>Dispatcher</h2>
+      <button style="background:#06B6D4" onclick="run('trigger-dispatch', this)">
+        <span class="icon">🛰</span>
+        <span class="label">List available drivers
+          <span class="desc">Query nearby available drivers in zone</span>
+        </span>
+      </button>
+    </div>
+  </div>
+
+  <div class="card" style="margin-top: 16px;">
+    <h2>Live status <span id="conn" class="status-pill pill-off">connecting…</span></h2>
+    <pre id="status">loading…</pre>
+  </div>
+
+  <div class="card" style="margin-top: 16px;">
+    <h2>Last result</h2>
+    <pre id="result">click a button above</pre>
+  </div>
+
+  <script>
+    const ORCH = "http://localhost:8787";
+    async function run(action, btn) {
+      btn.disabled = true;
+      try {
+        const r = await fetch(`${ORCH}/control`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action }),
+        });
+        const data = await r.json();
+        document.getElementById('result').textContent = JSON.stringify(data, null, 2);
+      } catch (e) {
+        document.getElementById('result').textContent = 'ERROR: ' + e.message;
+      } finally {
+        btn.disabled = false;
+      }
+    }
+    async function poll() {
+      try {
+        const r = await fetch(`${ORCH}/status`);
+        const s = await r.json();
+        document.getElementById('status').textContent = JSON.stringify(s, null, 2);
+        const conn = document.getElementById('conn');
+        conn.textContent = 'connected · ' + s.ridesRequested + ' rides · ' + s.ordersCreated + ' orders';
+        conn.className = 'status-pill pill-on';
+      } catch (e) {
+        document.getElementById('conn').textContent = 'disconnected';
+        document.getElementById('conn').className = 'status-pill pill-off';
+      }
+    }
+    setInterval(poll, 2000);
+    poll();
+  </script>
+</body>
+</html>

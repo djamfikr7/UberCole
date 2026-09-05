@@ -856,3 +856,7 @@ Previously required a manual `psql` step + `read -r` pause. Now:
 ## 2026-09-05 — Rider-to-driver tipping (wallet-only, 100% to driver)
 - Backend: tipTrip service (once-per-trip guard, 1–10,000 DZD, atomic debit/credit) + POST /trips/:id/tip + TIP_RECEIVED notify. No migration (free-String tx types).
 - Rider: tip block on rate-driver done-view (50/100/200 chips + custom, sent/error states). Driver surfaces via existing wallet transactions.
+
+## 2026-09-05 — Trip-start PIN verification (stored random PIN, 100% driver flow)
+- Backend: trip_start_pin migration (startPin/pinAttempts), PIN issued at creation, redacted on reads except rider-owner/support, POST /trips/:id/start (ARRIVED→IN_PROGRESS, 5-attempt lockout, legacy null-PIN start, trip:status emit). Deployed to staging via migrate deploy.
+- Rider: pickup PIN card on tracking (enroute/arrived). Driver: PIN entry, real-endpoint-first with sim-advance/socket fallbacks kept.

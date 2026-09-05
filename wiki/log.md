@@ -852,3 +852,7 @@ Previously required a manual `psql` step + `read -r` pause. Now:
 - Merchant: POST /merchants/me/orders/:id/cancel + dashboard Cancel + wallet settlements/payouts history (existing endpoints).
 - Rider: honest disabled Trusted-contacts/attachments/soon settings; dispatch zones header fixed; recordings local-disk documented.
 - Infra unchanged: Photon disabled → public fallback, OSRM needs prepare-osrm.sh data, Valhalla needs custom_files (local-first gaps tracked, no behavior change).
+
+## 2026-09-05 — Rider-to-driver tipping (wallet-only, 100% to driver)
+- Backend: tipTrip service (once-per-trip guard, 1–10,000 DZD, atomic debit/credit) + POST /trips/:id/tip + TIP_RECEIVED notify. No migration (free-String tx types).
+- Rider: tip block on rate-driver done-view (50/100/200 chips + custom, sent/error states). Driver surfaces via existing wallet transactions.

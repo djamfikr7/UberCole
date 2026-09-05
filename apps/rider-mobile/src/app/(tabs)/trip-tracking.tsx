@@ -59,6 +59,7 @@ interface BackendTrip {
   id: string;
   status: string;
   driver: BackendDriver | null;
+  startPin?: string | null;
 }
 
 /** Map a backend TripStatus onto the store's TripStatus. */
@@ -219,6 +220,7 @@ export default function TripTrackingScreen() {
 
   const [routeCoords, setRouteCoords] = useState<LatLng[]>([]);
   const [note, setNote] = useState<string | null>(null);
+  const [startPin, setStartPin] = useState<string | null>(null);
   const [confirmingCancel, setConfirmingCancel] = useState(false);
   const [cancelling, setCancelling] = useState(false);
 
@@ -288,6 +290,8 @@ export default function TripTrackingScreen() {
         return;
       }
       const bt = res.data.trip;
+      const pin = bt.startPin ?? null;
+      setStartPin((prev) => (prev === pin ? prev : pin));
       const existing = useTripStore.getState().currentTrip;
       if (!existing || existing.tripId !== bt.id) return;
       const nextStatus = mapStatus(bt.status);
@@ -410,6 +414,8 @@ export default function TripTrackingScreen() {
         const res = await apiRequest<{ trip: BackendTrip }>(`/trips/${tripId}`);
         if (res.ok && res.data.trip) {
           const bt = res.data.trip;
+          const pin = bt.startPin ?? null;
+          setStartPin((prev) => (prev === pin ? prev : pin));
           const existing = useTripStore.getState().currentTrip;
           if (existing && existing.tripId === tripId) {
             setTrip({
@@ -602,6 +608,15 @@ export default function TripTrackingScreen() {
         <View className="items-center mb-md">
           <View className="w-10 h-1 rounded-full bg-border" />
         </View>
+
+        {(isEnRoute || isArrived) && startPin != null && (
+          <View className="bg-surface-background rounded-xl border border-border p-md mb-md items-center">
+            <Text className="text-caption text-text-tertiary">Pickup PIN — show it to your driver</Text>
+            <Text className="text-heading1 text-text-primary mt-xs" style={{ fontFamily: 'monospace', letterSpacing: 8 }}>
+              {startPin.split('').join(' ')}
+            </Text>
+          </View>
+        )}
 
         {status === 'searching' && (
           <SearchingSheet

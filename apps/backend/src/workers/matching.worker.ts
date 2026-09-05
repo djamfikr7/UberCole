@@ -17,7 +17,7 @@ import { PrismaClient } from '@prisma/client';
 import { Server as SocketIOServer } from 'socket.io';
 import { logger } from '../utils/logger.js';
 import { notifyUser } from '../services/notification.service.js';
-import { removeDemand } from '../services/surge.service.js';
+import { removeDemand, registerDemand } from '../services/surge.service.js';
 
 const MAX_DRIVER_ATTEMPTS = 5;
 const OFFER_TIMEOUT_MS = 30_000;
@@ -40,6 +40,26 @@ export function startMatchingWorker(io: SocketIOServer, prisma: PrismaClient, re
       const data = job.data as { tripId: string; pickupLat: number; pickupLng: number; vehicleType: string };
       const { tripId, pickupLat, pickupLng, vehicleType } = data;
       logger.info({ tripId, pickupLat, pickupLng, vehicleType }, 'Matching: processing trip');
+
+      // Scheduled-ride due gate: delayed jobs fire at pickup−15min.
+      const dueTrip = await prisma.trip.findUnique({ where: { id: tripId }, select: { status: true, riderId: true, pickupLat: true, pickupLng: true } });
+      if (!dueTrip || (dueTrip.status !== 'SCHEDULED' && dueTrip.status !== 'MATCHING')) {
+        logger.info({ tripId, status: dueTrip?.status ?? 'MISSING' }, 'Matching: trip no longer matchable, skipping');
+        return;
+      }
+      if (dueTrip.status === 'SCHEDULED') {
+        await prisma.trip.updateMany({ where: { id: tripId, status: 'SCHEDULED' }, data: { status: 'MATCHING' } });
+        void registerDemand(redis, tripId, dueTrip.pickupLat, dueTrip.pickupLng);
+        io.to(`user:${dueTrip.riderId}`).emit('trip:status', { tripId, status: 'MATCHING' });
+        void notifyUser(prisma, dueTrip.riderId, {
+          type: 'RIDE_MATCHING_STARTED',
+          title: 'Finding your driver',
+          body: 'Your scheduled ride is now being matched',
+          data: { tripId },
+        }).catch((err) => {
+          logger.warn({ err, tripId }, 'RIDE_MATCHING_STARTED notification failed');
+        });
+      }
 
       // Multi-zone radius fallback: try progressively larger radii (5 → 10 → 20 km)
       let eligibleDrivers: { userId: string; id: string }[] = [];

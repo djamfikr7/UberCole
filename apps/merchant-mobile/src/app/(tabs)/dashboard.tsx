@@ -231,6 +231,21 @@ export default function MerchantDashboard() {
               <Text className="text-body font-semibold text-text-primary">{t('order.total')}</Text>
               <Text className="text-body font-semibold text-brand-primary">{formatCurrency(Number(o.total))}</Text>
             </View>
+            {(o.status === 'CREATED' || o.status === 'CONFIRMED') && (
+              <TouchableOpacity
+                className="mt-sm rounded-lg border border-border py-sm items-center"
+                onPress={() => {
+                  void (async () => {
+                    const res = await apiRequest(`/merchants/me/orders/${o.id}/cancel`, { method: 'POST' });
+                    if (res.ok) void ordersQuery.refetch();
+                    else setError(res.error ?? 'Cancel failed');
+                  })();
+                }}
+              >
+                {/* No 'order.cancel' locale key — literal per Task 4 (do not add locale keys here). */}
+                <Text className="text-bodySmall text-brand-danger">Cancel</Text>
+              </TouchableOpacity>
+            )}
             {o.pickupWindow && (
               <Text className="text-caption text-text-tertiary mt-xs">
                 {t('order.pickupWindow')}: {formatTime(o.pickupWindow.start ?? '')}

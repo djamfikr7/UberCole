@@ -17,6 +17,7 @@ import { calculateFareEstimate, haversineDistance } from '../services/pricing.se
 import { validatePromo, lockPromoForUser } from '../services/promotions.service.js';
 import { chargeTrip, tipTrip } from '../services/payments.service.js';
 import { canAttemptPin, generateStartPin, isPinFormat, redactStartPin } from '../services/trip-pin.js';
+import { validateScheduledFor, computeMatchDelayMs, isWithinMatchLead } from '../services/scheduled-ride.js';
 import { checkAndApplyAutoSuspension } from '../services/driver-suspension.service.js';
 import { trackEvent } from '../services/analytics.service.js';
 import { advanceQuestProgress } from '../services/quest.service.js';
@@ -40,6 +41,7 @@ const createTripSchema = z.object({
   vehicleType: z.enum(['ECONOMY', 'COMFORT', 'PREMIUM', 'XL', 'LUX', 'BIKE']).default('ECONOMY'),
   paymentMethod: z.enum(['CASH', 'WALLET']).default('CASH'),
   promoCode: z.string().max(50).optional(),
+  scheduledFor: z.string().datetime().optional(),
 });
 
 const cancelTripSchema = z.object({
@@ -90,7 +92,7 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
     const activeTrip = await prisma.trip.findFirst({
       where: {
         riderId,
-        status: { in: ['REQUESTED', 'MATCHING', 'MATCHED', 'DRIVER_ARRIVING', 'ARRIVED', 'IN_PROGRESS'] },
+        status: { in: ['REQUESTED', 'MATCHING', 'SCHEDULED', 'MATCHED', 'DRIVER_ARRIVING', 'ARRIVED', 'IN_PROGRESS'] },
       },
     });
 
@@ -156,6 +158,17 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       }
     }
 
+    let scheduledFor: Date | null = null;
+    if (data.scheduledFor !== undefined) {
+      const at = new Date(data.scheduledFor);
+      const err = validateScheduledFor(at, Date.now());
+      if (err) {
+        return reply.status(422).send({ error: err, message: 'Pickup must be 1 hour to 7 days ahead' });
+      }
+      scheduledFor = at;
+    }
+    const immediate = scheduledFor === null || isWithinMatchLead(scheduledFor, Date.now());
+
     // Fetch OSRM route geometry for map display (non-blocking, best-effort)
     let routeEncoded: string | null = null;
     try {
@@ -198,7 +211,8 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
           promoDiscount,
           routeEncoded,
           startPin: generateStartPin(),
-          status: 'MATCHING',
+          ...(scheduledFor !== null ? { scheduledFor } : {}),
+          status: immediate ? 'MATCHING' : 'SCHEDULED',
         },
       });
 
@@ -215,16 +229,24 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       return newTrip;
     });
 
-    // Enqueue matching job
-    await (fastify as unknown as { queues: { matching: { add: (name: string, data: unknown) => Promise<void> } } }).queues.matching.add('find-driver', {
-      tripId: trip.id,
-      pickupLat: data.pickupLat,
-      pickupLng: data.pickupLng,
-      vehicleType: data.vehicleType,
-    });
-
-    // Register in surge demand geo set (removed when matching completes/cancels)
-    void registerDemand(redis, trip.id, data.pickupLat, data.pickupLng);
+    // Enqueue matching job (delayed for scheduled rides)
+    const queues = (fastify as unknown as { queues: { matching: { add: (name: string, data: unknown, opts?: unknown) => Promise<void> } } }).queues;
+    if (immediate) {
+      await queues.matching.add('find-driver', {
+        tripId: trip.id,
+        pickupLat: data.pickupLat,
+        pickupLng: data.pickupLng,
+        vehicleType: data.vehicleType,
+      });
+      void registerDemand(redis, trip.id, data.pickupLat, data.pickupLng);
+    } else {
+      const delay = computeMatchDelayMs(scheduledFor as Date, Date.now());
+      await queues.matching.add(
+        'find-driver',
+        { tripId: trip.id, pickupLat: data.pickupLat, pickupLng: data.pickupLng, vehicleType: data.vehicleType },
+        { delay, jobId: `match-${trip.id}` },
+      );
+    }
 
     // G3: server-side analytics
     trackEvent(prisma, { userId: riderId, eventType: 'trip_requested', eventData: { vehicleType: data.vehicleType, fareEstimate: fareResult.fareEstimate }, platform: 'SERVER' });
@@ -433,7 +455,7 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
     const trip = await prisma.trip.findUnique({ where: { id } });
     if (!trip) return reply.status(404).send({ error: 'NOT_FOUND', message: 'Trip not found' });
 
-    const cancellableStatuses = ['REQUESTED', 'MATCHING', 'MATCHED', 'DRIVER_ARRIVING'];
+    const cancellableStatuses = ['REQUESTED', 'MATCHING', 'SCHEDULED', 'MATCHED', 'DRIVER_ARRIVING'];
     if (!cancellableStatuses.includes(trip.status)) {
       return reply.status(409).send({ error: 'CANNOT_CANCEL', message: 'Trip cannot be cancelled at this stage' });
     }
@@ -457,6 +479,16 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       where: { id },
       data: { status: cancelStatus, cancelledAt: new Date(), cancelReason: reason },
     });
+
+    if (trip.status === 'SCHEDULED') {
+      try {
+        const q = (fastify as unknown as { queues: { matching: { getJob: (id: string) => Promise<{ remove: () => Promise<void> } | undefined> } } }).queues.matching;
+        const job = await q.getJob(`match-${id}`);
+        if (job) await job.remove();
+      } catch (err) {
+        logger.warn({ err, tripId: id }, 'Scheduled match job removal failed (worker guards stale jobs)');
+      }
+    }
 
     // Remove from surge demand if trip was still in matching phase
     if (trip.status === 'MATCHING') {

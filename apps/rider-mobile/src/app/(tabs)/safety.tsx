@@ -15,7 +15,9 @@ import { useI18n } from '@ubercole/shared';
 import { apiRequest } from '../../lib/api-client';
 import { useTripStore } from '../../store/trip-store';
 
-const EMERGENCY_NUMBER = '911';
+// Algeria emergency numbers (P02/P06): Police 17, Civil Protection 14,
+// Gendarmerie 1021, SAMU ambulance 115. 911 (US) is not reachable in Algeria.
+const EMERGENCY_NUMBER = '17';
 
 export default function SafetyScreen() {
   const router = useRouter();
@@ -113,6 +115,7 @@ export default function SafetyScreen() {
             className={`flex-row items-center px-lg py-lg ${i > 0 ? 'border-t border-border' : ''}`}
             activeOpacity={0.7}
             onPress={t.onPress}
+            accessibilityState={t.label === 'Trusted contacts' ? { disabled: true } : undefined}
           >
             <View className="w-10 h-10 rounded-full items-center justify-center mr-md bg-surface-input">
               <Ionicons name={t.icon} size={20} color="#0EA5E9" />

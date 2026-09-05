@@ -8,6 +8,9 @@
  *  POST /dispatch/alerts/:id/acknowledge — mark an alert acknowledged
  *  POST /dispatch/broadcast     — send a broadcast notification to drivers
  *  GET  /dispatch/reports       — daily shift reports
+ *  GET  /dispatch/zones         — list all surge zones
+ *  POST /dispatch/zones         — create a surge zone
+ *  PATCH /dispatch/zones/:id    — update a surge zone
  *
  * All endpoints require DISPATCHER or ADMIN role.
  */

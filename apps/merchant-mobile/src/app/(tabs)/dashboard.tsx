@@ -43,10 +43,11 @@ interface Merchant {
   status: string;
 }
 
-const STATUSES = ['ALL', 'CREATED', 'CONFIRMED', 'DELIVERED', 'CANCELLED'];
+const STATUSES = ['ALL', 'CREATED', 'CONFIRMED', 'READY', 'DELIVERED', 'CANCELLED'];
 const STATUS_COLORS: Record<string, string> = {
   CREATED: '#F59E0B',
   CONFIRMED: '#0EA5E9',
+  READY: '#8B5CF6',
   DELIVERED: '#10B981',
   CANCELLED: '#EF4444',
 };
@@ -58,6 +59,7 @@ export default function MerchantDashboard() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [cancellingId, setCancellingId] = useState<string | null>(null);
+  const [fulfilId, setFulfilId] = useState<string | null>(null);
 
   // ── Merchant profile (404 → show onboarding) ──────────────────────
   const merchantQuery = useQuery({
@@ -106,6 +108,19 @@ export default function MerchantDashboard() {
       await merchantQuery.refetch();
     } else {
       setError(res.error ?? 'Registration failed');
+    }
+  };
+
+  // ── Fulfillment: accept (CREATED→CONFIRMED) / ready (CONFIRMED→READY) ──
+  const fulfilOrder = async (orderId: string, action: 'accept' | 'ready') => {
+    setFulfilId(orderId);
+    setError(null);
+    try {
+      const res = await apiRequest(`/merchants/me/orders/${orderId}/${action}`, { method: 'POST' });
+      if (res.ok) void ordersQuery.refetch();
+      else setError(res.error ?? `${action} failed`);
+    } finally {
+      setFulfilId(null);
     }
   };
 
@@ -217,7 +232,7 @@ export default function MerchantDashboard() {
                 {formatDate(o.createdAt)} {formatTime(o.createdAt)}
               </Text>
               <Text className="text-caption font-semibold" style={{ color: STATUS_COLORS[o.status] ?? '#64748B' }}>
-                {t(`order.status.${o.status}`)}
+                {t(`order.status.${o.status}`, o.status)}
               </Text>
             </View>
             {o.items.map((it) => (
@@ -234,6 +249,36 @@ export default function MerchantDashboard() {
               <Text className="text-body font-semibold text-text-primary">{t('order.total')}</Text>
               <Text className="text-body font-semibold text-brand-primary">{formatCurrency(Number(o.total))}</Text>
             </View>
+            {(o.status === 'CREATED' || o.status === 'CONFIRMED') && (
+              <View className="flex-row gap-sm mt-sm">
+                {o.status === 'CREATED' && (
+                  <TouchableOpacity
+                    className="flex-1 rounded-lg bg-brand-primary py-sm items-center"
+                    disabled={fulfilId === o.id}
+                    onPress={() => void fulfilOrder(o.id, 'accept')}
+                  >
+                    {fulfilId === o.id ? (
+                      <ActivityIndicator color="#FFFFFF" />
+                    ) : (
+                      <Text className="text-bodySmall font-semibold text-text-inverse">{t('merchant.accept', 'Accept')}</Text>
+                    )}
+                  </TouchableOpacity>
+                )}
+                {o.status === 'CONFIRMED' && (
+                  <TouchableOpacity
+                    className="flex-1 rounded-lg bg-brand-secondary py-sm items-center"
+                    disabled={fulfilId === o.id}
+                    onPress={() => void fulfilOrder(o.id, 'ready')}
+                  >
+                    {fulfilId === o.id ? (
+                      <ActivityIndicator color="#FFFFFF" />
+                    ) : (
+                      <Text className="text-bodySmall font-semibold text-text-inverse">{t('merchant.markReady', 'Mark ready')}</Text>
+                    )}
+                  </TouchableOpacity>
+                )}
+              </View>
+            )}
             {(o.status === 'CREATED' || o.status === 'CONFIRMED') && (
               <TouchableOpacity
                 className="mt-sm rounded-lg border border-border py-sm items-center"

@@ -154,7 +154,7 @@ export default function HomeScreen() {
     queryKey: ['home', 'scooters'],
     queryFn: async () => {
       const res = await apiRequest<{ vehicles: unknown[] }>(
-        `/fleet/vehicles/nearby?lat=36.7538&lng=3.0588&radius=5`,
+        `/fleet/vehicles/nearby?lat=36.7538&lng=3.0588&radiusKm=5`,
       );
       return res.ok ? (res.data.vehicles ?? []).length : 0;
     },

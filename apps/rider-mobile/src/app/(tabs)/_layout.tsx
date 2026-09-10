@@ -95,14 +95,18 @@ export default function TabsLayout() {
       />
       {/* Demo Control — on-press button panel for triggering real platform
           actions (rides, orders, admin stats, dispatcher rebalance) via the
-          platform-orchestrator HTTP API. Hidden in production. */}
-      <Tabs.Screen
-        name="demo-control"
-        options={{
-          title: 'Demo',
-          tabBarIcon: ({ color, size }) => <DemoIcon color={color} size={size} />,
-        }}
-      />
+          platform-orchestrator HTTP API. Dev-only: hidden in production. */}
+      {__DEV__ ? (
+        <Tabs.Screen
+          name="demo-control"
+          options={{
+            title: 'Demo',
+            tabBarIcon: ({ color, size }) => <DemoIcon color={color} size={size} />,
+          }}
+        />
+      ) : (
+        <Tabs.Screen name="demo-control" options={{ href: null }} />
+      )}
       {/* Secondary / flow screens — still routable via router.push()/Link, but
           hidden from the tab bar (href: null) so navigation stays logical. */}
       <Tabs.Screen name="fare-estimate" options={{ href: null }} />

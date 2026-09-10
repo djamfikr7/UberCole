@@ -4,7 +4,6 @@
  * Emergency SOS + trip safety tools. Shows the active trip reference when a
  * trip is in progress. SOS dials the local emergency number; Share trip uses
  * the system share sheet; Emergency call dials the driver (on trip) or 17.
- * Trusted contacts is a placeholder (no backend support yet).
  */
 
 import { useState } from 'react';
@@ -73,7 +72,6 @@ export default function SafetyScreen() {
 
   const tools = [
     { icon: 'shield-checkmark-outline' as const, label: 'Share trip', sub: 'Send your live trip link', onPress: onShareTrip },
-    { icon: 'lock-closed-outline' as const, label: 'Trusted contacts', sub: 'Coming soon', onPress: () => setNote('Trusted contacts are coming soon') },
     { icon: 'call-outline' as const, label: 'Emergency call', sub: currentTrip?.driver?.phone ? 'Call your driver' : 'Call emergency services', onPress: onEmergencyCall },
     { icon: 'time-outline' as const, label: 'Call history', sub: 'In-app calls with drivers', onPress: () => router.push('/(tabs)/call-history') },
   ];
@@ -115,7 +113,6 @@ export default function SafetyScreen() {
             className={`flex-row items-center px-lg py-lg ${i > 0 ? 'border-t border-border' : ''}`}
             activeOpacity={0.7}
             onPress={t.onPress}
-            accessibilityState={t.label === 'Trusted contacts' ? { disabled: true } : undefined}
           >
             <View className="w-10 h-10 rounded-full items-center justify-center mr-md bg-surface-input">
               <Ionicons name={t.icon} size={20} color="#0EA5E9" />

@@ -218,10 +218,15 @@ export const useTripStore = create<TripState>()((set, get) => ({
       // Use apiRequest (not raw fetch) so the auto-refresh handles expired tokens.
       const token = await storageGet('ubercole_access_token');
       if (token) {
-        try {
-          const payload = JSON.parse(atob(token.split('.')[1]));
-          console.log('[rehydrateTrip] token userId:', payload.userId, 'role:', payload.role);
-        } catch {}
+        const seg = token.split('.')[1];
+        if (seg) {
+          try {
+            const payload = JSON.parse(atob(seg));
+            console.log('[rehydrateTrip] token userId:', payload.userId, 'role:', payload.role);
+          } catch {
+            console.log('[rehydrateTrip] ignoring undecodable token');
+          }
+        }
       }
       const res = await apiRequest<{ trips: ServerTrip[] }>('/trips?status=active&limit=1');
       if (!res.ok) {

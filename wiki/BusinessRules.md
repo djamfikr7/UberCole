@@ -14,13 +14,16 @@ Core business logic rules governing the platform. All implementation MUST confor
 
 ### Base Fare Structure
 
+> All monetary values in this document are Algerian Dinar (DZD / DA),
+> matching the `DZD` currency in `pricing.service.ts` and the Algeria-first verticals.
+
 | Component | Description | Example |
 |-----------|-------------|---------|
-| Base Fare | Fixed starting amount | $1.50 |
-| Distance Rate | Per kilometer | $0.85/km |
-| Time Rate | Per minute spent on trip | $0.18/min |
-| Booking Fee | Fixed fee per trip | $1.00 |
-| Minimum Fare | Floor price | $3.00 |
+| Base Fare | Fixed starting amount | DA 1.50 |
+| Distance Rate | Per kilometer | DA 0.85/km |
+| Time Rate | Per minute spent on trip | DA 0.18/min |
+| Booking Fee | Fixed fee per trip | DA 1.00 |
+| Minimum Fare | Floor price | DA 3.00 |
 | Surge Multiplier | Demand-based multiplier | 1.0x – 3.0x |
 
 **MVP Formula:** `Fare = (Base + Distancekm×DistanceRate + TimeMin×TimeRate) × Surge × (1 - PromoDiscount)`
@@ -29,12 +32,12 @@ Core business logic rules governing the platform. All implementation MUST confor
 
 | Class | Base | Per km | Per min | Min Fare |
 |-------|------|--------|---------|----------|
-| Economy | $1.50 | $0.85 | $0.18 | $3.00 |
-| Comfort | $2.00 | $1.10 | $0.25 | $4.00 |
-| Premium | $3.00 | $1.75 | $0.45 | $6.00 |
-| XL | $2.50 | $1.45 | $0.30 | $5.00 |
-| Lux | $5.00 | $2.50 | $0.75 | $10.00 |
-| Bike | $1.00 | $0.40 | $0.10 | $2.00 |
+| Economy | DA 1.50 | DA 0.85 | DA 0.18 | DA 3.00 |
+| Comfort | DA 2.00 | DA 1.10 | DA 0.25 | DA 4.00 |
+| Premium | DA 3.00 | DA 1.75 | DA 0.45 | DA 6.00 |
+| XL | DA 2.50 | DA 1.45 | DA 0.30 | DA 5.00 |
+| Lux | DA 5.00 | DA 2.50 | DA 0.75 | DA 10.00 |
+| Bike | DA 1.00 | DA 0.40 | DA 0.10 | DA 2.00 |
 
 ### Surge Rules
 
@@ -49,7 +52,7 @@ Core business logic rules governing the platform. All implementation MUST confor
 | Cancelled By | Within 2 min | Within 5 min | After 5 min |
 |--------------|--------------|--------------|-------------|
 | Rider | Free | 50% driver cancel fee | Full driver cancel fee |
-| Driver | Full refund to rider | Full refund to rider | Full refund to rider + $5 credit |
+| Driver | Full refund to rider | Full refund to rider | Full refund to rider + DA 5 credit |
 | System (no driver) | Full refund | Full refund | Full refund |
 
 ## Trip Status State Machine
@@ -99,8 +102,8 @@ Each transition is logged with timestamp for analytics.
 | Type | Behavior |
 |------|----------|
 | Percentage | X% off fare, capped at promo's `maxDiscount` |
-| Fixed | Flat $$ off fare |
-| Free Ride | First trip free (capped at $10) |
+| Fixed | Flat DA amount off fare |
+| Free Ride | First trip free (capped at DA 10) |
 
 - One promo per trip
 - Promo code is locked once validated, not after trip completion
@@ -110,8 +113,8 @@ Each transition is logged with timestamp for analytics.
 ## Wallet Rules
 
 - Wallet top-ups are cash-based and require reconciliation: a rider creates a top-up **request** (PENDING), pays an agent/platform in cash, and the balance is credited only after an admin confirms receipt (`POST /admin/wallet-topups/:id/confirm`). Balance is **never minted without confirmation**.
-- Top-up requests are capped at $500 each (CASH method only); admins may confirm or reject pending requests (rejections record a reason and never change the balance)
-- Drivers can withdraw any amount above $0 after trip payout settles
+- Top-up requests are capped at DA 500 each (CASH method only); admins may confirm or reject pending requests (rejections record a reason and never change the balance)
+- Drivers can withdraw any amount above DA 0 after trip payout settles
 - T+7 days: driver earnings available for withdrawal
 - Negative balance on driver wallet blocks new trips until payoff
 - Driver earns **75%** of `fareFinal`; platform retains **25%**

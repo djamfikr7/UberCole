@@ -120,7 +120,7 @@ export default function GroceryScreen() {
           </Text>
         )}
         <Text className="text-caption text-text-inverse/60 mb-xl">
-          {t('order.status.CREATED')} · {placed.order.id}
+          {t(`order.status.${placed.order.status}`, placed.order.status)} · {placed.order.id}
         </Text>
         <TouchableOpacity
           className="bg-surface-card rounded-lg px-xl py-md"

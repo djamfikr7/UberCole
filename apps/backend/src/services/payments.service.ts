@@ -108,6 +108,8 @@ export type TipError =
   | 'TRIP_NOT_COMPLETED'
   | 'FORBIDDEN'
   | 'TIP_ALREADY_GIVEN'
+  | 'TIP_INVALID'
+  | 'TIP_OUT_OF_RANGE'
   | 'INSUFFICIENT_WALLET_BALANCE'
   | 'NO_DRIVER';
 
@@ -125,6 +127,15 @@ export async function tipTrip(
 > {
   const trip = await prisma.trip.findUnique({ where: { id: input.tripId } });
   if (!trip) return { error: 'TRIP_NOT_FOUND', message: 'Trip not found' };
+  // Defense in depth: the route validates via zod, but direct service callers
+  // get the same bounds check here. Codes map to 422 in trip.routes.ts.
+  const tipAmountError = validateTipAmount(input.amount);
+  if (tipAmountError) {
+    return {
+      error: tipAmountError as 'TIP_INVALID' | 'TIP_OUT_OF_RANGE',
+      message: tipAmountError === 'TIP_OUT_OF_RANGE' ? 'Tip amount out of range' : 'Invalid tip amount',
+    };
+  }
   if (trip.status !== 'COMPLETED') return { error: 'TRIP_NOT_COMPLETED', message: 'Trip must be COMPLETED to tip' };
   if (trip.riderId !== input.riderId) return { error: 'FORBIDDEN', message: 'Only the trip rider can tip' };
 

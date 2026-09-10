@@ -19,15 +19,13 @@
  */
 
 import React, {
-  createContext,
   useCallback,
-  useContext,
   useEffect,
   useMemo,
   useRef,
   useState,
 } from 'react';
-import { Platform, StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 
 // ---------------------------------------------------------------------------
@@ -54,20 +52,10 @@ export interface LatLng {
 // ---------------------------------------------------------------------------
 
 const OPENFREEMAP_LIGHT = 'https://tiles.openfreemap.org/styles/liberty';
-const OPENFREEMAP_DARK = 'https://tiles.openfreemap.org/styles/dark';
 
 const DEFAULT_CENTER: [number, number] = [3.0588, 36.7538]; // [lng, lat] Algiers
 const DEFAULT_ZOOM = 12;
 const CAMERA_PADDING = 60;
-
-// ---------------------------------------------------------------------------
-// Context (Marker / Polyline use it on web; native MapView collects children)
-// ---------------------------------------------------------------------------
-
-interface MapContextValue {
-  map: any;
-}
-const MapContext = createContext<MapContextValue>({ map: null });
 
 // ---------------------------------------------------------------------------
 // MapLibre GL JS HTML template (rendered inside the WebView)

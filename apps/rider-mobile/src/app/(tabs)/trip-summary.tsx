@@ -124,7 +124,7 @@ export default function TripSummaryScreen() {
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
   const [routeCoords, setRouteCoords] = useState<LatLng[]>([]);
-  const [note, setNote] = useState('');
+  const [showReceipt, setShowReceipt] = useState(false);
 
   // Fetch the trip.
   useEffect(() => {
@@ -313,17 +313,30 @@ export default function TripSummaryScreen() {
             </View>
           </View>
 
-          {/* Download receipt */}
+          {/* In-app receipt (built from the trip data on this screen) */}
           <TouchableOpacity
             className="flex-row items-center justify-center py-md mb-lg"
-            onPress={() => setNote('A receipt was sent to your email')}
+            onPress={() => setShowReceipt((v) => !v)}
           >
             <Ionicons name="download-outline" size={18} color="#0EA5E9" />
             <Text className="text-button text-brand-primary ml-sm">{t('trip.downloadReceipt')}</Text>
           </TouchableOpacity>
 
-          {note !== '' && (
-            <Text className="text-caption text-brand-secondary text-center mb-md">{note}</Text>
+          {showReceipt && (
+            <View className="bg-surface-card rounded-lg p-lg border border-border mb-md">
+              <Text className="text-overline text-text-tertiary mb-md">RECEIPT</Text>
+              <FareRow label="Trip" value={trip.id} />
+              <FareRow label="Date" value={fmtDate(trip.completedAt ?? trip.requestedAt)} />
+              <FareRow label="From" value={trip.pickupAddress} />
+              <FareRow label="To" value={trip.destinationAddress} />
+              <FareRow label="Base fare" value={fmtMoney(base)} />
+              <FareRow label="Distance" value={fmtMoney(distance)} />
+              <FareRow label="Time" value={fmtMoney(time)} />
+              {surge > 0 && <FareRow label="Surge" value={fmtMoney(surge)} />}
+              {discount > 0 && <FareRow label={t('ride.promoDiscount')} value={`-${fmtMoney(discount)}`} accent="#10B981" />}
+              <FareRow label="Total" value={fmtMoney(total)} />
+              <FareRow label="Paid with" value={`${paymentLabel(trip.paymentMethod)} · ${trip.paymentStatus}`} />
+            </View>
           )}
 
           {/* Rating CTA */}

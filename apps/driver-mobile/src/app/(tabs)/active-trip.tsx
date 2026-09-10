@@ -127,6 +127,10 @@ export default function ActiveTripScreen() {
   const [route, setRoute] = useState<LatLng[] | null>(null);
   const [routeMeta, setRouteMeta] = useState<{ distanceMeters: number; durationSeconds: number } | null>(null);
   const [earning, setEarning] = useState<number | null>(null);
+  const [rating, setRating] = useState(0);
+  const [ratingBusy, setRatingBusy] = useState(false);
+  const [ratingDone, setRatingDone] = useState(false);
+  const [ratingError, setRatingError] = useState<string | null>(null);
   const [waitSec, setWaitSec] = useState(0);
   const completedRef = useRef(false);
 
@@ -319,6 +323,26 @@ export default function ActiveTripScreen() {
     }
   }, [trip]);
 
+  // ── Rate the rider (two-sided rating: POST /trips/:id/rate as DRIVER) ───
+  const submitRiderRating = useCallback(async () => {
+    if (!trip || rating === 0 || ratingBusy || ratingDone) return;
+    setRatingBusy(true);
+    setRatingError(null);
+    try {
+      await api.post(`/api/v1/trips/${trip.id}/rate`, { score: rating });
+      setRatingDone(true);
+    } catch (e) {
+      const err = e as { status?: number; code?: string };
+      if (err?.status === 409 || err?.code === 'ALREADY_RATED') {
+        setRatingDone(true);
+      } else {
+        setRatingError(e instanceof Error ? e.message : 'Failed to submit rating');
+      }
+    } finally {
+      setRatingBusy(false);
+    }
+  }, [trip, rating, ratingBusy, ratingDone]);
+
   // ── Multi-stop: mark arrival at the current intermediate stop ──────────
   const arriveAtStop = useCallback(async (stopId: string) => {
     if (!trip) return;
@@ -497,6 +521,35 @@ export default function ActiveTripScreen() {
               <Text className="text-body text-status-success">
                 {earning !== null ? `+${money(earning)}` : money(trip.fareEstimate)}
               </Text>
+            </View>
+            {/* Rate the rider (two-sided rating) */}
+            <View className="bg-surface-input rounded-lg p-md mb-md">
+              <Text className="text-bodySmall text-text-primary mb-sm">Rate the rider</Text>
+              {ratingDone ? (
+                <Text className="text-bodySmall text-status-success">Thanks — rating submitted</Text>
+              ) : (
+                <View>
+                  <View className="flex-row mb-sm">
+                    {[1, 2, 3, 4, 5].map((s) => (
+                      <TouchableOpacity key={s} onPress={() => setRating(s)} className="mr-xs">
+                        <Ionicons name={s <= rating ? 'star' : 'star-outline'} size={28} color="#F59E0B" />
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+                  {ratingError !== null && <Text className="text-bodySmall text-status-error mb-sm">{ratingError}</Text>}
+                  <TouchableOpacity
+                    className="bg-brand-secondary rounded-lg py-md items-center"
+                    onPress={() => void submitRiderRating()}
+                    disabled={rating === 0 || ratingBusy}
+                  >
+                    {ratingBusy ? (
+                      <ActivityIndicator color="#fff" />
+                    ) : (
+                      <Text className="text-button text-text-inverse">Submit rating</Text>
+                    )}
+                  </TouchableOpacity>
+                </View>
+              )}
             </View>
             <TouchableOpacity
               className="bg-brand-secondary rounded-lg py-lg items-center"

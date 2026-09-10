@@ -38,17 +38,16 @@ export default function LoginScreen() {
 
   // DEV auto-login for on-device testing (remove after demo).
   useEffect(() => {
-    if (__DEV__) {
-      const t = setTimeout(async () => {
-        const identifier = process.env.EXPO_PUBLIC_DEMO_IDENTIFIER || 'rider@ubercole.test';
-        const pass = process.env.EXPO_PUBLIC_DEMO_PASSWORD || 'rider12345';
-        const isEmail = identifier.includes('@');
-        const payload = isEmail ? { email: identifier, password: pass } : { phone: identifier, password: pass };
-        const ok = await login(payload);
-        if (ok) router.replace('/(tabs)/home');
-      }, 1500);
-      return () => clearTimeout(t);
-    }
+    if (!__DEV__) return undefined;
+    const t = setTimeout(async () => {
+      const identifier = process.env.EXPO_PUBLIC_DEMO_IDENTIFIER || 'rider@ubercole.test';
+      const pass = process.env.EXPO_PUBLIC_DEMO_PASSWORD || 'rider12345';
+      const isEmail = identifier.includes('@');
+      const payload = isEmail ? { email: identifier, password: pass } : { phone: identifier, password: pass };
+      const ok = await login(payload);
+      if (ok) router.replace('/(tabs)/home');
+    }, 1500);
+    return () => clearTimeout(t);
   }, []);
 
   // Detect if identifier looks like email (has @) or phone (digits)

@@ -388,7 +388,7 @@ export default function TripTrackingScreen() {
       }
 
       // Listen for driver location updates (broadcast from backend to trip room)
-      socket.on('driver:location', (data: { lat: number; lng: number; heading?: number }) => {
+      socket.on('driver:location', (data: { lat: number; lng: number; heading?: number; driverId?: string }) => {
         console.log('[Socket.IO] driver:location', data.lat?.toFixed(5), data.lng?.toFixed(5));
         const existing = useTripStore.getState().currentTrip;
         if (!existing || existing.tripId !== tripId) return;

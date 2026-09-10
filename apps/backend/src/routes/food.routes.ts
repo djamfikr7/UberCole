@@ -13,12 +13,15 @@
  *  POST /merchants/:id/orders          rider: place order (creates Delivery)
  *  GET  /merchants/:id                 menu
  *  POST /merchants/me/orders/:id/cancel owner cancels CREATED/CONFIRMED → CANCELLED
+ *  POST /merchants/me/orders/:id/accept owner accepts CREATED → CONFIRMED
+ *  POST /merchants/me/orders/:id/ready  owner marks CONFIRMED → READY (ready for courier pickup)
  *  POST /merchants/:id/activate        admin: approve merchant
  */
 
 import type { FastifyInstance, FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
 import { FeatureFlagService } from '../services/feature-flags.service.js';
+import { notifyUser } from '../services/notification.service.js';
 import { canMerchantCancel, shouldCascadeCancel } from './food-cancel.js';
 import { randomUUID } from 'node:crypto';
 
@@ -128,7 +131,7 @@ export const foodRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       return reply.status(404).send({ error: 'NOT_FOUND', message: 'No merchant account' });
     }
     const query = request.query as { status?: string; limit?: string; offset?: string };
-    const statuses = ['CREATED', 'CONFIRMED', 'DELIVERED', 'CANCELLED'];
+    const statuses = ['CREATED', 'CONFIRMED', 'READY', 'DELIVERED', 'CANCELLED'];
     const where: Record<string, unknown> = { merchantId: merchant.id };
     if (query.status && statuses.includes(query.status)) where.status = query.status;
     const limit = Math.min(parseInt(query.limit ?? '50', 10) || 50, 200);
@@ -362,11 +365,11 @@ export const foodRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
           trackingToken: randomUUID(),
         },
       });
-      await tx.merchantOrder.update({
+      const confirmedOrder = await tx.merchantOrder.update({
         where: { id: createdOrder.id },
         data: { deliveryId: createdDelivery.id, status: 'CONFIRMED' },
       });
-      return { order: createdOrder, delivery: createdDelivery };
+      return { order: confirmedOrder, delivery: createdDelivery };
     });
     return reply.status(201).send({ order, deliveryId: delivery.id, trackingToken: delivery.trackingToken });
   });
@@ -420,6 +423,82 @@ export const foodRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
         .send({ error: 'DELIVERY_IN_PROGRESS', message: 'Courier already picked up; contact dispatcher to cancel' });
     }
     return reply.send({ order: result.order, deliveryCancelled: result.deliveryCancelled });
+  });
+
+  // POST /merchants/me/orders/:id/accept — owner accepts a CREATED order → CONFIRMED.
+  // Note: rider order creation auto-confirms + links a Delivery in one
+  // transaction, so most orders are already CONFIRMED; accept covers orders
+  // still sitting in CREATED. Strict transition: anything else → 409.
+  fastify.post('/merchants/me/orders/:id/accept', { preHandler: [authenticate] }, async (request, reply) => {
+    const { userId } = request.user as { userId: string };
+    const { id } = request.params as { id: string };
+    const merchant = await prisma.merchant.findUnique({ where: { userId }, select: { id: true, name: true } });
+    if (!merchant) {
+      return reply.status(404).send({ error: 'NOT_FOUND', message: 'No merchant account' });
+    }
+    const order = await prisma.merchantOrder.findUnique({ where: { id } });
+    if (!order) {
+      return reply.status(404).send({ error: 'NOT_FOUND', message: 'Order not found' });
+    }
+    if (order.merchantId !== merchant.id) {
+      return reply.status(403).send({ error: 'NOT_OWNER', message: 'Order belongs to another merchant' });
+    }
+    if (order.status !== 'CREATED') {
+      return reply.status(409).send({ error: 'INVALID_STATE', message: `Cannot accept order in ${order.status}` });
+    }
+    // Re-check status inside the transaction so concurrent accepts stay strict.
+    const updated = await prisma.$transaction(async (tx) => {
+      const fresh = await tx.merchantOrder.findUnique({ where: { id } });
+      if (!fresh || fresh.status !== 'CREATED') return null;
+      return tx.merchantOrder.update({ where: { id }, data: { status: 'CONFIRMED' } });
+    });
+    if (!updated) {
+      return reply.status(409).send({ error: 'INVALID_STATE', message: 'Order is no longer CREATED' });
+    }
+    void notifyUser(prisma, updated.userId, {
+      type: 'ORDER_CONFIRMED',
+      title: 'Order confirmed',
+      body: `${merchant.name} confirmed your order.`,
+      data: { orderId: updated.id, merchantId: merchant.id, status: 'CONFIRMED' },
+    });
+    return reply.send({ order: updated });
+  });
+
+  // POST /merchants/me/orders/:id/ready — owner marks a CONFIRMED order → READY
+  // (prepared/packed, awaiting courier pickup). Strict transition: else → 409.
+  fastify.post('/merchants/me/orders/:id/ready', { preHandler: [authenticate] }, async (request, reply) => {
+    const { userId } = request.user as { userId: string };
+    const { id } = request.params as { id: string };
+    const merchant = await prisma.merchant.findUnique({ where: { userId }, select: { id: true, name: true } });
+    if (!merchant) {
+      return reply.status(404).send({ error: 'NOT_FOUND', message: 'No merchant account' });
+    }
+    const order = await prisma.merchantOrder.findUnique({ where: { id } });
+    if (!order) {
+      return reply.status(404).send({ error: 'NOT_FOUND', message: 'Order not found' });
+    }
+    if (order.merchantId !== merchant.id) {
+      return reply.status(403).send({ error: 'NOT_OWNER', message: 'Order belongs to another merchant' });
+    }
+    if (order.status !== 'CONFIRMED') {
+      return reply.status(409).send({ error: 'INVALID_STATE', message: `Cannot mark order ready in ${order.status}` });
+    }
+    // Re-check status inside the transaction so concurrent transitions stay strict.
+    const updated = await prisma.$transaction(async (tx) => {
+      const fresh = await tx.merchantOrder.findUnique({ where: { id } });
+      if (!fresh || fresh.status !== 'CONFIRMED') return null;
+      return tx.merchantOrder.update({ where: { id }, data: { status: 'READY' } });
+    });
+    if (!updated) {
+      return reply.status(409).send({ error: 'INVALID_STATE', message: 'Order is no longer CONFIRMED' });
+    }
+    void notifyUser(prisma, updated.userId, {
+      type: 'ORDER_READY',
+      title: 'Order ready',
+      body: `${merchant.name} has your order ready. The courier is on the way.`,
+      data: { orderId: updated.id, merchantId: merchant.id, status: 'READY' },
+    });
+    return reply.send({ order: updated });
   });
 
   // POST /merchants/:id/activate — admin approval

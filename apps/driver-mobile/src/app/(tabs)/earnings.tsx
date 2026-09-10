@@ -46,14 +46,28 @@ const PERIODS: Period[] = ['daily', 'weekly', 'monthly'];
 
 const PERIOD_LABEL: Record<Period, string> = { daily: 'common.today', weekly: 'driver.week', monthly: 'driver.month' };
 
+// Honest English fallback for ledger types with no wallet.tx.* i18n key yet
+// (backend records TIP_RECEIVED/TIP_SENT — they must stay visible, not blank).
+const TIP_TX_LABELS: Record<string, string> = {
+  TIP_RECEIVED: 'Tip received',
+  TIP_SENT: 'Tip sent',
+};
+
 const walletTxLabel = (t: (k: string) => string, type: string): string => {
   const key = `wallet.tx.${type}`;
   const mapped = t(key);
-  return mapped === key ? type.replace(/_/g, ' ') : mapped;
+  if (mapped !== key) return mapped;
+  return TIP_TX_LABELS[type] ?? type.replace(/_/g, ' ');
 };
 
-function isDebit(type: string): boolean {
-  return type === 'WITHDRAWAL';
+// Money-out ledger types (money leaving this wallet).
+function isDebitType(type: string): boolean {
+  return type === 'WITHDRAWAL' || type === 'TIP_SENT' || type === 'TRIP_PAYMENT';
+}
+
+/** Honest direction: negative stored amounts (e.g. REFUND reversals) are money-out. */
+function isDebit(tx: { type: string; amount: number | string }): boolean {
+  return Number(tx.amount) < 0 || isDebitType(tx.type);
 }
 
 export default function EarningsTab() {
@@ -205,9 +219,9 @@ export default function EarningsTab() {
         transactions.slice(0, 20).map((tx) => (
           <View key={tx.id} className="bg-surface-card rounded-lg p-md mb-sm border border-border flex-row items-center">
             <View
-              className={`w-9 h-9 rounded-full items-center justify-center mr-md ${isDebit(tx.type) ? 'bg-status-warning/15' : 'bg-status-success/15'}`}
+              className={`w-9 h-9 rounded-full items-center justify-center mr-md ${isDebit(tx) ? 'bg-status-warning/15' : 'bg-status-success/15'}`}
             >
-              <Ionicons name={isDebit(tx.type) ? 'arrow-up' : 'arrow-down'} size={16} color={isDebit(tx.type) ? '#F59E0B' : '#10B981'} />
+              <Ionicons name={isDebit(tx) ? 'arrow-up' : 'arrow-down'} size={16} color={isDebit(tx) ? '#F59E0B' : '#10B981'} />
             </View>
             <View className="flex-1">
               <Text className="text-bodySmall text-text-primary">{walletTxLabel(t, tx.type)}</Text>
@@ -215,8 +229,8 @@ export default function EarningsTab() {
                 {tx.description ?? new Date(tx.createdAt).toLocaleDateString()}
               </Text>
             </View>
-            <Text className={`text-body ${isDebit(tx.type) ? 'text-status-warning' : 'text-status-success'}`}>
-              {isDebit(tx.type) ? '-' : '+'}{formatCurrency(Number(tx.amount))}
+            <Text className={`text-body ${isDebit(tx) ? 'text-status-warning' : 'text-status-success'}`}>
+              {isDebit(tx) ? '-' : '+'}{formatCurrency(Math.abs(Number(tx.amount)))}
             </Text>
           </View>
         ))

@@ -389,6 +389,14 @@ Links
 | 0018 | Shared Rides — Seats as the Unit of Trade | Accepted |
 | 0019 | Algeria Service Verticals — Cash-First Order | Accepted |
 | 0020 | Free Maps Replacement — MapLibre + Valhalla | Proposed |
+| 0021 | Surge cap 3.0x (BusinessRules wins over 2.5x dynamic note) | Accepted |
+| 0022 | Matching radius 5/10/20 km fallback (wins over 5km-only note) | Accepted |
+| 0023 | Trip-start via driver-entered PIN (wins over rider-tap/auto-90s note) | Accepted |
+| 0024 | Negotiation: one response per driver, no round cap | Accepted |
+| 0025 | Suspension: auto <3.0 (10+ trips) + 30-day <4.5 warning (wins over 4.5-min note) | Accepted |
+| 0026 | Fleet rides wallet-only (wins over cash-default note) | Accepted |
+| 0027 | Scheduled rides 1h–7d, 15-min lead, fare locked (Reserve-90d out of scope) | Accepted |
+| 0028 | All money figures in DZD (wiki $ → DA cleanup) | Accepted |
 
 ## Related
 

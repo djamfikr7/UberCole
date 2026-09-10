@@ -8,7 +8,11 @@ last_updated: 2026-08-08
 
 Research-based blueprint for extending UberCole with advanced ride-hailing / mobility features modeled on **inDrive**, **Grab/Gojek**, **Uber**, **BlaBlaCar**, and **uShip**. Every feature includes technical design, API endpoints, Prisma schema changes, and integration notes that fit the existing monorepo architecture.
 
-> **Status:** Draft research document. Nothing below is implemented. New modules must be scoped, approved, and phased via the [[Roadmap]] before implementation. Per wiki policy, implementation must not start without a spec.
+> **Status:** Research blueprint. Several modules below are now implemented and live
+> (negotiation, shared rides, deliveries/courier, food/merchant, car-assist, fleet,
+> tipping, trip-start PIN, scheduled rides, multi-stop — see [[Roadmap]] and the
+> module pages). Unscoped items remain draft: implementation must not start without
+> an approved spec, per wiki policy.
 
 ---
 

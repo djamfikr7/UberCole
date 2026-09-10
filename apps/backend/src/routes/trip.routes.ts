@@ -17,7 +17,7 @@ import { calculateFareEstimate, haversineDistance, sumLegDistanceMeters, estimat
 import { validatePromo, lockPromoForUser } from '../services/promotions.service.js';
 import { chargeTrip, tipTrip } from '../services/payments.service.js';
 import { canAttemptPin, generateStartPin, isPinFormat, redactStartPin } from '../services/trip-pin.js';
-import { validateScheduledFor, computeMatchDelayMs, isWithinMatchLead } from '../services/scheduled-ride.js';
+import { validateScheduledFor, computeMatchDelayMs } from '../services/scheduled-ride.js';
 import { checkAndApplyAutoSuspension } from '../services/driver-suspension.service.js';
 import { trackEvent } from '../services/analytics.service.js';
 import { advanceQuestProgress } from '../services/quest.service.js';
@@ -198,7 +198,10 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       }
       scheduledFor = at;
     }
-    const immediate = scheduledFor === null || isWithinMatchLead(scheduledFor, Date.now());
+    // validateScheduledFor rejects anything <60min ahead, so every validated
+    // scheduledFor is always beyond the 15min match-lead window — the
+    // isWithinMatchLead branch was dead. Immediate == no schedule requested.
+    const immediate = scheduledFor === null;
 
     // Fetch OSRM route geometry for map display (non-blocking, best-effort).
     // Multi-stop trips route through all waypoints; the full geometry is stored.
@@ -630,13 +633,25 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
     const { userId, role } = request.user as { userId: string; role: string };
     let toUserId: string | null = null;
     if (role === 'RIDER') {
+      if (trip.riderId !== userId) {
+        return reply.status(403).send({ error: 'FORBIDDEN', message: 'Only the trip rider can rate this trip' });
+      }
       // driverId on Trip is a DriverProfile.id; Rating.toUserId must be a User.id
       const driverProfile = trip.driverId
         ? await prisma.driverProfile.findUnique({ where: { id: trip.driverId }, select: { userId: true } })
         : null;
       toUserId = driverProfile?.userId ?? null;
-    } else {
+    } else if (role === 'DRIVER') {
+      // Mirror guard: only the owning driver can rate the rider.
+      const owningDriver = trip.driverId
+        ? await prisma.driverProfile.findUnique({ where: { id: trip.driverId }, select: { userId: true } })
+        : null;
+      if (!owningDriver || owningDriver.userId !== userId) {
+        return reply.status(403).send({ error: 'FORBIDDEN', message: 'Only the trip driver can rate this trip' });
+      }
       toUserId = trip.riderId;
+    } else {
+      return reply.status(403).send({ error: 'FORBIDDEN', message: 'Only the trip rider or driver can rate' });
     }
     if (!toUserId) return reply.status(400).send({ error: 'NO_TARGET' });
 

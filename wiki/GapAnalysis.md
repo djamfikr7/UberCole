@@ -145,6 +145,21 @@ RBAC layer (permission tables) would be built fresh per AdminDashboardPatterns r
 13. ~~**ADR-0020 Phase A**~~ ✅ DONE — shared MapLibre web surface in `packages/ui`, both apps aliased; Phases B–D remain
 14. **ADR-0020 Phases B–D** — Valhalla + instructions, navigation/animations, self-hosted tiles/offline
 
+## 2. Follow-ups recorded 2026-09-10 (audit, no severity inflation)
+
+- **Saved places duality** — `/api/v1/places` (standalone table) vs `/users/me/saved-places`
+  (`riderProfile.savedPlaces` JSON). Both work; consolidate to one source of truth
+  before adding sharing/sync features. No data loss risk today.
+- **Dispatcher overlap** — `/dispatch/*` (12 endpoints) vs `/dispatcher/*` (3 endpoints)
+  cover assign/reassign with different guards. Both work; document one as canonical
+  or merge before extending ops tooling.
+- **Dispatch alert acks in-memory** (`acknowledgedAlerts` Set) — acks lost on restart.
+  Acceptable for ops display; persist (Redis/DB) if ack audit becomes required.
+- **Driver weekly availability** (`/drivers-ext/schedule`, Redis hash) is unintegrated
+  with scheduled-ride matching and invisible to admin/dispatcher. Wire or drop in V2.
+- **Recurrence / reschedule for SCHEDULED trips** — out of scope per spec; only cancel
+  exists today. Revisit if Reserve-style flows are requested.
+
 ## Related
 
 - [[Architecture]] · [[DecisionLog]] · [[Roadmap]] · [[TestingStrategy]] · [[MultiServiceUX]]

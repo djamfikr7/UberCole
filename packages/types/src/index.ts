@@ -74,6 +74,17 @@ export enum PaymentMethod {
   CARD = 'CARD',
 }
 
+export interface TripStop {
+  id: string;
+  tripId: string;
+  sequence: number;
+  lat: number;
+  lng: number;
+  address: string;
+  arrivedAt?: string;
+  createdAt: string;
+}
+
 export interface Trip {
   id: string;
   riderId: string;
@@ -84,6 +95,7 @@ export interface Trip {
   destinationLat: number;
   destinationLng: number;
   destinationAddress: string;
+  stops?: TripStop[];
   routeEncoded?: string;
   distanceMeters?: number;
   estimatedDurationSec?: number;
@@ -117,6 +129,8 @@ export interface TripStatusUpdate {
   tripId: string;
   status: TripStatus;
   timestamp: string;
+  /** Set when a driver marks arrival at an intermediate multi-stop (TripStop.id). */
+  stopArrived?: string;
 }
 
 export interface ChatMessage {

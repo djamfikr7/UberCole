@@ -418,10 +418,28 @@ model Trip {
   payment     Payment?
   ratings      Rating[]
   conversation Conversation?
+  stops        TripStop[]
 
   @@index([riderId, status])
   @@index([driverId, status])
   @@index([status, requestedAt])
+}
+
+// ─── Trip stops (multi-stop trips: up to 2 intermediate stops) ──
+
+model TripStop {
+  id        String    @id @default(cuid())
+  tripId    String
+  trip      Trip      @relation(fields: [tripId], references: [id], onDelete: Cascade)
+  sequence  Int       // 1-based order along the leg chain (1..2)
+  lat       Float
+  lng       Float
+  address   String
+  arrivedAt DateTime?
+  createdAt DateTime  @default(now())
+
+  @@unique([tripId, sequence])
+  @@index([tripId])
 }
 
 // ─── Pricing ───────────────────────────────────────────────

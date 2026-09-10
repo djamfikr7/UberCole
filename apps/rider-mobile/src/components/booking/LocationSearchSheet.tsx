@@ -28,7 +28,13 @@ export interface LocationSelection {
   address: string;
 }
 
-export type LocationField = 'pickup' | 'destination';
+export type LocationField = 'pickup' | 'destination' | `stop-${number}`;
+
+/** Parse `stop-N` fields into the stop slot index, or null for pickup/destination. */
+export function stopIndexOf(field: LocationField): number | null {
+  const m = /^stop-(\d+)$/.exec(field);
+  return m ? Number(m[1]) : null;
+}
 
 interface GeocodeHit {
   geometry: { type: string; coordinates: [number, number] };
@@ -62,6 +68,8 @@ interface LocationSearchSheetProps {
   target: LocationField;
   initialPickup: { latitude: number; longitude: number; address?: string } | null;
   initialDestination: { latitude: number; longitude: number; address?: string } | null;
+  /** Intermediate multi-stop slots (null = slot being added). */
+  initialStops?: Array<{ latitude: number; longitude: number; address?: string } | null>;
   onPick: (field: LocationField, loc: LocationSelection) => void;
   onClose: () => void;
 }
@@ -71,12 +79,14 @@ export default function LocationSearchSheet({
   target,
   initialPickup,
   initialDestination,
+  initialStops,
   onPick,
   onClose,
 }: LocationSearchSheetProps) {
   const { t } = useI18n();
   const [pickupText, setPickupText] = useState(initialPickup?.address ?? '');
   const [destText, setDestText] = useState(initialDestination?.address ?? '');
+  const [stopTexts, setStopTexts] = useState<string[]>([]);
   const [active, setActive] = useState<LocationField>(target);
   const [results, setResults] = useState<LocationSelection[]>([]);
   const [searching, setSearching] = useState(false);
@@ -88,12 +98,27 @@ export default function LocationSearchSheet({
       setActive(target);
       setPickupText(initialPickup?.address ?? '');
       setDestText(initialDestination?.address ?? '');
+      setStopTexts((initialStops ?? []).map((s) => s?.address ?? ''));
       setResults([]);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible, target]);
 
-  const query = active === 'pickup' ? pickupText : destText;
+  const activeStopIdx = stopIndexOf(active);
+  const query =
+    active === 'pickup'
+      ? pickupText
+      : active === 'destination'
+        ? destText
+        : (activeStopIdx !== null ? (stopTexts[activeStopIdx] ?? '') : '');
+
+  const setStopTextAt = (idx: number, text: string) => {
+    setStopTexts((prev) => {
+      const next = [...prev];
+      next[idx] = text;
+      return next;
+    });
+  };
 
   // Debounced forward geocode of the active field.
   useEffect(() => {
@@ -129,7 +154,8 @@ export default function LocationSearchSheet({
 
   const handleSelect = (loc: LocationSelection) => {
     if (active === 'pickup') setPickupText(loc.address);
-    else setDestText(loc.address);
+    else if (active === 'destination') setDestText(loc.address);
+    else if (activeStopIdx !== null) setStopTextAt(activeStopIdx, loc.address);
     onPick(active, loc);
     // Picking a PICKUP advances to the destination field so the rider flows
     // naturally through the sheet (pickup → destination → dismiss).
@@ -137,8 +163,7 @@ export default function LocationSearchSheet({
       focusField('destination');
       return;
     }
-    // Selecting a destination completes the route — dismiss the sheet so the
-    // rider lands back on the booking flow ready to continue.
+    // Selecting a destination or stop completes the edit — dismiss the sheet.
     onClose();
   };
 
@@ -200,6 +225,26 @@ export default function LocationSearchSheet({
                   onFocus={() => focusField('destination')}
                 />
               </View>
+
+              {/* Intermediate multi-stop rows (up to 2) */}
+              {stopTexts.map((text, i) => (
+                <View key={`stop-${i}`}>
+                  <View className="ml-3 border-b border-border" />
+                  <View className="flex-row items-center py-sm">
+                    <View className="w-6 items-center mr-md">
+                      <View className="w-2.5 h-2.5 rounded-full bg-brand-accent" />
+                    </View>
+                    <TextInput
+                      className="flex-1 text-body text-text-primary"
+                      placeholder={`Stop ${i + 1}`}
+                      placeholderTextColor="#94A3B8"
+                      value={text}
+                      onChangeText={(v) => setStopTextAt(i, v)}
+                      onFocus={() => focusField(`stop-${i}`)}
+                    />
+                  </View>
+                </View>
+              ))}
             </View>
           </View>
 

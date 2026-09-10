@@ -30,6 +30,15 @@ import { decodePolylineToLatLngs } from '../../lib/polyline';
 
 type TripPhase = 'TO_PICKUP' | 'ARRIVED' | 'IN_PROGRESS' | 'COMPLETED';
 
+interface TripStop {
+  id: string;
+  sequence: number;
+  lat: number;
+  lng: number;
+  address: string;
+  arrivedAt?: string | null;
+}
+
 interface Trip {
   id: string;
   status: string;
@@ -39,6 +48,7 @@ interface Trip {
   destinationLat: number;
   destinationLng: number;
   destinationAddress: string;
+  stops?: TripStop[];
   fareEstimate: string | number;
   baseFare?: string | number;
   distanceFare?: string | number;
@@ -120,6 +130,18 @@ export default function ActiveTripScreen() {
   const [waitSec, setWaitSec] = useState(0);
   const completedRef = useRef(false);
 
+  // ── Multi-stop progress: first un-arrived stop else destination ─────────
+  const orderedStops = [...(trip?.stops ?? [])].sort((a, b) => a.sequence - b.sequence);
+  const pendingStops = orderedStops.filter((s) => !s.arrivedAt);
+  const stopsSig = orderedStops.map((s) => `${s.id}:${s.arrivedAt ? '1' : '0'}`).join('|');
+  const firstPending = pendingStops[0] ?? null;
+  const currentTarget =
+    trip === null
+      ? null
+      : firstPending !== null
+        ? { lat: firstPending.lat, lng: firstPending.lng, label: `Stop ${firstPending.sequence}: ${firstPending.address}` }
+        : { lat: trip.destinationLat, lng: trip.destinationLng, label: trip.destinationAddress };
+
   // ── Poll for the driver's active trip ──────────────────────────────────
   const loadTrip = useCallback(async () => {
     try {
@@ -150,6 +172,7 @@ export default function ActiveTripScreen() {
   useEffect(() => {
     if (!trip) return;
     let cancelled = false;
+    const viaCoords = pendingStops.map((s) => ({ lat: Number(s.lat), lon: Number(s.lng) }));
     const from =
       phase === 'IN_PROGRESS'
         ? { lat: trip.destinationLat, lon: trip.destinationLng } // best-effort: draw remaining leg
@@ -163,8 +186,12 @@ export default function ActiveTripScreen() {
     // Number() coercion: Prisma Decimals serialize as strings over JSON and
     // some map renderers drop polylines with non-numeric coordinates.
     const num = (v: unknown): number => Number(v);
+    const viaStraight: LatLng[] = viaCoords
+      .map((v) => ({ latitude: num(v.lat), longitude: num(v.lon) }))
+      .filter((p) => Number.isFinite(p.latitude) && Number.isFinite(p.longitude));
     const straight: LatLng[] = [
       { latitude: num(trip.pickupLat), longitude: num(trip.pickupLng) },
+      ...viaStraight,
       { latitude: num(trip.destinationLat), longitude: num(trip.destinationLng) },
     ];
     if (straight.every((p) => Number.isFinite(p.latitude) && Number.isFinite(p.longitude))) {
@@ -177,6 +204,7 @@ export default function ActiveTripScreen() {
         fromLon: from.lon,
         toLat: to.lat,
         toLon: to.lon,
+        ...(viaCoords.length > 0 ? { via: viaCoords } : {}),
       })
       .then((r) => {
         if (cancelled) return;
@@ -204,7 +232,7 @@ export default function ActiveTripScreen() {
     return () => {
       cancelled = true;
     };
-  }, [trip?.id, phase]);
+  }, [trip?.id, phase, stopsSig]);
 
   // ── Wait timer while ARRIVED (Frame 2) ─────────────────────────────────
   useEffect(() => {
@@ -291,6 +319,21 @@ export default function ActiveTripScreen() {
     }
   }, [trip]);
 
+  // ── Multi-stop: mark arrival at the current intermediate stop ──────────
+  const arriveAtStop = useCallback(async (stopId: string) => {
+    if (!trip) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api.post(`/api/v1/trips/${trip.id}/stops/${stopId}/arrive`, {});
+      await loadTrip();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Failed to mark stop arrival');
+    } finally {
+      setBusy(false);
+    }
+  }, [trip, loadTrip]);
+
   const callRider = () => {
     const phone = trip?.rider?.phone;
     if (phone) void Linking.openURL(`tel:${phone}`);
@@ -304,12 +347,12 @@ export default function ActiveTripScreen() {
 
   // External turn-by-turn navigation (2026-09-04): opens the device's
   // installed navigation app (Google Maps / OsmAnd / Waze) via a geo: URI —
-  // pickup while heading there, destination once the rider is aboard.
+  // pickup while heading there, current stop (or destination) once aboard.
   const navigateExternal = () => {
     if (!trip || (phase !== 'TO_PICKUP' && phase !== 'IN_PROGRESS')) return;
     const dest =
       phase === 'IN_PROGRESS'
-        ? { lat: trip.destinationLat, lng: trip.destinationLng, label: trip.destinationAddress }
+        ? (currentTarget ?? { lat: trip.destinationLat, lng: trip.destinationLng, label: trip.destinationAddress })
         : { lat: trip.pickupLat, lng: trip.pickupLng, label: trip.pickupAddress };
     if (!Number.isFinite(dest.lat) || !Number.isFinite(dest.lng)) return;
     const uri = `geo:${dest.lat},${dest.lng}?q=${encodeURIComponent(`${dest.lat},${dest.lng}(${dest.label ?? 'Destination'})`)}`;
@@ -378,6 +421,15 @@ export default function ActiveTripScreen() {
             title="Pickup"
             pinColor="#0EA5E9"
           />
+          {orderedStops.map((s) => (
+            <Marker
+              key={s.id}
+              coordinate={{ latitude: Number(s.lat), longitude: Number(s.lng) }}
+              title={`Stop ${s.sequence}`}
+              description={s.address}
+              pinColor={s.arrivedAt ? GREEN : '#F59E0B'}
+            />
+          ))}
           <Marker
             coordinate={{ latitude: Number(trip.destinationLat), longitude: Number(trip.destinationLng) }}
             title="Destination"
@@ -464,7 +516,7 @@ export default function ActiveTripScreen() {
               <View className="flex-1">
                 <Text className="text-body text-text-primary">{riderName}</Text>
                 <Text className="text-caption text-text-tertiary" numberOfLines={1}>
-                  {phase === 'IN_PROGRESS' ? trip.destinationAddress : trip.pickupAddress}
+                  {phase === 'IN_PROGRESS' ? (currentTarget?.label ?? trip.destinationAddress) : trip.pickupAddress}
                 </Text>
               </View>
               <TouchableOpacity
@@ -517,6 +569,35 @@ export default function ActiveTripScreen() {
                   editable={!busy}
                 />
                 <ActionButton label="Start trip" color="bg-brand-secondary" busy={busy} onPress={() => void startWithPin()} />
+              </View>
+            )}
+            {phase === 'IN_PROGRESS' && orderedStops.length > 0 && (
+              <View className="bg-surface-background rounded-lg border border-border p-md mb-md">
+                {orderedStops.map((s) => (
+                  <View key={s.id} className="flex-row items-center py-xs">
+                    <Ionicons
+                      name={s.arrivedAt ? 'checkmark-circle' : 'ellipse-outline'}
+                      size={16}
+                      color={s.arrivedAt ? GREEN : '#F59E0B'}
+                    />
+                    <Text
+                      className={`flex-1 ml-sm ${s.arrivedAt ? 'text-bodySmall text-text-tertiary' : 'text-bodySmall text-text-primary'}`}
+                      numberOfLines={1}
+                    >
+                      Stop {s.sequence}: {s.address}
+                    </Text>
+                  </View>
+                ))}
+              </View>
+            )}
+            {phase === 'IN_PROGRESS' && firstPending !== null && (
+              <View className="mb-md">
+                <ActionButton
+                  label={`Arrived at stop ${firstPending.sequence}`}
+                  color="bg-brand-secondary"
+                  busy={busy}
+                  onPress={() => void arriveAtStop(firstPending.id)}
+                />
               </View>
             )}
             {phase === 'IN_PROGRESS' && (

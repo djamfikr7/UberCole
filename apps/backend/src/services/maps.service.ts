@@ -61,6 +61,20 @@ export interface RouteResult {
   durationMin?: number;
 }
 
+/** A single waypoint on a route (pickup, stop, or destination). */
+export interface LatLng {
+  lat: number;
+  lng: number;
+}
+
+/**
+ * Joins waypoints into an OSRM `route/v1/driving` coordinates string
+ * (`lng,lat;lng,lat;…`). Exported for unit testing.
+ */
+export function buildOsrmCoords(points: LatLng[]): string {
+  return points.map((p) => `${p.lng},${p.lat}`).join(';');
+}
+
 // ─── Schemas (for Zod parsing) ─────────────────────────────────────────────────
 
 const photonFeatureSchema = z.object({
@@ -263,19 +277,14 @@ export async function reverseGeocode(lat: number, lon: number): Promise<ReverseG
 // ─── Routing ──────────────────────────────────────────────────────────────────
 
 /**
- * Fetch a route from a specific OSRM base URL. Returns distance (m), duration (s),
- * and the encoded polyline geometry. Throws MapsServiceError on any failure.
+ * Fetch a route from a specific OSRM base URL given a pre-joined coordinates
+ * string. Returns distance (m), duration (s), and the encoded polyline
+ * geometry. Throws MapsServiceError on any failure.
  */
-async function fetchOsrmRoute(
-  baseUrl: string,
-  fromLat: number,
-  fromLon: number,
-  toLat: number,
-  toLon: number,
-): Promise<RouteResult> {
+async function fetchOsrmRouteCoords(baseUrl: string, coords: string): Promise<RouteResult> {
   return osrmBreaker.exec(async () => {
     const url =
-      `${baseUrl}/route/v1/driving/${fromLon},${fromLat};${toLon},${toLat}` +
+      `${baseUrl}/route/v1/driving/${coords}` +
       `?overview=simplified&geometries=polyline`;
 
     let data: unknown;
@@ -317,6 +326,26 @@ async function fetchOsrmRoute(
 }
 
 /**
+ * Fetch a route between two points from a specific OSRM base URL.
+ * Thin wrapper over fetchOsrmRouteCoords (keeps existing call sites unchanged).
+ */
+async function fetchOsrmRoute(
+  baseUrl: string,
+  fromLat: number,
+  fromLon: number,
+  toLat: number,
+  toLon: number,
+): Promise<RouteResult> {
+  return fetchOsrmRouteCoords(
+    baseUrl,
+    buildOsrmCoords([
+      { lat: fromLat, lng: fromLon },
+      { lat: toLat, lng: toLon },
+    ]),
+  );
+}
+
+/**
  * Get route between two points via OSRM (driving profile).
  * Returns distance in metres, duration in seconds, and the encoded polyline geometry.
  *
@@ -353,13 +382,51 @@ export async function getRoute(
 }
 
 /**
+ * Get route through multiple waypoints (pickup→stops→destination) via OSRM
+ * (driving profile). Keeps the first geometry; fallback behavior is identical
+ * to the 2-point getRoute (public demo, then straight-line estimate once the
+ * breaker is open).
+ */
+export async function getRouteViaLatLngs(points: LatLng[]): Promise<RouteResult> {
+  const coords = buildOsrmCoords(points);
+  try {
+    return await fetchOsrmRouteCoords(OSRM_URL, coords);
+  } catch (primaryErr) {
+    if (OSRM_FALLBACK_URL.toLowerCase() === 'none') {
+      if (osrmBreaker.getState() === 'OPEN') return haversineRouteVia(points);
+      throw primaryErr;
+    }
+    try {
+      return await fetchOsrmRouteCoords(OSRM_FALLBACK_URL, coords);
+    } catch (fallbackErr) {
+      if (osrmBreaker.getState() === 'OPEN') return haversineRouteVia(points);
+      throw fallbackErr;
+    }
+  }
+}
+
+/**
  * Straight-line route estimate used when OSRM is unavailable and the circuit
  * breaker is open. Assumes ~25 km/h average urban driving speed for the
  * duration estimate; flagged `approximate: true` so clients can distinguish
  * it from a real drivable route (ResilienceAudit #7).
  */
 function haversineRoute(fromLat: number, fromLon: number, toLat: number, toLon: number): RouteResult {
-  const distanceKm = haversineDistance(fromLat, fromLon, toLat, toLon) / 1000;
+  return haversineRouteVia([
+    { lat: fromLat, lng: fromLon },
+    { lat: toLat, lng: toLon },
+  ]);
+}
+
+/**
+ * Multi-waypoint straight-line estimate: sums per-leg haversine distances.
+ * A 2-point chain is identical to haversineRoute.
+ */
+function haversineRouteVia(points: LatLng[]): RouteResult {
+  let distanceKm = 0;
+  for (let i = 1; i < points.length; i++) {
+    distanceKm += haversineDistance(points[i - 1].lat, points[i - 1].lng, points[i].lat, points[i].lng) / 1000;
+  }
   const durationMin = (distanceKm / 25) * 60;
   return {
     distanceMeters: Math.round(distanceKm * 1000),

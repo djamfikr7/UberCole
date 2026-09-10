@@ -4,7 +4,7 @@
  * GET  /api/v1/maps/geocode?q=...&limit=5&reverse=0&lat=&lon=
  *       q + reverse=0  → forward geocode (address → lat/lng)
  *       lat + lon + reverse=1 → reverse geocode (lat/lng → address)
- * POST /api/v1/maps/route   → { fromLat, fromLon, toLat, toLon } → { distanceMeters, durationSeconds, geometry }
+ * POST /api/v1/maps/route   → { fromLat, fromLon, toLat, toLon, via? } → { distanceMeters, durationSeconds, geometry }
  */
 
 import { FastifyInstance, FastifyPluginAsync } from 'fastify';
@@ -12,6 +12,7 @@ import {
   forwardGeocode,
   reverseGeocode,
   getRoute,
+  getRouteViaLatLngs,
   MapsServiceError,
 } from '../services/maps.service.js';
 
@@ -36,6 +37,19 @@ const routeBodySchema = {
     fromLon: { type: 'number' },
     toLat: { type: 'number' },
     toLon: { type: 'number' },
+    via: {
+      type: 'array',
+      description: 'Optional intermediate waypoints (multi-stop trips)',
+      maxItems: 2,
+      items: {
+        type: 'object',
+        required: ['lat', 'lon'],
+        properties: {
+          lat: { type: 'number' },
+          lon: { type: 'number' },
+        },
+      },
+    },
   },
 };
 
@@ -94,17 +108,25 @@ export const mapsRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
     },
   );
 
-  // POST /maps/route — OSRM route between two points
+  // POST /maps/route — OSRM route between two points (or via waypoints)
   fastify.post('/route', async (request, reply) => {
-      const { fromLat, fromLon, toLat, toLon } = request.body as {
+      const { fromLat, fromLon, toLat, toLon, via } = request.body as {
         fromLat: number;
         fromLon: number;
         toLat: number;
         toLon: number;
+        via?: Array<{ lat: number; lon: number }>;
       };
 
       try {
-        const route = await getRoute(fromLat, fromLon, toLat, toLon);
+        const waypoints = Array.isArray(via) ? via.slice(0, 2) : [];
+        const route = waypoints.length > 0
+          ? await getRouteViaLatLngs([
+            { lat: fromLat, lng: fromLon },
+            ...waypoints.map((w) => ({ lat: w.lat, lng: w.lon })),
+            { lat: toLat, lng: toLon },
+          ])
+          : await getRoute(fromLat, fromLon, toLat, toLon);
         return reply.send({
           distanceMeters: route.distanceMeters,
           durationSeconds: route.durationSeconds,

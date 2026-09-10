@@ -13,7 +13,7 @@
 
 import type { FastifyInstance, FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
-import { calculateFareEstimate, haversineDistance } from '../services/pricing.service.js';
+import { calculateFareEstimate, haversineDistance, sumLegDistanceMeters, estimateDurationSec, MAX_TRIP_STOPS } from '../services/pricing.service.js';
 import { validatePromo, lockPromoForUser } from '../services/promotions.service.js';
 import { chargeTrip, tipTrip } from '../services/payments.service.js';
 import { canAttemptPin, generateStartPin, isPinFormat, redactStartPin } from '../services/trip-pin.js';
@@ -25,11 +25,17 @@ import { notifyUser } from '../services/notification.service.js';
 import { emitToTripRoom } from '../realtime/socket.handlers.js';
 import { registerDemand, removeDemand } from '../services/surge.service.js';
 import { computeUserTier } from './loyalty.routes.js';
-import { getRoute } from '../services/maps.service.js';
+import { getRoute, getRouteViaLatLngs } from '../services/maps.service.js';
 import { logger } from '../utils/logger.js';
 import type { VehicleType } from '@prisma/client';
 
 // ─── Zod Schemas ────────────────────────────────────────────
+
+const tripStopSchema = z.object({
+  lat: z.number().min(-90).max(90),
+  lng: z.number().min(-180).max(180),
+  address: z.string().min(3).max(500),
+});
 
 const createTripSchema = z.object({
   pickupLat: z.number().min(-90).max(90),
@@ -38,6 +44,7 @@ const createTripSchema = z.object({
   destinationLat: z.number().min(-90).max(90),
   destinationLng: z.number().min(-180).max(180),
   destinationAddress: z.string().min(3).max(500),
+  stops: z.array(tripStopSchema).optional(),
   vehicleType: z.enum(['ECONOMY', 'COMFORT', 'PREMIUM', 'XL', 'LUX', 'BIKE']).default('ECONOMY'),
   paymentMethod: z.enum(['CASH', 'WALLET']).default('CASH'),
   promoCode: z.string().max(50).optional(),
@@ -88,6 +95,22 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
     const data = parseResult.data;
     const riderId = (request.user as { userId: string }).userId;
 
+    // Multi-stop cap (0–2 intermediate stops)
+    const stops = data.stops ?? [];
+    if (stops.length > MAX_TRIP_STOPS) {
+      return reply.status(422).send({
+        error: 'TOO_MANY_STOPS',
+        message: `A trip can have at most ${MAX_TRIP_STOPS} intermediate stops`,
+      });
+    }
+    // Leg chain: pickup → stop₁ (→ stop₂) → destination
+    const legPoints = [
+      { lat: data.pickupLat, lng: data.pickupLng },
+      ...stops.map((s) => ({ lat: s.lat, lng: s.lng })),
+      { lat: data.destinationLat, lng: data.destinationLng },
+    ];
+    const legDistanceMeters = stops.length > 0 ? sumLegDistanceMeters(legPoints) : undefined;
+
     // Check for active trip
     const activeTrip = await prisma.trip.findFirst({
       where: {
@@ -117,7 +140,8 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       heatmapAccess: boolean;
     };
     const distanceKm =
-      haversineDistance(data.pickupLat, data.pickupLng, data.destinationLat, data.destinationLng) / 1000;
+      (legDistanceMeters
+        ?? haversineDistance(data.pickupLat, data.pickupLng, data.destinationLat, data.destinationLng)) / 1000;
     if (distanceKm > Number(tierBenefits.maxTripDistanceKm)) {
       return reply.status(403).send({
         error: 'TRIP_DISTANCE_EXCEEDS_TIER',
@@ -130,7 +154,8 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       });
     }
 
-    // Compute fare using pricing service (includes surge, booking fee, night surcharge)
+    // Compute fare using pricing service (includes surge, booking fee, night surcharge).
+    // Multi-stop trips run the same formula over summed leg-chain totals.
     const fareResult = await calculateFareEstimate(prisma, {
       pickupLat: data.pickupLat,
       pickupLng: data.pickupLng,
@@ -140,6 +165,12 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       riderTripCount,
       bookingFeeDiscountPct: Number(tierBenefits.feeReductionPct),
       redis,
+      ...(legDistanceMeters !== undefined
+        ? {
+          distanceMetersOverride: Math.round(legDistanceMeters),
+          estimatedDurationSecOverride: estimateDurationSec(legDistanceMeters),
+        }
+        : {}),
     });
 
     // Validate + optionally lock promo
@@ -169,15 +200,18 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
     }
     const immediate = scheduledFor === null || isWithinMatchLead(scheduledFor, Date.now());
 
-    // Fetch OSRM route geometry for map display (non-blocking, best-effort)
+    // Fetch OSRM route geometry for map display (non-blocking, best-effort).
+    // Multi-stop trips route through all waypoints; the full geometry is stored.
     let routeEncoded: string | null = null;
     try {
-      const routeResult = await getRoute(
-        data.pickupLat,
-        data.pickupLng,
-        data.destinationLat,
-        data.destinationLng,
-      );
+      const routeResult = stops.length > 0
+        ? await getRouteViaLatLngs(legPoints)
+        : await getRoute(
+          data.pickupLat,
+          data.pickupLng,
+          data.destinationLat,
+          data.destinationLng,
+        );
       routeEncoded = routeResult.geometry ?? null;
     } catch (err) {
       // Routing is best-effort — trip creation should not fail if OSRM is down
@@ -213,7 +247,20 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
           startPin: generateStartPin(),
           ...(scheduledFor !== null ? { scheduledFor } : {}),
           status: immediate ? 'MATCHING' : 'SCHEDULED',
+          ...(stops.length > 0
+            ? {
+              stops: {
+                create: stops.map((s, i) => ({
+                  sequence: i + 1,
+                  lat: s.lat,
+                  lng: s.lng,
+                  address: s.address,
+                })),
+              },
+            }
+            : {}),
         },
+        include: { stops: { orderBy: { sequence: 'asc' } } },
       });
 
       // Lock promo for this rider if one was applied
@@ -298,6 +345,7 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
         include: {
           rider: { select: { fullName: true, phone: true } },
           driver: { include: { user: { select: { id: true, fullName: true, phone: true } }, activeVehicle: true } },
+          stops: { orderBy: { sequence: 'asc' } },
         },
       }),
       prisma.trip.count({ where }),
@@ -327,6 +375,7 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
         driver: { include: { user: { select: { fullName: true, phone: true, avatarUrl: true } }, activeVehicle: true } },
         payment: true,
         ratings: true,
+        stops: { orderBy: { sequence: 'asc' } },
       },
     });
 
@@ -418,6 +467,52 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
             requiresConfirmation: completedTrip.paymentMethod === 'CASH',
           },
     });
+  });
+
+  // POST /trips/:id/stops/:stopId/arrive — Driver marks arrival at an intermediate stop
+  fastify.post('/:id/stops/:stopId/arrive', { preHandler: [authenticate] }, async (request, reply) => {
+    const { id, stopId } = request.params as { id: string; stopId: string };
+    const { role, userId } = request.user as { role: string; userId: string };
+    if (role !== 'DRIVER') {
+      return reply.status(403).send({ error: 'FORBIDDEN', message: 'Only drivers can mark stop arrival' });
+    }
+
+    const trip = await prisma.trip.findUnique({ where: { id } });
+    if (!trip) return reply.status(404).send({ error: 'NOT_FOUND', message: 'Trip not found' });
+
+    const driverProfile = await prisma.driverProfile.findUnique({ where: { userId } });
+    if (!driverProfile || driverProfile.id !== trip.driverId) {
+      return reply.status(403).send({ error: 'FORBIDDEN', message: 'Not your trip' });
+    }
+
+    if (trip.status !== 'IN_PROGRESS') {
+      return reply.status(409).send({ error: 'CANNOT_ARRIVE_STOP', message: 'Trip must be IN_PROGRESS to arrive at a stop' });
+    }
+
+    const stop = await prisma.tripStop.findUnique({ where: { id: stopId } });
+    if (!stop || stop.tripId !== id) {
+      return reply.status(404).send({ error: 'STOP_NOT_FOUND', message: 'Stop not found on this trip' });
+    }
+    if (stop.arrivedAt) {
+      return reply.status(409).send({ error: 'STOP_ALREADY_ARRIVED', message: 'Stop already marked as arrived' });
+    }
+
+    // Enforce in-order arrival: all earlier stops must be arrived first
+    const pendingEarlier = await prisma.tripStop.count({
+      where: { tripId: id, sequence: { lt: stop.sequence }, arrivedAt: null },
+    });
+    if (pendingEarlier > 0) {
+      return reply.status(409).send({ error: 'STOP_OUT_OF_ORDER', message: 'Arrive at earlier stops first' });
+    }
+
+    const updated = await prisma.tripStop.update({
+      where: { id: stopId },
+      data: { arrivedAt: new Date() },
+    });
+
+    emitToTripRoom(id, 'trip:status', { tripId: id, status: 'IN_PROGRESS', stopArrived: updated.id });
+
+    return reply.send({ stop: updated });
   });
 
   // POST /trips/:id/accept — Accept a pending trip offer (driver only)

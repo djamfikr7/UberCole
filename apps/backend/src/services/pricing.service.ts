@@ -35,6 +35,34 @@ export interface FareEstimateInput {
   bookingFeeDiscountPct?: number;
   /** Optional Redis instance for dynamic supply/demand surge. */
   redis?: Redis | null;
+  /**
+   * Multi-stop override (leg-chain totals for pickup→stops→destination).
+   * When set, the fare formula runs unchanged over these values instead of
+   * the direct pickup→destination haversine.
+   */
+  distanceMetersOverride?: number;
+  estimatedDurationSecOverride?: number;
+}
+
+/** A single point on a trip leg chain (pickup, stop, or destination). */
+export interface LegPoint {
+  lat: number;
+  lng: number;
+}
+
+/** Max intermediate stops allowed on a multi-stop trip. */
+export const MAX_TRIP_STOPS = 2;
+
+/**
+ * Sums haversine distances over a leg chain (pickup→stop₁→…→destination).
+ * Returns metres. A 2-point chain equals the direct haversine distance.
+ */
+export function sumLegDistanceMeters(points: LegPoint[]): number {
+  let total = 0;
+  for (let i = 1; i < points.length; i++) {
+    total += haversineDistance(points[i - 1].lat, points[i - 1].lng, points[i].lat, points[i].lng);
+  }
+  return total;
 }
 
 export interface FareEstimateResult {
@@ -185,9 +213,11 @@ export async function calculateFareEstimate(
 ): Promise<FareEstimateResult> {
   const { pickupLat, pickupLng, destinationLat, destinationLng, vehicleType } = input;
 
-  // 1. Distance + duration
-  const distanceMeters = haversineDistance(pickupLat, pickupLng, destinationLat, destinationLng);
-  const estimatedDurationSec = estimateDurationSec(distanceMeters);
+  // 1. Distance + duration (multi-stop overrides take precedence when set)
+  const distanceMeters = input.distanceMetersOverride
+    ?? haversineDistance(pickupLat, pickupLng, destinationLat, destinationLng);
+  const estimatedDurationSec = input.estimatedDurationSecOverride
+    ?? estimateDurationSec(distanceMeters);
   const distanceKm = distanceMeters / 1000;
   const timeMin = estimatedDurationSec / 60;
 

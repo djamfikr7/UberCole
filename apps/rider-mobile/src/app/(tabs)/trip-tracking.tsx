@@ -55,11 +55,21 @@ interface BackendDriver {
   activeVehicle: BackendVehicle | null;
 }
 
+interface BackendTripStop {
+  id: string;
+  sequence: number;
+  lat: number;
+  lng: number;
+  address: string;
+  arrivedAt?: string | null;
+}
+
 interface BackendTrip {
   id: string;
   status: string;
   driver: BackendDriver | null;
   startPin?: string | null;
+  stops?: BackendTripStop[];
 }
 
 /** Map a backend TripStatus onto the store's TripStatus. */
@@ -222,6 +232,7 @@ export default function TripTrackingScreen() {
   const [routeCoords, setRouteCoords] = useState<LatLng[]>([]);
   const [note, setNote] = useState<string | null>(null);
   const [startPin, setStartPin] = useState<string | null>(null);
+  const [tripStops, setTripStops] = useState<BackendTripStop[]>([]);
   const [confirmingCancel, setConfirmingCancel] = useState(false);
   const [cancelling, setCancelling] = useState(false);
 
@@ -236,17 +247,22 @@ export default function TripTrackingScreen() {
     if (!currentTrip && !leavingRef.current) router.replace('/(tabs)/home');
   }, [currentTrip, router]);
 
-  // --- Drivable route polyline (pickup → dropoff) ---
+  // --- Drivable route polyline (pickup → stops → dropoff) ---
   const pickup = currentTrip?.pickup ?? null;
   const dropoff = currentTrip?.dropoff ?? null;
+  const stopsSig = tripStops.map((s) => s.id).join('|');
   useEffect(() => {
     let cancelled = false;
     if (!pickup || !dropoff) {
       setRouteCoords([]);
       return;
     }
+    const stopCoords = [...tripStops]
+      .sort((a, b) => a.sequence - b.sequence)
+      .map((s) => ({ latitude: s.lat, longitude: s.lng }));
     const straightLine: LatLng[] = [
       { latitude: pickup.latitude, longitude: pickup.longitude },
+      ...stopCoords,
       { latitude: dropoff.latitude, longitude: dropoff.longitude },
     ];
     console.log('[TripTracking] Fetching route from', pickup.latitude.toFixed(5), pickup.longitude.toFixed(5), '→', dropoff.latitude.toFixed(5), dropoff.longitude.toFixed(5));
@@ -257,6 +273,9 @@ export default function TripTrackingScreen() {
         fromLon: pickup.longitude,
         toLat: dropoff.latitude,
         toLon: dropoff.longitude,
+        ...(stopCoords.length > 0
+          ? { via: stopCoords.map((c) => ({ lat: c.latitude, lon: c.longitude })) }
+          : {}),
       },
     })
       .then((res) => {
@@ -278,7 +297,7 @@ export default function TripTrackingScreen() {
     return () => {
       cancelled = true;
     };
-  }, [pickup, dropoff]);
+  }, [pickup, dropoff, stopsSig]);
 
   // --- Poll backend for live status + assigned driver ---
   useEffect(() => {
@@ -293,6 +312,8 @@ export default function TripTrackingScreen() {
       const bt = res.data.trip;
       const pin = bt.startPin ?? null;
       setStartPin((prev) => (prev === pin ? prev : pin));
+      const stops = [...(bt.stops ?? [])].sort((a, b) => a.sequence - b.sequence);
+      setTripStops((prev) => (JSON.stringify(prev) === JSON.stringify(stops) ? prev : stops));
       const existing = useTripStore.getState().currentTrip;
       if (!existing || existing.tripId !== bt.id) return;
       const nextStatus = mapStatus(bt.status);
@@ -395,9 +416,16 @@ export default function TripTrackingScreen() {
       });
 
       // Listen for instant status transitions (backend emits to trip room)
-      socket.on('trip:status', (data: { tripId: string; status: string }) => {
+      socket.on('trip:status', (data: { tripId: string; status: string; stopArrived?: string }) => {
         console.log('[Socket.IO] trip:status', data.status, 'tripId=', data.tripId?.substring(0, 8));
         if (data.tripId !== tripId) return;
+        // Driver marked arrival at an intermediate stop — flag it instantly.
+        if (data.stopArrived) {
+          const arrivedId = data.stopArrived;
+          setTripStops((prev) =>
+            prev.map((s) => (s.id === arrivedId && !s.arrivedAt ? { ...s, arrivedAt: new Date().toISOString() } : s)),
+          );
+        }
         const existing = useTripStore.getState().currentTrip;
         if (!existing) return;
         const nextStatus = mapStatus(data.status);
@@ -417,6 +445,8 @@ export default function TripTrackingScreen() {
           const bt = res.data.trip;
           const pin = bt.startPin ?? null;
           setStartPin((prev) => (prev === pin ? prev : pin));
+          const stops = [...(bt.stops ?? [])].sort((a, b) => a.sequence - b.sequence);
+          setTripStops((prev) => (JSON.stringify(prev) === JSON.stringify(stops) ? prev : stops));
           const existing = useTripStore.getState().currentTrip;
           if (existing && existing.tripId === tripId) {
             setTrip({
@@ -661,6 +691,7 @@ export default function TripTrackingScreen() {
             driver={driver}
             pickupAddress={pickup.address ?? 'Pickup'}
             destinationAddress={dropoff?.address ?? 'Destination'}
+            stops={tripStops}
             fareTotal={fareTotal}
             etaSec={tripEtaSec}
             progress={tripProgress}
@@ -966,6 +997,7 @@ interface InProgressSheetProps {
   driver: TripDriver | null;
   pickupAddress: string;
   destinationAddress: string;
+  stops: BackendTripStop[];
   fareTotal: number;
   etaSec: number;
   progress: number;
@@ -978,6 +1010,7 @@ function InProgressSheet({
   driver,
   pickupAddress,
   destinationAddress,
+  stops,
   fareTotal,
   note,
   onCall,
@@ -996,6 +1029,25 @@ function InProgressSheet({
             {pickupAddress}
           </Text>
         </View>
+        {stops.map((s) => (
+          <View key={s.id}>
+            <View className="ml-1 border-l border-border" style={{ height: 12 }} />
+            <View className="flex-row items-center mt-sm">
+              <Ionicons
+                name={s.arrivedAt ? 'checkmark-circle' : 'ellipse-outline'}
+                size={12}
+                color={s.arrivedAt ? '#10B981' : '#F59E0B'}
+                style={{ marginRight: 12 }}
+              />
+              <Text
+                className={`text-bodySmall flex-1 ${s.arrivedAt ? 'text-text-tertiary' : 'text-text-secondary'}`}
+                numberOfLines={1}
+              >
+                Stop {s.sequence}: {s.address}
+              </Text>
+            </View>
+          </View>
+        ))}
         <View className="ml-1 border-l border-border" style={{ height: 12 }} />
         <View className="flex-row items-center mt-sm">
           <View className="w-2.5 h-2.5 rounded-sm bg-brand-danger mr-md" />

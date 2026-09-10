@@ -34,7 +34,7 @@ import { decodePolylineToLatLngs } from '../../lib/polyline';
 import { useTripStore } from '../../store/trip-store';
 import type { Location } from '../../store/trip-store';
 import { useAuthStore } from '../../lib/auth';
-import LocationSearchSheet from '../../components/booking/LocationSearchSheet';
+import LocationSearchSheet, { stopIndexOf } from '../../components/booking/LocationSearchSheet';
 import type { LocationField, LocationSelection } from '../../components/booking/LocationSearchSheet';
 
 // ---------------------------------------------------------------------------
@@ -133,6 +133,9 @@ const SCHEDULE_MIN_LEAD_MS = 60 * 60 * 1000;
 const SCHEDULE_MAX_AHEAD_MS = 7 * 24 * 60 * 60 * 1000;
 const SCHEDULE_WINDOW_MSG = 'Pickup must be 1 hour to 7 days ahead';
 
+/** Max intermediate stops on a multi-stop trip (mirrors backend MAX_TRIP_STOPS). */
+const MAX_STOPS = 2;
+
 type ScheduleWhen = 'now' | 'later';
 
 /** Parse `YYYY-MM-DD HH:mm` (local time). Null when malformed or rolled over. */
@@ -156,8 +159,9 @@ function parseLaterText(text: string): Date | null {
   return at;
 }
 
-function regionFor(pickup: Location, dropoff: Location | null): Region {
-  if (!dropoff) {
+function regionFor(pickup: Location, dropoff: Location | null, extra: Location[] = []): Region {
+  const pts = dropoff ? [pickup, dropoff, ...extra] : [pickup, ...extra];
+  if (pts.length <= 1) {
     return {
       latitude: pickup.latitude,
       longitude: pickup.longitude,
@@ -165,11 +169,18 @@ function regionFor(pickup: Location, dropoff: Location | null): Region {
       longitudeDelta: 0.03,
     };
   }
-  const lat = (pickup.latitude + dropoff.latitude) / 2;
-  const lng = (pickup.longitude + dropoff.longitude) / 2;
-  const latDelta = Math.max(Math.abs(pickup.latitude - dropoff.latitude) * 1.6, 0.02);
-  const lngDelta = Math.max(Math.abs(pickup.longitude - dropoff.longitude) * 1.6, 0.02);
-  return { latitude: lat, longitude: lng, latitudeDelta: latDelta, longitudeDelta: lngDelta };
+  const lats = pts.map((p) => p.latitude);
+  const lngs = pts.map((p) => p.longitude);
+  const minLat = Math.min(...lats);
+  const maxLat = Math.max(...lats);
+  const minLng = Math.min(...lngs);
+  const maxLng = Math.max(...lngs);
+  return {
+    latitude: (minLat + maxLat) / 2,
+    longitude: (minLng + maxLng) / 2,
+    latitudeDelta: Math.max((maxLat - minLat) * 1.6, 0.02),
+    longitudeDelta: Math.max((maxLng - minLng) * 1.6, 0.02),
+  };
 }
 
 /**
@@ -215,6 +226,11 @@ export default function RequestRideScreen() {
   const [searchVisible, setSearchVisible] = useState(false);
   const [searchTarget, setSearchTarget] = useState<LocationField>('destination');
 
+  // Multi-stop (up to 2 intermediate stops). Null = slot being added.
+  const [stops, setStops] = useState<Array<Location | null>>([]);
+  const validStops = stops.filter((s): s is Location => s !== null);
+  const stopsKey = validStops.map((s) => `${s.latitude},${s.longitude}`).join('|');
+
   // Ride options
   const [vehicleType, setVehicleType] = useState<VehicleType>('ECONOMY');
   const [estimates, setEstimates] = useState<Partial<Record<VehicleType, EstimateResult>>>({});
@@ -248,7 +264,7 @@ export default function RequestRideScreen() {
   // --- Fare estimates for all vehicle types (re-run when locations change) ---
   const estimateKey =
     pickup && dropoff
-      ? `${pickup.latitude},${pickup.longitude}|${dropoff.latitude},${dropoff.longitude}`
+      ? `${pickup.latitude},${pickup.longitude}|${dropoff.latitude},${dropoff.longitude}|${stopsKey}`
       : null;
   const lastEstimatedKey = useRef<string | null>(null);
 
@@ -260,6 +276,9 @@ export default function RequestRideScreen() {
       pickupLng: pickup.longitude,
       destinationLat: dropoff.latitude,
       destinationLng: dropoff.longitude,
+      ...(validStops.length > 0
+        ? { stops: validStops.map((s) => ({ lat: s.latitude, lng: s.longitude })) }
+        : {}),
     };
     const settled = await Promise.allSettled(
       VEHICLE_TYPES.map((vt) =>
@@ -279,7 +298,7 @@ export default function RequestRideScreen() {
     });
     setEstimates(next);
     setEstimating(false);
-  }, [pickup, dropoff]);
+  }, [pickup, dropoff, stopsKey]);
 
   useEffect(() => {
     if (estimateKey && estimateKey !== lastEstimatedKey.current) {
@@ -301,8 +320,10 @@ export default function RequestRideScreen() {
     }
     const from = pickup;
     const to = dropoff;
+    const via = validStops.map((s) => ({ latitude: s.latitude, longitude: s.longitude }));
     const straightLine: LatLng[] = [
       { latitude: from.latitude, longitude: from.longitude },
+      ...via,
       { latitude: to.latitude, longitude: to.longitude },
     ];
     const commit = (coords: LatLng[]) => {
@@ -318,6 +339,7 @@ export default function RequestRideScreen() {
         fromLon: from.longitude,
         toLat: to.latitude,
         toLon: to.longitude,
+        ...(via.length > 0 ? { via: via.map((v) => ({ lat: v.latitude, lon: v.longitude })) } : {}),
       },
     })
       .then((res) => {
@@ -335,7 +357,7 @@ export default function RequestRideScreen() {
     return () => {
       cancelled = true;
     };
-  }, [pickup, dropoff]);
+  }, [pickup, dropoff, stopsKey]);
 
   // --- Location search handling ---
   const openSearch = (field: LocationField) => {
@@ -345,8 +367,32 @@ export default function RequestRideScreen() {
 
   const handlePick = (field: LocationField, loc: LocationSelection) => {
     const next: Location = { latitude: loc.latitude, longitude: loc.longitude, address: loc.address };
-    if (field === 'pickup') setPickup(next);
+    const stopIdx = stopIndexOf(field);
+    if (stopIdx !== null) {
+      setStops((prev) => {
+        const updated = [...prev];
+        updated[stopIdx] = next;
+        return updated;
+      });
+    } else if (field === 'pickup') setPickup(next);
     else setDropoff(next);
+    // Reset promo + estimates context when the route changes.
+    setPromoCode(null);
+    setPromoDiscount(0);
+    setPromoState('idle');
+    setPromoMsg(null);
+  };
+
+  // Multi-stop slot management (max 2).
+  const addStop = () => {
+    if (stops.length >= MAX_STOPS) return;
+    const next = [...stops, null] as Array<Location | null>;
+    setStops(next);
+    openSearch(`stop-${next.length - 1}`);
+  };
+
+  const removeStop = (idx: number) => {
+    setStops((prev) => prev.filter((_, i) => i !== idx));
     // Reset promo + estimates context when the route changes.
     setPromoCode(null);
     setPromoDiscount(0);
@@ -460,6 +506,15 @@ export default function RequestRideScreen() {
         destinationAddress: dropoff.address ?? 'Destination',
         vehicleType,
         paymentMethod,
+        ...(validStops.length > 0
+          ? {
+            stops: validStops.map((s) => ({
+              lat: s.latitude,
+              lng: s.longitude,
+              address: s.address ?? 'Stop',
+            })),
+          }
+          : {}),
       };
       if (promoCode) body.promoCode = promoCode;
 
@@ -520,7 +575,7 @@ export default function RequestRideScreen() {
     routeCoords.length >= 2
       ? regionForCoords(routeCoords)
       : pickup
-        ? regionFor(pickup, dropoff)
+        ? regionFor(pickup, dropoff, validStops)
         : DEFAULT_REGION;
 
   return (
@@ -548,6 +603,14 @@ export default function RequestRideScreen() {
               pinColor="#EF4444"
             />
           )}
+          {validStops.map((s, i) => (
+            <Marker
+              key={`stop-${i}`}
+              coordinate={{ latitude: s.latitude, longitude: s.longitude }}
+              title={`Stop ${i + 1}`}
+              pinColor="#F59E0B"
+            />
+          ))}
           {routeCoords.length >= 2 && (
             <Polyline coordinates={routeCoords} strokeColor="#0EA5E9" strokeWidth={5} />
           )}
@@ -622,8 +685,12 @@ export default function RequestRideScreen() {
           <LocationsStep
             pickup={pickup}
             dropoff={dropoff}
+            stops={stops}
             onEditPickup={() => openSearch('pickup')}
             onEditDestination={() => openSearch('destination')}
+            onEditStop={(i) => openSearch(`stop-${i}`)}
+            onAddStop={addStop}
+            onRemoveStop={removeStop}
             onNext={goNext}
             canContinue={hasLocations}
           />
@@ -674,6 +741,7 @@ export default function RequestRideScreen() {
         target={searchTarget}
         initialPickup={pickup}
         initialDestination={dropoff}
+        initialStops={stops}
         onPick={handlePick}
         onClose={() => setSearchVisible(false)}
       />
@@ -733,8 +801,12 @@ function StepIndicator({ step }: { step: Step }) {
 interface LocationsStepProps {
   pickup: Location | null;
   dropoff: Location | null;
+  stops: Array<Location | null>;
   onEditPickup: () => void;
   onEditDestination: () => void;
+  onEditStop: (idx: number) => void;
+  onAddStop: () => void;
+  onRemoveStop: (idx: number) => void;
   onNext: () => void;
   canContinue: boolean;
 }
@@ -742,8 +814,12 @@ interface LocationsStepProps {
 function LocationsStep({
   pickup,
   dropoff,
+  stops,
   onEditPickup,
   onEditDestination,
+  onEditStop,
+  onAddStop,
+  onRemoveStop,
   onNext,
   canContinue,
 }: LocationsStepProps) {
@@ -766,6 +842,27 @@ function LocationsStep({
           <Ionicons name="pencil-outline" size={16} color="#94A3B8" />
         </TouchableOpacity>
 
+        {/* Intermediate stops (up to 2) */}
+        {stops.map((stop, i) => (
+          <View key={`stop-row-${i}`}>
+            <View className="ml-3 border-b border-border" />
+            <View className="flex-row items-center py-sm">
+              <View className="w-6 items-center mr-md">
+                <View className="w-2.5 h-2.5 rounded-full bg-brand-accent" />
+              </View>
+              <TouchableOpacity className="flex-1" onPress={() => onEditStop(i)} activeOpacity={0.7}>
+                <Text className="text-caption text-text-tertiary">STOP {i + 1}</Text>
+                <Text className="text-body text-text-primary" numberOfLines={1}>
+                  {stop?.address ?? 'Tap to set stop'}
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity onPress={() => onRemoveStop(i)} activeOpacity={0.7} hitSlop={8}>
+                <Ionicons name="close-circle-outline" size={18} color="#94A3B8" />
+              </TouchableOpacity>
+            </View>
+          </View>
+        ))}
+
         <View className="ml-3 border-b border-border" />
 
         <TouchableOpacity className="flex-row items-center py-sm" onPress={onEditDestination} activeOpacity={0.7}>
@@ -781,6 +878,17 @@ function LocationsStep({
           <Ionicons name="pencil-outline" size={16} color="#94A3B8" />
         </TouchableOpacity>
       </View>
+
+      {stops.length < MAX_STOPS && (
+        <TouchableOpacity
+          className="rounded-md py-md items-center border border-dashed border-brand-primary mb-md flex-row justify-center"
+          onPress={onAddStop}
+          activeOpacity={0.7}
+        >
+          <Ionicons name="add-circle-outline" size={18} color="#0EA5E9" />
+          <Text className="text-button text-brand-primary ml-xs">Add stop</Text>
+        </TouchableOpacity>
+      )}
 
       <TouchableOpacity
         className={`rounded-md py-lg items-center ${canContinue ? 'bg-brand-primary' : 'bg-brand-primary/40'}`}

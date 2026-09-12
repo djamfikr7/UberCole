@@ -377,7 +377,7 @@ export default function TripTrackingScreen() {
         console.log('[Socket.IO] Connected, id:', socket.id, '— joining trip room', tripId);
         socket.emit('trip:join', tripId);
       });
-      socket.on('connect_error', (err: any) => {
+      socket.on('connect_error', (err: Error) => {
         console.warn('[Socket.IO] Connection error:', err?.message ?? err);
       });
 

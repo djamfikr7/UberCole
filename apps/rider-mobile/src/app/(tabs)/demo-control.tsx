@@ -51,9 +51,9 @@ const ACTIONS: Action[] = [
 ];
 
 export default function DemoControlScreen() {
-  const user = useAuthStore((s: any) => s.user);
+  const user = useAuthStore((s) => s.user);
   const [busy, setBusy] = useState<string | null>(null);
-  const [lastResult, setLastResult] = useState<{ action: string; result: any } | null>(null);
+  const [lastResult, setLastResult] = useState<{ action: string; result: unknown } | null>(null);
 
   async function call(action: string) {
     setBusy(action);
@@ -70,8 +70,8 @@ export default function DemoControlScreen() {
       } else {
         Alert.alert('Error', `${action}\n\n${JSON.stringify(data, null, 2).slice(0, 400)}`);
       }
-    } catch (e: any) {
-      Alert.alert('Network error', e.message);
+    } catch (e: unknown) {
+      Alert.alert('Network error', e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(null);
     }

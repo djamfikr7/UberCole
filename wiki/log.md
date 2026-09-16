@@ -864,3 +864,18 @@ Previously required a manual `psql` step + `read -r` pause. Now:
 ## 2026-09-05 — Scheduled rides (7-day window, 15-min lead, delayed jobs)
 - Backend: trip_scheduled migration (SCHEDULED + scheduledFor), window helpers, delayed find-driver (jobId match-<id>), worker due-gate + RIDE_MATCHING_STARTED notify, cancel removes job, SCHEDULED counts as active. Staging deployed.
 - Rider: Now/Later toggle + picker on request screen; scheduled badge; tracking handles SCHEDULED.
+
+## 2026-09-10 — Multi-stop trips (up to 2 intermediate stops, leg-chain fares) — f5b3319
+- Backend: `trip_stops` migration (TripStop model: tripId/sequence/lat/lng/address/arrivedAt), leg-chain distance/duration feeding the unchanged fare formula, OSRM via-waypoints routing (`getRouteViaLatLngs` with public fallback), stops on POST /trips (0–2, 422 TOO_MANY_STOPS) and included on trip GETs, POST /trips/:id/stops/:stopId/arrive with in-order guards + trip:status emit, pricing estimate + maps/route via-support.
+- Rider: add-stop flow on request-ride (fare reflects stops), stop list with progress on tracking. Driver: current-target logic (first un-arrived stop else destination) + arrived-at-stop button.
+- Verified: backend 148/148 (6 new tests), live smoke 19/19 green.
+
+## 2026-09-10 — Counterpart flows, honest stubs, hygiene + spec rulings — ea5d554, ae5f6b7
+- B1 merchant fulfillment: accept/ready endpoints (CREATED→CONFIRMED→READY) + merchant dashboard buttons + rider-facing status; fixed stale order snapshot in creation response.
+- B2 driver tip visibility in earnings ledger (TIP_RECEIVED surfaced). B3 two-sided rating: driver rates rider (POST /trips/:id/rate already two-sided; driver UI added).
+- C1 hygiene: removed dead scheduled immediate branch; wired validateTipAmount into tipTrip (defense-in-depth).
+- A stubs honesty: dev-gated Demo tab, honest in-app receipt, trusted-contacts row dropped, negotiate/fleet real coords, rule-based beta label, radiusKm param on estimates, notification adapter comments corrected (adapters are real, env-gated).
+- D docs: DA currency consistency, blueprint header, Prompt01 local-only note, ADR 0021–0028 rulings, GapAnalysis follow-ups section (saved-places duality, dispatcher overlap, in-memory acks, driver schedule, scheduled recurrence).
+- E tooling: rider/admin/dispatcher typechecks green, backend eslint flat TS+node config, webview dep for ui bridge. Seed adminProfile dropped (G8). Verified: backend 148/148, live smokes 19/19 + 15/15.
+- Branch housekeeping: origin/master (PR #5 diagnostics) merged into fix/diagnostics-typecheck-lint (c1da816).
+

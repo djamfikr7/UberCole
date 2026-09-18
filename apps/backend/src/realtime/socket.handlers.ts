@@ -16,6 +16,14 @@ import { logger } from '../utils/logger.js';
 
 const JWT_SECRET = process.env.JWT_SECRET || 'ubercole-dev-jwt-secret-change-me';
 
+/**
+ * Trip-status transitions a socket client may request directly.
+ * Security (audit 2026-09-16 A1): sockets carry no Zod/preHandler pipeline,
+ * so this is the ONLY socket-driven transition. IN_PROGRESS must go through
+ * POST /trips/:id/start (PIN verification); everything else is server-driven.
+ */
+export const SOCKET_ALLOWED_TRIP_STATUSES = ['ARRIVED'] as const;
+
 // ─── Module-level Socket.IO holder (G6 bridge) ──────────────
 // REST routes (messaging) emit realtime events through this without holding
 // an io reference — same pattern as notification.service.ts.
@@ -196,9 +204,32 @@ export function setupSocketHandlers(io: SocketIOServer, prisma: PrismaClient, re
     });
 
     // --- Join trip room ---
-    socket.on('trip:join', (tripId: string) => {
-      socket.join(`trip:${tripId}`);
-      logger.info({ userId, tripId }, 'Joined trip room');
+    socket.on('trip:join', async (tripId: string) => {
+      try {
+        // Security (audit 2026-09-16 A2): room names are not capability
+        // tokens — verify the caller is a trip participant (or ops) before
+        // granting access to chat + live GPS.
+        const trip = await prisma.trip.findUnique({
+          where: { id: tripId },
+          select: { riderId: true, driverId: true },
+        });
+        const driverProfileId = socket.data.driverProfileId as string | null;
+        const allowed =
+          !!trip &&
+          (trip.riderId === userId ||
+            (trip.driverId != null && driverProfileId === trip.driverId) ||
+            role === 'DISPATCHER' ||
+            role === 'ADMIN');
+        if (!allowed) {
+          logger.warn({ userId, role, tripId }, 'trip:join refused — not a participant');
+          socket.emit('trip:error', { event: 'trip:join', error: 'FORBIDDEN' });
+          return;
+        }
+        socket.join(`trip:${tripId}`);
+        logger.info({ userId, tripId }, 'Joined trip room');
+      } catch (err) {
+        handleSocketError('trip:join', err);
+      }
     });
 
     // --- Leave trip room ---
@@ -211,10 +242,34 @@ export function setupSocketHandlers(io: SocketIOServer, prisma: PrismaClient, re
       try {
         const { tripId, status } = data;
 
+        // Security (audit 2026-09-16 A1): previously ANY authenticated
+        // socket could set ANY trip to ANY status (bypassing PIN-start and
+        // payment). Now: driver-owned trips only, ARRIVED-only transitions.
+        if (role !== 'DRIVER' || !(SOCKET_ALLOWED_TRIP_STATUSES as readonly string[]).includes(status)) {
+          logger.warn({ userId, role, tripId, status }, 'trip:status refused — role/status not permitted');
+          socket.emit('trip:error', { event: 'trip:status', error: 'FORBIDDEN' });
+          return;
+        }
+        const driverProfileId = socket.data.driverProfileId as string | null;
+        const trip = await prisma.trip.findUnique({
+          where: { id: tripId },
+          select: { driverId: true, status: true },
+        });
+        if (!trip || driverProfileId == null || trip.driverId !== driverProfileId) {
+          logger.warn({ userId, tripId }, 'trip:status refused — not the trip driver');
+          socket.emit('trip:error', { event: 'trip:status', error: 'FORBIDDEN' });
+          return;
+        }
+        if (status === 'ARRIVED' && trip.status !== 'MATCHED' && trip.status !== 'DRIVER_ARRIVING') {
+          logger.warn({ userId, tripId, current: trip.status }, 'trip:status refused — illegal ARRIVED transition');
+          socket.emit('trip:error', { event: 'trip:status', error: 'INVALID_STATE' });
+          return;
+        }
+
         // Update trip
         await prisma.trip.update({
           where: { id: tripId },
-          data: { status: status as any },
+          data: { status: status as 'ARRIVED', driverArrivedAt: new Date() },
         });
 
         // Notify all trip participants
@@ -242,6 +297,24 @@ export function setupSocketHandlers(io: SocketIOServer, prisma: PrismaClient, re
         });
 
         if (!conversation) return;
+
+        // Security (audit 2026-09-16 A3): mirror the REST participant guard
+        // (messaging.routes.ts) — only the rider or the assigned driver may
+        // post into the trip's conversation.
+        const trip = await prisma.trip.findUnique({
+          where: { id: tripId },
+          select: { riderId: true, driverId: true },
+        });
+        const driverProfileId = socket.data.driverProfileId as string | null;
+        const isParticipant =
+          !!trip &&
+          (trip.riderId === userId ||
+            (trip.driverId != null && driverProfileId === trip.driverId));
+        if (!isParticipant) {
+          logger.warn({ userId, role, tripId }, 'message:send refused — not a participant');
+          socket.emit('trip:error', { event: 'message:send', error: 'FORBIDDEN' });
+          return;
+        }
 
         const message = await prisma.message.create({
           data: {

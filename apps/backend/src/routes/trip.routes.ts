@@ -9,6 +9,7 @@
  * - POST   /trips/:id/rate — rate the other party
  * - POST   /trips/:id/tip — wallet-funded rider→driver tip (100% to driver)
  * - POST   /trips/:id/start — driver starts trip with pickup PIN
+ * - POST   /trips/:id/arrive — driver marks arrival at pickup
  */
 
 import type { FastifyInstance, FastifyPluginAsync } from 'fastify';
@@ -760,6 +761,31 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
     });
     emitToTripRoom(id, 'trip:status', { tripId: id, status: 'IN_PROGRESS' });
     return reply.send({ trip: redactStartPin(started, { role: 'DRIVER', userId }) });
+  });
+
+  // POST /trips/:id/arrive — driver marks arrival at pickup (production
+  // counterpart of /start; closes the socket trip:status hole, audit A1)
+  fastify.post('/:id/arrive', { preHandler: [authenticate] }, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const { userId } = request.user as { userId: string };
+    const trip = await prisma.trip.findUnique({ where: { id } });
+    if (!trip) return reply.status(404).send({ error: 'NOT_FOUND', message: 'Trip not found' });
+
+    const driverProfile = trip.driverId
+      ? await prisma.driverProfile.findUnique({ where: { id: trip.driverId }, select: { userId: true } })
+      : null;
+    if (!driverProfile || driverProfile.userId !== userId) {
+      return reply.status(403).send({ error: 'FORBIDDEN', message: 'Only the trip driver can mark arrival' });
+    }
+    if (trip.status !== 'MATCHED' && trip.status !== 'DRIVER_ARRIVING') {
+      return reply.status(409).send({ error: 'TRIP_NOT_ARRIVABLE', message: `Trip is ${trip.status}, cannot mark arrival` });
+    }
+    const arrived = await prisma.trip.update({
+      where: { id },
+      data: { status: 'ARRIVED', driverArrivedAt: new Date() },
+    });
+    emitToTripRoom(id, 'trip:status', { tripId: id, status: 'ARRIVED' });
+    return reply.send({ trip: redactStartPin(arrived, { role: 'DRIVER', userId }) });
   });
 
   // POST /trips/:id/sim-assign — Simulator-only: manually assign driver to trip

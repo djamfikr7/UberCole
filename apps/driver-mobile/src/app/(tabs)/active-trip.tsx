@@ -249,21 +249,35 @@ export default function ActiveTripScreen() {
   }, [phase]);
 
   // ── Lifecycle actions ──────────────────────────────────────────────────
+  // ARRIVED: production /arrive endpoint → dev sim-advance → guarded socket
+  // emit (legacy images). IN_PROGRESS: sim-advance only — starting a trip
+  // MUST go through startWithPin (POST /trips/:id/start, PIN check); the
+  // socket path can no longer set IN_PROGRESS (audit A1) and we don't try.
   const advance = useCallback(
     async (status: 'ARRIVED' | 'IN_PROGRESS') => {
       if (!trip) return;
       setBusy(true);
       setError(null);
       try {
-        await api.post(`/api/v1/trips/${trip.id}/sim-advance`, { status });
+        if (status === 'ARRIVED') {
+          try {
+            await api.post(`/api/v1/trips/${trip.id}/arrive`);
+          } catch (arriveErr) {
+            // 404 → backend predates /arrive: fall through to sim-advance.
+            const a = arriveErr as { status?: number };
+            if (a?.status !== 404) throw arriveErr;
+            await api.post(`/api/v1/trips/${trip.id}/sim-advance`, { status });
+          }
+        } else {
+          await api.post(`/api/v1/trips/${trip.id}/sim-advance`, { status });
+        }
         setPhase(phaseForStatus(status));
         await loadTrip();
       } catch (e) {
-        // Fallback: dev-only sim-advance is absent from the deployed backend
-        // (404). Emit the transition over the realtime socket instead — the
-        // server applies + broadcasts it (2026-09-04).
         const restErr = e instanceof Error ? e.message : 'Failed to update trip';
-        const emitted = emitTripStatusUpdate(trip.id, status);
+        // Last resort (ARRIVED only): emit over the realtime socket — the
+        // server authorizes driver-owned ARRIVED transitions and broadcasts.
+        const emitted = status === 'ARRIVED' && emitTripStatusUpdate(trip.id, status);
         if (emitted) {
           await new Promise((r) => setTimeout(r, 800));
           setPhase(phaseForStatus(status));

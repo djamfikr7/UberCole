@@ -63,6 +63,7 @@ import { setupSocketHandlers } from './realtime/socket.handlers.js';
 import { startMatchingWorker } from './workers/matching.worker.js';
 import { startNegotiationWorkers } from './workers/negotiation.worker.js';
 import { startSharedRidesWorker } from './workers/shared-rides.worker.js';
+import { startStaleStateWorker } from './workers/stale-state.worker.js';
 import { processExpiredSuspensions } from './services/driver-suspension.service.js';
 import { initNotificationService } from './services/notification.service.js';
 
@@ -278,6 +279,9 @@ async function startServer() {
 
   // --- SharedRides materialization worker (5-min tick) ---
   startSharedRidesWorker(prisma);
+
+  // --- Stale-state reaper (10-min tick): auto-cancel abandoned trips/deliveries ---
+  startStaleStateWorker(prisma);
 
   // --- Scheduled maintenance: auto-lift expired temporary suspensions ---
   // BusinessRules: "expired temporary suspensions are lifted automatically (cron)".

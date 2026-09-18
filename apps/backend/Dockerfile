@@ -30,6 +30,13 @@ COPY apps/backend/src ./apps/backend/src
 # Generate Prisma client + compile
 WORKDIR /app/apps/backend
 RUN npx prisma generate
+# Root tsconfig extends expo/tsconfig.base, but expo is not part of the
+# backend-only install layer (image builds broke once the monorepo root
+# adopted the expo base). Stub it — repo tsconfig.json carries all flags the
+# backend needs; the stub only satisfies module resolution.
+RUN mkdir -p /app/node_modules/expo && \
+  printf '{"name":"expo","version":"0.0.0-docker-stub"}' > /app/node_modules/expo/package.json && \
+  printf '{"compilerOptions":{}}' > /app/node_modules/expo/tsconfig.base.json
 RUN npm run build
 
 # ── Stage 2: runner ──────────────────────────────────────

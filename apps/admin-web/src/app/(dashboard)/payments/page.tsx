@@ -4,6 +4,7 @@
  * View transactions, refund, flag disputes.
  */
 import { useEffect, useState } from 'react';
+import { api } from '@/lib/api-client';
 
 interface Payment {
   id: string;
@@ -26,15 +27,19 @@ export default function PaymentsPage() {
     const params = new URLSearchParams();
     if (filter !== 'all') params.set('status', filter);
     if (search) params.set('q', search);
-    fetch(`/api/v1/admin/payments?${params}`, { headers: { Authorization: `Bearer ${localStorage.getItem('accessToken')}` } })
-      .then(r => r.json()).then(d => { setPayments(d.payments || []); setLoading(false); })
+    api.get<{ payments: Payment[] }>(`/api/v1/admin/payments?${params}`)
+      .then(d => { setPayments(d.payments || []); setLoading(false); })
       .catch(() => setLoading(false));
   }, [filter, search]);
 
   const refund = async (id: string) => {
     if (!confirm('Issue full refund for this payment?')) return;
-    await fetch(`/api/v1/admin/payments/${id}/refund`, { method: 'POST', headers: { Authorization: `Bearer ${localStorage.getItem('accessToken')}` } });
-    setPayments(prev => prev.map(p => p.id === id ? { ...p, status: 'REFUNDED' } : p));
+    try {
+      await api.post(`/api/v1/admin/payments/${id}/refund`);
+      setPayments(prev => prev.map(p => p.id === id ? { ...p, status: 'REFUNDED' } : p));
+    } catch {
+      // non-blocking: list state stays truthful on next poll
+    }
   };
 
   const statusColor: Record<string, string> = {

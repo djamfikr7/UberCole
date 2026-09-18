@@ -5,6 +5,7 @@
  * Fills capability-matrix gap #15 (merchant management was admin-absent).
  */
 import { useEffect, useState } from 'react';
+import { api } from '@/lib/api-client';
 
 interface MerchantUser {
   id: string;
@@ -28,7 +29,6 @@ interface Merchant {
   revenue: number;
 }
 
-const auth = () => ({ Authorization: `Bearer ${localStorage.getItem('accessToken')}` });
 
 const statusBadge: Record<string, string> = {
   ACTIVE: 'bg-green-100 text-green-700',
@@ -43,8 +43,7 @@ export default function MerchantsPage() {
   const [busyId, setBusyId] = useState<string | null>(null);
 
   const load = () =>
-    fetch('/api/v1/admin/merchants', { headers: auth() })
-      .then(r => r.json())
+    api.get<{ merchants: Merchant[] }>('/api/v1/admin/merchants')
       .then(d => setMerchants(d.merchants ?? []))
       .catch(() => setMsg('Failed to load merchants'))
       .finally(() => setLoading(false));
@@ -56,17 +55,20 @@ export default function MerchantsPage() {
     if (!confirm(`${suspend ? 'Suspend' : 'Reactivate'} ${m.name}?`)) return;
     setBusyId(m.id);
     setMsg(null);
-    const res = await fetch(`/api/v1/admin/merchants/${m.id}/suspend`, {
-      method: 'POST',
-      headers: { ...auth(), 'Content-Type': 'application/json' },
-      body: JSON.stringify({ suspended: suspend }),
-    }).then(r => r.json());
-    setBusyId(null);
-    if (res.merchant) {
-      setMerchants(prev => prev.map(x => (x.id === m.id ? { ...x, status: res.merchant.status } : x)));
-    } else {
-      setMsg(res.message ?? 'Failed to update merchant');
+    try {
+      const res = await api.post<{ merchant?: Merchant; message?: string }>(
+        `/api/v1/admin/merchants/${m.id}/suspend`,
+        { suspended: suspend },
+      );
+      if (res.merchant) {
+        setMerchants(prev => prev.map(x => (x.id === m.id ? { ...x, status: res.merchant!.status } : x)));
+      } else {
+        setMsg(res.message ?? 'Failed to update merchant');
+      }
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : 'Failed to update merchant');
     }
+    setBusyId(null);
   };
 
   const editCommission = async (m: Merchant) => {
@@ -79,17 +81,20 @@ export default function MerchantsPage() {
     }
     setBusyId(m.id);
     setMsg(null);
-    const res = await fetch(`/api/v1/admin/merchants/${m.id}/commission`, {
-      method: 'PATCH',
-      headers: { ...auth(), 'Content-Type': 'application/json' },
-      body: JSON.stringify({ commissionRate: rate }),
-    }).then(r => r.json());
-    setBusyId(null);
-    if (res.merchant) {
-      setMerchants(prev => prev.map(x => (x.id === m.id ? { ...x, commissionRate: res.merchant.commissionRate } : x)));
-    } else {
-      setMsg(res.message ?? 'Failed to update commission');
+    try {
+      const res = await api.patch<{ merchant?: Merchant; message?: string }>(
+        `/api/v1/admin/merchants/${m.id}/commission`,
+        { commissionRate: rate },
+      );
+      if (res.merchant) {
+        setMerchants(prev => prev.map(x => (x.id === m.id ? { ...x, commissionRate: res.merchant!.commissionRate } : x)));
+      } else {
+        setMsg(res.message ?? 'Failed to update commission');
+      }
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : 'Failed to update commission');
     }
+    setBusyId(null);
   };
 
   if (loading) return <div className="p-8 text-gray-500 dark:text-slate-400 dark:text-slate-500">Loading...</div>;

@@ -4,6 +4,7 @@
  * Platform-wide configuration: commission rate, support hours, maintenance mode.
  */
 import { useEffect, useState } from 'react';
+import { api } from '@/lib/api-client';
 
 interface Settings {
   commissionRate: number;
@@ -28,18 +29,20 @@ export default function SettingsPage() {
   const [saved, setSaved] = useState(false);
 
   useEffect(() => {
-    fetch('/api/v1/admin/settings', { headers: { Authorization: `Bearer ${localStorage.getItem('accessToken')}` } })
-      .then(r => r.json()).then(d => { if (d.settings) setSettings(d.settings); })
+    api.get<{ settings: Settings }>('/api/v1/admin/settings')
+      .then(d => { if (d.settings) setSettings(d.settings); })
       .catch(() => {});
   }, []);
 
   const save = async () => {
     setSaving(true);
-    await fetch('/api/v1/admin/settings', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${localStorage.getItem('accessToken')}` },
-      body: JSON.stringify(settings),
-    });
+    try {
+      await api.put('/api/v1/admin/settings', settings);
+    } catch {
+      // non-blocking; saved flag below reflects optimism only on success path
+      setSaving(false);
+      return;
+    }
     setSaving(false);
     setSaved(true);
     setTimeout(() => setSaved(false), 3000);

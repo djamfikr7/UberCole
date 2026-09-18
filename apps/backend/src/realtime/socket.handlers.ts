@@ -24,6 +24,16 @@ const JWT_SECRET = process.env.JWT_SECRET || 'ubercole-dev-jwt-secret-change-me'
  */
 export const SOCKET_ALLOWED_TRIP_STATUSES = ['ARRIVED'] as const;
 
+/**
+ * Pending deferred-OFFLINE transitions keyed by userId (audit 2026-09-16 E1).
+ * Module-level so it survives across socket objects: a reconnect deletes the
+ * entry before the grace timer fires. Never keyed on socket.data.
+ */
+const pendingOffline = new Map<string, { timer: NodeJS.Timeout }>();
+export function __pendingOfflineSizeForTests(): number {
+  return pendingOffline.size;
+}
+
 // ─── Module-level Socket.IO holder (G6 bridge) ──────────────
 // REST routes (messaging) emit realtime events through this without holding
 // an io reference — same pattern as notification.service.ts.
@@ -68,6 +78,18 @@ export function setupSocketHandlers(io: SocketIOServer, prisma: PrismaClient, re
     const userId = socket.data.userId;
     const role = socket.data.role;
     logger.info({ userId, role, socketId: socket.id }, 'Client connected');
+
+    // Reconnect (audit 2026-09-16 E1): a new socket from the same user
+    // cancels any pending deferred-OFFLINE from a previous socket. The old
+    // guard (`socket.data.disconnectTime`) lived on the dead socket object
+    // and could never be mutated by the reconnect — so drivers were flipped
+    // OFFLINE right after re-emitting ONLINE.
+    const pending = pendingOffline.get(userId);
+    if (pending) {
+      clearTimeout(pending.timer);
+      pendingOffline.delete(userId);
+      logger.info({ userId, socketId: socket.id }, 'Reconnect cancelled deferred OFFLINE');
+    }
 
     // --- Join role-based room ---
     socket.join(`role:${role}`);
@@ -348,13 +370,18 @@ export function setupSocketHandlers(io: SocketIOServer, prisma: PrismaClient, re
         // If driver, schedule deferred OFFLINE transition (cancelled if they reconnect)
         if (role === 'DRIVER') {
           const GRACE_MS = 10_000;
-          const disconnectTime = Date.now();
-          socket.data.disconnectTime = disconnectTime;
+          // Supersede any older pending transition for this user (e.g. a
+          // previous disconnect whose timer is still armed).
+          const stale = pendingOffline.get(userId);
+          if (stale) clearTimeout(stale.timer);
 
-          setTimeout(async () => {
+          const timer = setTimeout(async () => {
             try {
-              // Only proceed if this socket hasn't reconnected
-              if (socket.data.disconnectTime !== disconnectTime) return;
+              // Only proceed if this entry is still current (a reconnect
+              // deletes it — see the connection handler above).
+              const current = pendingOffline.get(userId);
+              if (current?.timer !== timer) return;
+              pendingOffline.delete(userId);
 
               // Check if driver has an active trip — don't offline mid-trip
               const activeTrip = await prisma.trip.findFirst({
@@ -384,6 +411,7 @@ export function setupSocketHandlers(io: SocketIOServer, prisma: PrismaClient, re
               logger.error({ userId, err: (err as Error).message }, 'Deferred OFFLINE failed');
             }
           }, GRACE_MS);
+          pendingOffline.set(userId, { timer });
         }
       } catch (err) {
         logger.error({ userId, err: (err as Error).message }, 'disconnect cleanup failed');

@@ -179,7 +179,7 @@ export default function HomeScreen() {
     },
     refetchInterval: 15000,
   });
-  const activeOrder = (ordersQuery.data ?? []).find((o) => ['CREATED', 'CONFIRMED'].includes(o.status)) ?? null;
+  const activeOrder = (ordersQuery.data ?? []).find((o) => ['CREATED', 'CONFIRMED', 'READY'].includes(o.status)) ?? null;
 
   // ── Loyalty chip ─────────────────────────────────────────────────────
   const loyaltyQuery = useQuery({

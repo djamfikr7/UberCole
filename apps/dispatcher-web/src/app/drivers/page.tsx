@@ -9,7 +9,7 @@ import { getSocket } from '@/lib/socket-client';
 
 interface DriverInfo {
   id: string;
-  status: 'ONLINE' | 'OFFLINE' | 'BUSY';
+  status: 'ONLINE' | 'OFFLINE' | 'BUSY' | 'ON_TRIP' | 'SUSPENDED_TEMPORARY' | 'SUSPENDED_PERMANENT';
   user: { fullName: string; phone?: string };
   vehicle?: { make: string; model: string; plate: string };
   currentLat?: number;
@@ -21,6 +21,9 @@ interface DriverInfo {
 const STATUS_STYLES: Record<string, string> = {
   ONLINE: 'bg-green-100 text-green-700 border-green-200',
   BUSY: 'bg-yellow-100 text-yellow-700 border-yellow-200',
+  ON_TRIP: 'bg-blue-100 text-blue-700 border-blue-200',
+  SUSPENDED_TEMPORARY: 'bg-orange-100 text-orange-700 border-orange-200',
+  SUSPENDED_PERMANENT: 'bg-red-100 text-red-700 border-red-200',
   OFFLINE: 'bg-gray-100 text-gray-500 border-gray-200',
 };
 

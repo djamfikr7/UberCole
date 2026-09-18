@@ -159,7 +159,9 @@ export const foodRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
         where: { merchantId: merchant.id, createdAt: { gte: startOfDay }, status: { notIn: ['CANCELLED'] } },
         _sum: { total: true },
       }),
-      prisma.merchantOrder.count({ where: { merchantId: merchant.id, status: { in: ['CREATED', 'CONFIRMED'] } } }),
+      // READY orders are awaiting courier pickup — still the merchant's work
+      // in progress (audit 2026-09-16 D7: they dropped out of this KPI).
+      prisma.merchantOrder.count({ where: { merchantId: merchant.id, status: { in: ['CREATED', 'CONFIRMED', 'READY'] } } }),
       prisma.merchantOrder.count({ where: { merchantId: merchant.id, status: { notIn: ['CANCELLED', 'DELIVERED'] } } }),
       prisma.merchantOrder.findMany({
         where: { merchantId: merchant.id, createdAt: { gte: startOfDay }, status: { notIn: ['CANCELLED'] } },

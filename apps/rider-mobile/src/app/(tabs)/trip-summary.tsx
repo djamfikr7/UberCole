@@ -50,6 +50,7 @@ interface SummaryTrip {
   paymentStatus: string;
   riderRating: number | null;
   completedAt: string | null;
+  cancelledAt?: string | null;
   requestedAt: string;
   driver: {
     id: string;
@@ -251,14 +252,25 @@ export default function TripSummaryScreen() {
         </View>
 
         <View className="px-lg pt-lg">
-          {/* Completed banner */}
-          <View className="flex-row items-center bg-brand-secondary/10 rounded-lg px-lg py-md mb-lg">
-            <Ionicons name="checkmark-circle" size={22} color="#10B981" />
-            <View className="ml-md flex-1">
-              <Text className="text-button text-text-primary">{t('trip.completed')}</Text>
-              <Text className="text-caption text-text-secondary">{fmtDate(trip.completedAt ?? trip.requestedAt)}</Text>
+          {/* Status banner: completed only for completed trips (audit D3 —
+              a cancelled trip opened from history showed a green success card) */}
+          {trip.status === 'COMPLETED' ? (
+            <View className="flex-row items-center bg-brand-secondary/10 rounded-lg px-lg py-md mb-lg">
+              <Ionicons name="checkmark-circle" size={22} color="#10B981" />
+              <View className="ml-md flex-1">
+                <Text className="text-button text-text-primary">{t('trip.completed')}</Text>
+                <Text className="text-caption text-text-secondary">{fmtDate(trip.completedAt ?? trip.requestedAt)}</Text>
+              </View>
             </View>
-          </View>
+          ) : (
+            <View className="flex-row items-center bg-surface-card rounded-lg px-lg py-md mb-lg border border-border">
+              <Ionicons name="information-circle" size={22} color="#64748B" />
+              <View className="ml-md flex-1">
+                <Text className="text-button text-text-primary">{String(trip.status).replace(/_/g, ' ')}</Text>
+                <Text className="text-caption text-text-secondary">{fmtDate(trip.cancelledAt ?? trip.requestedAt)}</Text>
+              </View>
+            </View>
+          )}
 
           {/* Route */}
           <View className="bg-surface-card rounded-lg p-lg border border-border mb-md">

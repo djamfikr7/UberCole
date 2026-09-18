@@ -17,6 +17,7 @@
 
 import type { FastifyInstance, FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
+import type { DriverStatus } from '@prisma/client';
 import { ACTIVE_TRIP_STATUSES, activeSince } from '../services/trip-status.js';
 
 // In-memory alert store (alerts are generated on-the-fly from trip state;
@@ -31,9 +32,15 @@ export const dispatchRoutes: FastifyPluginAsync = async (fastify: FastifyInstanc
 
   const guard = { preHandler: [authorize(['DISPATCHER', 'ADMIN'])] };
 
-  // GET /dispatch/drivers — fleet list
-  fastify.get('/drivers', guard, async (_request, reply) => {
+  // GET /dispatch/drivers — fleet list (honors ?status= when given; the
+  // dispatcher assign panel requests ?status=ONLINE so offline drivers are
+  // not offered — audit 2026-09-16 D6)
+  fastify.get('/drivers', guard, async (request, reply) => {
+    const { status } = (request.query ?? {}) as { status?: DriverStatus };
+    const VALID_DRIVER_STATUSES: readonly DriverStatus[] = ['ONLINE', 'OFFLINE', 'BUSY', 'ON_TRIP', 'SUSPENDED_TEMPORARY', 'SUSPENDED_PERMANENT'];
+    const where = status != null && VALID_DRIVER_STATUSES.includes(status) ? { status } : {};
     const profiles = await prisma.driverProfile.findMany({
+      where,
       include: {
         user: { select: { id: true, fullName: true, phone: true } },
         activeVehicle: { select: { make: true, model: true, plateNumber: true, type: true, color: true } },
@@ -372,11 +379,17 @@ export const dispatchRoutes: FastifyPluginAsync = async (fastify: FastifyInstanc
     return reply.send({ trip: updated });
   });
 
-  // POST /dispatch/trips/:tripId/cancel — dispatcher override cancel
+  // POST /dispatch/trips/:tripId/cancel — dispatcher override cancel.
+  // Guarded to active statuses only (audit 2026-09-16 D8): previously a
+  // COMPLETED or already-cancelled trip could be silently flipped, which
+  // rewrote history and confused the rider's summary/history screens.
   fastify.post('/trips/:tripId/cancel', guard, async (request, reply) => {
     const { tripId } = request.params as { tripId: string };
     const trip = await prisma.trip.findUnique({ where: { id: tripId } });
     if (!trip) return reply.status(404).send({ error: 'NOT_FOUND', message: 'Trip not found' });
+    if (!(ACTIVE_TRIP_STATUSES as readonly string[]).includes(trip.status)) {
+      return reply.status(409).send({ error: 'CANNOT_CANCEL', message: `Trip is ${trip.status}, cannot cancel` });
+    }
     const updated = await prisma.trip.update({
       where: { id: tripId },
       data: { status: 'CANCELLED_BY_SYSTEM', cancelledAt: new Date(), cancelReason: 'Dispatcher override' },

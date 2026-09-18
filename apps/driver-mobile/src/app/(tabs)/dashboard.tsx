@@ -71,17 +71,20 @@ export default function DashboardScreen() {
   const [activeTrip, setActiveTrip] = useState<ActiveTrip | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [suspension, setSuspension] = useState<{ isSuspended: boolean; reason: string | null } | null>(null);
 
   const loadStats = useCallback(async () => {
     try {
-      const [earnRes, walletRes, meRes] = await Promise.all([
+      const [earnRes, walletRes, meRes, suspRes] = await Promise.all([
         api.get<Earnings>('/api/v1/drivers/me/earnings?period=daily').catch(() => null),
         api.get<{ wallet: WalletInfo }>('/api/v1/wallet').catch(() => null),
         api.get<{ driver: DriverProfile }>('/api/v1/drivers/me').catch(() => null),
+        api.get<{ isSuspended: boolean; activeSuspension?: { reason?: string } | null }>('/api/v1/drivers/me/suspension').catch(() => null),
       ]);
       if (earnRes) setEarnings(earnRes);
       if (walletRes) setBalance(Number(walletRes.wallet.balance));
       if (meRes) setProfile(meRes.driver);
+      if (suspRes) setSuspension({ isSuspended: suspRes.isSuspended, reason: suspRes.activeSuspension?.reason ?? null });
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -182,6 +185,16 @@ export default function DashboardScreen() {
       {/* Greeting */}
       <Text className="text-caption text-text-tertiary">{t('driver.welcomeBack')}</Text>
       <Text className="text-heading1 text-text-primary mb-lg">{firstName}</Text>
+
+      {/* Suspension banner (audit D9) — suspended drivers cannot go online */}
+      {suspension?.isSuspended === true && (
+        <View className="rounded-xl p-md mb-lg border bg-brand-danger/10 border-brand-danger/40">
+          <Text className="text-body font-semibold text-brand-danger">Account suspended</Text>
+          <Text className="text-bodySmall text-text-secondary mt-xs">
+            {suspension.reason ?? 'Contact support to restore your account.'}
+          </Text>
+        </View>
+      )}
 
       {/* Online toggle card */}
       <View className={`rounded-xl p-lg mb-lg border ${isOnline ? 'bg-status-success/10 border-status-success/30' : 'bg-surface-card border-border'}`}>

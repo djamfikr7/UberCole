@@ -26,8 +26,8 @@ const LIMIT = 20;
 
 /** Statuses where an admin may force-assign a driver (manual dispatch override). */
 const ASSIGNABLE = ['REQUESTED', 'MATCHING', 'NO_DRIVER_FOUND'];
-/** Statuses where an admin may force-cancel. */
-const CANCELLABLE = ['REQUESTED', 'MATCHING', 'MATCHED', 'DRIVER_ARRIVING', 'ARRIVED', 'IN_PROGRESS'];
+/** Statuses where an admin may force-cancel (mirrors the dispatch override guard). */
+const CANCELLABLE = ['REQUESTED', 'MATCHING', 'SCHEDULED', 'MATCHED', 'DRIVER_ARRIVING', 'ARRIVED', 'IN_PROGRESS'];
 
 interface DispatchDriver {
   id: string;

@@ -93,6 +93,7 @@ function mapStatus(s: string): TripStatus {
       return 'no_driver_found';
     case 'CANCELLED_BY_RIDER':
     case 'CANCELLED_BY_DRIVER':
+    case 'CANCELLED_BY_SYSTEM':
       return 'cancelled';
     default:
       return 'searching';
@@ -629,6 +630,7 @@ export default function TripTrackingScreen() {
               arrivedElapsed={arrivedElapsed}
               tripEtaSec={tripEtaSec}
               tripProgress={tripProgress}
+              scheduledFor={currentTrip?.scheduledFor ?? null}
             />
           </View>
         )}
@@ -751,10 +753,21 @@ interface StatusHeaderProps {
   arrivedElapsed: number;
   tripEtaSec: number;
   tripProgress: number;
+  scheduledFor?: string | null;
 }
 
-function StatusHeader({ status, driverEtaSec, arrivedElapsed, tripEtaSec, tripProgress }: StatusHeaderProps) {
+function StatusHeader({ status, driverEtaSec, arrivedElapsed, tripEtaSec, tripProgress, scheduledFor }: StatusHeaderProps) {
   const { t } = useI18n();
+  // Scheduled ride awaiting its matching window: show the pickup time, not a
+  // "finding drivers" spinner (audit D2 — the ride won't match for hours).
+  if (status === 'searching' && scheduledFor != null) {
+    return (
+      <View className="bg-surface-card rounded-full px-lg py-md flex-row items-center justify-center shadow-map border border-border">
+        <Ionicons name="time-outline" size={18} color="#0EA5E9" style={{ marginRight: 8 }} />
+        <Text className="text-button text-text-primary">Scheduled · {formatScheduled(scheduledFor)}</Text>
+      </View>
+    );
+  }
   if (status === 'searching') {
     return (
       <View className="bg-surface-card rounded-full px-lg py-md flex-row items-center justify-center shadow-map border border-border">

@@ -51,7 +51,7 @@ export function statusColor(status: string): string {
 export function formatFare(fare: number | string | null | undefined): string {
   if (fare === null || fare === undefined) return '—';
   const n = typeof fare === 'number' ? fare : Number(fare);
-  return Number.isFinite(n) ? `$${n.toFixed(2)}` : '—';
+  return Number.isFinite(n) ? `${n.toFixed(2)} DZD` : '—';
 }
 
 /** Decode a Google-encoded polyline into [lat, lng] pairs. */

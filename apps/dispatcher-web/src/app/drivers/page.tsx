@@ -112,7 +112,7 @@ export default function DriversPage() {
             </div>
             <div className="flex gap-4 mt-3 text-xs text-slate-600">
               <span>Rating: {d.rating?.toFixed(1) ?? '—'}★</span>
-              <span>Trips today: {d.tripsToday ?? 0}</span>
+              <span>Trips (30d): {d.tripsToday ?? 0}</span>
               {d.user.phone && <span>{d.user.phone}</span>}
             </div>
           </div>

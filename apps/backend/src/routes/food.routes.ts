@@ -23,6 +23,7 @@ import { z } from 'zod';
 import { FeatureFlagService } from '../services/feature-flags.service.js';
 import { notifyUser } from '../services/notification.service.js';
 import { canMerchantCancel, shouldCascadeCancel } from './food-cancel.js';
+import { computeMerchantNet } from '../services/settlement.service.js';
 import { randomUUID } from 'node:crypto';
 
 const merchantSchema = z.object({
@@ -146,13 +147,13 @@ export const foodRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
   // GET /merchants/me/stats — owner dashboard: today's orders/revenue, pending, top items
   fastify.get('/merchants/me/stats', { preHandler: [authenticate] }, async (request, reply) => {
     const { userId } = request.user as { userId: string };
-    const merchant = await prisma.merchant.findUnique({ where: { userId }, select: { id: true } });
+    const merchant = await prisma.merchant.findUnique({ where: { userId }, select: { id: true, commissionRate: true } });
     if (!merchant) {
       return reply.status(404).send({ error: 'NOT_FOUND', message: 'No merchant account' });
     }
     const startOfDay = new Date();
     startOfDay.setHours(0, 0, 0, 0);
-    const [todayOrders, todayAgg, pending, open] = await Promise.all([
+    const [todayOrders, todayAgg, pending, open, todayOrdersForNet] = await Promise.all([
       prisma.merchantOrder.count({ where: { merchantId: merchant.id, createdAt: { gte: startOfDay } } }),
       prisma.merchantOrder.aggregate({
         where: { merchantId: merchant.id, createdAt: { gte: startOfDay }, status: { notIn: ['CANCELLED'] } },
@@ -160,8 +161,17 @@ export const foodRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       }),
       prisma.merchantOrder.count({ where: { merchantId: merchant.id, status: { in: ['CREATED', 'CONFIRMED'] } } }),
       prisma.merchantOrder.count({ where: { merchantId: merchant.id, status: { notIn: ['CANCELLED', 'DELIVERED'] } } }),
+      prisma.merchantOrder.findMany({
+        where: { merchantId: merchant.id, createdAt: { gte: startOfDay }, status: { notIn: ['CANCELLED'] } },
+        select: { subtotal: true },
+      }),
     ]);
-    return reply.send({ stats: { todayOrders, todayRevenue: Number(todayAgg._sum.total ?? 0), pending, open } });
+    // Net-of-commission take-home (audit 2026-09-16 C9): todayRevenue stays
+    // the gross order total for compat; todayNet is the actual payout basis
+    // (sum of per-order nets, same math as the settlement engine).
+    const rate = Number(merchant.commissionRate ?? 0.15);
+    const todayNet = Math.round(todayOrdersForNet.reduce((s, o) => s + computeMerchantNet(Number(o.subtotal), rate), 0) * 100) / 100;
+    return reply.send({ stats: { todayOrders, todayRevenue: Number(todayAgg._sum.total ?? 0), todayNet, pending, open } });
   });
 
   // PATCH /merchants/me/items/:id — owner updates item (name/price/category/availability)

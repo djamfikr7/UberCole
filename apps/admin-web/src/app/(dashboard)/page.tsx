@@ -22,6 +22,7 @@ import { ErrorState, TableSkeleton, EmptyState } from '@/components/ui/state-vie
 interface AdminStats {
   totalUsers: number;
   totalDrivers: number;
+  driversOnline?: number;
   activeTrips: number;
   tripsToday: number;
   revenueToday: number;
@@ -64,13 +65,13 @@ function formatCurrency(n: number): string {
 }
 
 function fareOf(t: TripRow): string {
-  return `$${Number(t.fareFinal ?? t.fareEstimate ?? 0).toFixed(2)}`;
+  return `${Number(t.fareFinal ?? t.fareEstimate ?? 0).toFixed(2)} DZD`;
 }
 
 function statusVariant(status: string): 'success' | 'info' | 'danger' | 'warning' | 'neutral' {
   if (status === 'COMPLETED') return 'success';
   if (['MATCHING', 'MATCHED', 'DRIVER_ARRIVING', 'ARRIVED', 'IN_PROGRESS'].includes(status)) return 'info';
-  if (['CANCELLED', 'NO_DRIVER_FOUND'].includes(status)) return 'danger';
+  if (status.startsWith('CANCELLED') || status === 'NO_DRIVER_FOUND') return 'danger';
   return 'neutral';
 }
 
@@ -120,9 +121,11 @@ export default function DashboardPage() {
 
       {/* KPI cards */}
       <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <StatCard label="Total Users" value={s ? formatNumber(s.totalUsers) : '—'} icon={Users} iconClass="bg-sky-100 text-sky-600 dark:bg-sky-900/40 dark:text-sky-400" loading={stats.isLoading} />
-        <StatCard label="Active Drivers" value={s ? formatNumber(s.totalDrivers) : '—'} icon={Car} iconClass="bg-emerald-100 text-emerald-600 dark:bg-emerald-900/40 dark:text-emerald-400" loading={stats.isLoading} />
-        <StatCard label="Trips Today" value={s ? formatNumber(s.tripsToday) : '—'} icon={TrendingUp} iconClass="bg-amber-100 text-amber-600 dark:bg-amber-900/40 dark:text-amber-400" loading={stats.isLoading} />
+        <StatCard label="Active Riders" value={s ? formatNumber(s.totalUsers) : '—'} icon={Users} iconClass="bg-sky-100 text-sky-600 dark:bg-sky-900/40 dark:text-sky-400" loading={stats.isLoading} />
+        <StatCard label="Total Drivers" value={s ? formatNumber(s.totalDrivers) : '—'} icon={Car} iconClass="bg-emerald-100 text-emerald-600 dark:bg-emerald-900/40 dark:text-emerald-400" loading={stats.isLoading} />
+        <StatCard label="Drivers Online" value={s ? formatNumber(s.driversOnline ?? 0) : '—'} icon={Car} iconClass="bg-teal-100 text-teal-600 dark:bg-teal-900/40 dark:text-teal-400" loading={stats.isLoading} />
+        <StatCard label="Live Trips" value={s ? formatNumber(s.activeTrips) : '—'} icon={TrendingUp} iconClass="bg-amber-100 text-amber-600 dark:bg-amber-900/40 dark:text-amber-400" loading={stats.isLoading} />
+        <StatCard label="Completed Today" value={s ? formatNumber(s.tripsToday) : '—'} icon={TrendingUp} iconClass="bg-amber-100 text-amber-600 dark:bg-amber-900/40 dark:text-amber-400" loading={stats.isLoading} />
         <StatCard label="Revenue Today" value={s ? formatCurrency(s.revenueToday) : '—'} icon={DollarSign} iconClass="bg-violet-100 text-violet-600 dark:bg-violet-900/40 dark:text-violet-400" loading={stats.isLoading} />
       </section>
 

@@ -75,7 +75,7 @@ export default function MerchantDashboard() {
   const statsQuery = useQuery({
     queryKey: ['merchant', 'stats'],
     queryFn: async () => {
-      const res = await apiRequest<{ stats: { todayOrders: number; todayRevenue: number; pending: number; open: number } }>('/merchants/me/stats');
+      const res = await apiRequest<{ stats: { todayOrders: number; todayRevenue: number; todayNet?: number; pending: number; open: number } }>('/merchants/me/stats');
       return res.ok ? res.data.stats : null;
     },
     enabled: merchantQuery.data !== null,
@@ -185,19 +185,20 @@ export default function MerchantDashboard() {
         </View>
       </View>
 
-      {/* Stats */}
+      {/* Stats — labels say what the backend actually counts (audit C9):
+          orders since midnight, net-of-commission take-home, open-order count */}
       <View className="flex-row gap-md mb-lg">
         <View className="flex-1 bg-surface-card rounded-xl border border-border p-md">
           <Text className="text-heading2 text-text-primary">{statsQuery.data?.todayOrders ?? '—'}</Text>
-          <Text className="text-caption text-text-tertiary mt-xs">{t('order.status.CREATED')} (24h)</Text>
+          <Text className="text-caption text-text-tertiary mt-xs">Orders today</Text>
         </View>
         <View className="flex-1 bg-surface-card rounded-xl border border-border p-md">
-          <Text className="text-heading2 text-text-primary">{formatCurrency(statsQuery.data?.todayRevenue ?? 0)}</Text>
-          <Text className="text-caption text-text-tertiary mt-xs">{t('order.total')}</Text>
+          <Text className="text-heading2 text-text-primary">{formatCurrency(statsQuery.data?.todayNet ?? statsQuery.data?.todayRevenue ?? 0)}</Text>
+          <Text className="text-caption text-text-tertiary mt-xs">Net earnings</Text>
         </View>
         <View className="flex-1 bg-surface-card rounded-xl border border-border p-md">
           <Text className="text-heading2 text-text-primary">{statsQuery.data?.pending ?? '—'}</Text>
-          <Text className="text-caption text-text-tertiary mt-xs">{t('merchant.slots')}</Text>
+          <Text className="text-caption text-text-tertiary mt-xs">Open orders</Text>
         </View>
       </View>
 

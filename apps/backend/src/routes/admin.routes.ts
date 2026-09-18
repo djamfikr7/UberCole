@@ -7,6 +7,7 @@ import { FastifyInstance, FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
 import { applySuspension, liftSuspension, getDriverPerformance } from '../services/driver-suspension.service.js';
 import { notifyUser } from '../services/notification.service.js';
+import { ACTIVE_TRIP_STATUSES, activeSince } from '../services/trip-status.js';
 import { AppError } from '../utils/app-error.js';
 
 const approveDriverSchema = z.object({
@@ -256,15 +257,27 @@ export const adminRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
     const now = new Date();
     const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
 
-    const [totalUsers, totalDrivers, activeTrips, tripsToday, revenueToday] = await Promise.all([
+    // Dashboard definitions (audit 2026-09-16 C1/C4): totalDrivers counts ALL
+    // registered profiles; driversOnline is the on-duty subset. activeTrips
+    // drops stale rows (non-terminal >24h) so abandoned demos don't haunt
+    // the KPI; SCHEDULED counts while its pickup window is still ahead.
+    const [totalUsers, totalDrivers, driversOnline, activeTrips, tripsToday, revenueToday] = await Promise.all([
       prisma.user.count({ where: { role: 'RIDER', status: 'ACTIVE' } }),
+      prisma.driverProfile.count(),
       prisma.driverProfile.count({ where: { status: 'ONLINE' } }),
-      prisma.trip.count({ where: { status: { in: ['IN_PROGRESS', 'MATCHED', 'DRIVER_ARRIVING'] } } }),
+      prisma.trip.count({
+        where: {
+          OR: [
+            { status: { in: [...ACTIVE_TRIP_STATUSES.filter((s) => s !== 'SCHEDULED')] }, requestedAt: { gte: activeSince() } },
+            { status: 'SCHEDULED', scheduledFor: { gte: now } },
+          ],
+        },
+      }),
       prisma.trip.count({ where: { status: 'COMPLETED', completedAt: { gte: today } } }),
       prisma.payment.aggregate({ where: { status: 'SUCCESS', createdAt: { gte: today } }, _sum: { amount: true } }),
     ]);
 
-    return reply.send({ totalUsers, totalDrivers, activeTrips, tripsToday, revenueToday: Number(revenueToday._sum.amount || 0) });
+    return reply.send({ totalUsers, totalDrivers, driversOnline, activeTrips, tripsToday, revenueToday: Number(revenueToday._sum.amount || 0) });
   });
 
   // GET /admin/audit-log
@@ -749,7 +762,14 @@ export const adminRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
       prisma.user.count({ where: { role: 'RIDER', status: 'ACTIVE' } }),
       prisma.driverProfile.count(),
       prisma.driverProfile.count({ where: { status: 'ONLINE' } }),
-      prisma.trip.count({ where: { status: { in: ['MATCHING', 'MATCHED', 'DRIVER_ARRIVING', 'ARRIVED', 'IN_PROGRESS'] } } }),
+      prisma.trip.count({
+        where: {
+          OR: [
+            { status: { in: [...ACTIVE_TRIP_STATUSES.filter((s) => s !== 'SCHEDULED')] }, requestedAt: { gte: activeSince() } },
+            { status: 'SCHEDULED', scheduledFor: { gte: now } },
+          ],
+        },
+      }),
       prisma.trip.count({ where: { completedAt: { gte: today }, status: 'COMPLETED' } }),
       prisma.trip.count({ where: { requestedAt: { gte: since }, status: 'COMPLETED' } }),
       prisma.payment.aggregate({ where: { status: 'SUCCESS', createdAt: { gte: today } }, _sum: { amount: true } }),

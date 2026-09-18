@@ -19,6 +19,7 @@ import { validatePromo, lockPromoForUser } from '../services/promotions.service.
 import { chargeTrip, tipTrip } from '../services/payments.service.js';
 import { canAttemptPin, generateStartPin, isPinFormat, redactStartPin } from '../services/trip-pin.js';
 import { validateScheduledFor, computeMatchDelayMs } from '../services/scheduled-ride.js';
+import { ACTIVE_TRIP_STATUSES } from '../services/trip-status.js';
 import { checkAndApplyAutoSuspension } from '../services/driver-suspension.service.js';
 import { trackEvent } from '../services/analytics.service.js';
 import { advanceQuestProgress } from '../services/quest.service.js';
@@ -116,7 +117,7 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
     const activeTrip = await prisma.trip.findFirst({
       where: {
         riderId,
-        status: { in: ['REQUESTED', 'MATCHING', 'SCHEDULED', 'MATCHED', 'DRIVER_ARRIVING', 'ARRIVED', 'IN_PROGRESS'] },
+        status: { in: [...ACTIVE_TRIP_STATUSES] },
       },
     });
 
@@ -333,7 +334,7 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       if (driverProfile) where.driverId = driverProfile.id;
     }
     // `status=active` is a dispatcher/panel shorthand for "any non-terminal trip".
-    const ACTIVE_STATUSES = ['REQUESTED', 'MATCHING', 'SCHEDULED', 'MATCHED', 'DRIVER_ARRIVING', 'ARRIVED', 'IN_PROGRESS'];
+    const ACTIVE_STATUSES = [...ACTIVE_TRIP_STATUSES];
     if (status === 'active') {
       where.status = { in: ACTIVE_STATUSES };
     } else if (status) {
@@ -800,7 +801,7 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       if (role !== 'RIDER') {
         return reply.status(403).send({ error: 'FORBIDDEN', message: 'Only riders can clean up their trips' });
       }
-      const activeStatuses = ['REQUESTED', 'MATCHING', 'SCHEDULED', 'MATCHED', 'DRIVER_ARRIVING', 'ARRIVED', 'IN_PROGRESS'] as const;
+      const activeStatuses = [...ACTIVE_TRIP_STATUSES] as const;
       const updated = await prisma.trip.updateMany({
         where: { riderId: userId, status: { in: [...activeStatuses] } },
         data: { status: 'CANCELLED_BY_RIDER' },

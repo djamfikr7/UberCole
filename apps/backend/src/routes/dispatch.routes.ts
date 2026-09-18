@@ -17,6 +17,7 @@
 
 import type { FastifyInstance, FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
+import { ACTIVE_TRIP_STATUSES, activeSince } from '../services/trip-status.js';
 
 // In-memory alert store (alerts are generated on-the-fly from trip state;
 // acknowledged IDs are tracked here so they don't reappear).
@@ -63,17 +64,28 @@ export const dispatchRoutes: FastifyPluginAsync = async (fastify: FastifyInstanc
     const now = new Date();
     const fiveMinAgo = new Date(now.getTime() - 5 * 60 * 1000);
 
+    // Queue definition (audit 2026-09-16 C2): only UNMATCHED trips requested
+    // in the last 15 min. Terminal NO_DRIVER_FOUND rows are history, not a
+    // queue, and unbounded counts poisoned the KPI (49,797 junk on staging).
+    const fifteenMinAgo = new Date(now.getTime() - 15 * 60 * 1000);
     const [activeTrips, onlineDrivers, busyDrivers, recentRequests, completedToday] = await Promise.all([
-      prisma.trip.count({ where: { status: { in: ['MATCHED', 'DRIVER_ARRIVING', 'ARRIVED', 'IN_PROGRESS'] } } }),
+      prisma.trip.count({
+        where: {
+          OR: [
+            { status: { in: [...ACTIVE_TRIP_STATUSES.filter((s) => s !== 'SCHEDULED')] }, requestedAt: { gte: activeSince() } },
+            { status: 'SCHEDULED', scheduledFor: { gte: now } },
+          ],
+        },
+      }),
       prisma.driverProfile.count({ where: { status: 'ONLINE' } }),
       prisma.driverProfile.count({ where: { status: 'BUSY' } }),
-      prisma.trip.count({ where: { status: { in: ['REQUESTED', 'MATCHING', 'NO_DRIVER_FOUND'] } } }),
+      prisma.trip.count({ where: { status: { in: ['REQUESTED', 'MATCHING'] }, requestedAt: { gte: fifteenMinAgo } } }),
       prisma.trip.count({ where: { status: 'COMPLETED', completedAt: { gte: new Date(now.getFullYear(), now.getMonth(), now.getDate()) } } }),
     ]);
 
-    // Average wait time for currently-waiting trips
+    // Average wait time for currently-waiting trips (same window as the queue)
     const waitingTrips = await prisma.trip.findMany({
-      where: { status: { in: ['REQUESTED', 'MATCHING', 'NO_DRIVER_FOUND'] }, requestedAt: { gte: fiveMinAgo } },
+      where: { status: { in: ['REQUESTED', 'MATCHING'] }, requestedAt: { gte: fifteenMinAgo } },
       select: { requestedAt: true },
       take: 50,
     });
@@ -102,9 +114,12 @@ export const dispatchRoutes: FastifyPluginAsync = async (fastify: FastifyInstanc
     const threeMinAgo = new Date(now.getTime() - 3 * 60 * 1000);
     const tenMinAgo = new Date(now.getTime() - 10 * 60 * 1000);
 
-    // Long-wait alerts: trips waiting > 3 minutes
+    // Long-wait alerts: trips waiting > 3 minutes AND requested in the last
+    // hour (audit 2026-09-16 C3: no upper bound surfaced month-old junk as
+    // live "critical" incidents — e.g. "Long wait — 60000m").
+    const oneHourAgo = new Date(now.getTime() - 60 * 60 * 1000);
     const longWaits = await prisma.trip.findMany({
-      where: { status: { in: ['REQUESTED', 'MATCHING', 'NO_DRIVER_FOUND'] }, requestedAt: { lt: threeMinAgo } },
+      where: { status: { in: ['REQUESTED', 'MATCHING', 'NO_DRIVER_FOUND'] }, requestedAt: { lt: threeMinAgo, gte: oneHourAgo } },
       include: { rider: { select: { fullName: true } } },
       take: 10,
     });
@@ -256,6 +271,13 @@ export const dispatchRoutes: FastifyPluginAsync = async (fastify: FastifyInstanc
         ? completed.reduce((s, t) => s + Number(t.fareFinal ?? 0), 0) / completed.length
         : 0;
 
+      // Real peak hour from completed-trip request times (audit 2026-09-16
+      // C10: was hardcoded '18:00' for every non-zero day).
+      const hourBuckets = new Array<number>(24).fill(0);
+      for (const t of completed) hourBuckets[t.requestedAt.getHours()]++;
+      const peakIdx = hourBuckets.indexOf(Math.max(...hourBuckets));
+      const peakHour = completed.length > 0 ? `${String(peakIdx).padStart(2, '0')}:00` : '—';
+
       reports.push({
         date: dayStart.toISOString().split('T')[0],
         totalTrips,
@@ -265,7 +287,7 @@ export const dispatchRoutes: FastifyPluginAsync = async (fastify: FastifyInstanc
         avgFare: Math.round(avgFare * 100) / 100,
         totalRevenue: Number(revenue._sum.amount ?? 0),
         activeDrivers,
-        peakHour: totalTrips > 0 ? '18:00' : '—',
+        peakHour,
       });
     }
 

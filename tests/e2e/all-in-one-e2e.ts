@@ -642,7 +642,11 @@ g6RiderSock.emit('message:send', { tripId: g6TripId, content: 'G6 socket echo te
 await new Promise((r) => setTimeout(r, 1200));
 ok('G6', g6Echo.some((m) => m.content === 'G6 socket echo test'), `socket send → realtime echo (${g6Echo.length} events)`);
 
-// Driver socket joins the room → rider REST-sends → bridge delivers
+// Driver socket joins the room → rider REST-sends → bridge delivers.
+// Post-hardening (audit A2) a driver must be the ASSIGNED driver to join a
+// trip room — the old test joined an unassigned driver, which the server now
+// correctly refuses. Assign first, as in the real rider↔driver chat flow.
+await api('POST', '/dispatcher/assign', dispatcherT, { tripId: g6TripId, driverProfileId: seedDriverProfile!.id });
 const g6DriverSock = io(SOCKET, { transports: ['websocket'], auth: { token: driverT } });
 await new Promise((r) => setTimeout(r, 800));
 const g6Bridged: Array<{ content?: string; id?: string }> = [];
@@ -782,12 +786,17 @@ const jTrip = await api('POST', '/trips', riderT, {
 });
 const jTripId = jTrip.json.trip?.id;
 await api('POST', '/dispatcher/assign', dispatcherT, { tripId: jTripId, driverProfileId: jDriverProfile!.id });
-const jSock = io(SOCKET, { transports: ['websocket'], auth: { token: driverT } });
-await new Promise((r) => setTimeout(r, 700));
-jSock.emit('trip:status', { tripId: jTripId, status: 'IN_PROGRESS' });
-await new Promise((r) => setTimeout(r, 400));
+// Real production lifecycle (audit remediation): the old test drove IN_PROGRESS
+// through the unauthenticated socket hole, which is now closed (driver-owned,
+// ARRIVED-only). Use the actual flow: /arrive → rider reads PIN → /start.
+const jArrive = await api('POST', `/trips/${jTripId}/arrive`, driverT, {});
+ok('J3a', jArrive.status === 200 && jArrive.json.trip?.status === 'ARRIVED', `driver marks arrival (${jArrive.status})`);
+const jRiderView = await api('GET', `/trips/${jTripId}`, riderT);
+const jPin = jRiderView.json.trip?.startPin;
+ok('J3b', jRiderView.status === 200 && /^\d{4}$/.test(String(jPin)), `rider sees pickup PIN (${jPin})`);
+const jStart = await api('POST', `/trips/${jTripId}/start`, driverT, { pin: jPin });
+ok('J3c', jStart.status === 200 && jStart.json.trip?.status === 'IN_PROGRESS', `PIN start accepted (${jStart.status})`);
 const jComplete = await api('POST', `/trips/${jTripId}/complete`, driverT, {});
-jSock.close();
 await new Promise((r) => setTimeout(r, 600)); // fire-and-forget progress hook
 const jAfter = await api('GET', '/quests/me', driverT);
 const jAfterQ = jAfter.json.quests?.find((q: { id: string }) => q.id === jQuestId);

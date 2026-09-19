@@ -886,3 +886,8 @@ Previously required a manual `psql` step + `read -r` pause. Now:
 - Ops: backend image rebuilt (fixed Dockerfile expo-tsconfig stub blocking in-image tsc) and redeployed as ubercole-stg-backend — /admin/stats now `{totalDrivers:6, driversOnline:0, activeTrips:0}`. Device was disconnected at session time — ADB tunnels (3001/3005/3006) pending reconnect.
 - Verified: backend 154/154 (4 new suites: socket-guards, trip-status, stale-state + prior), all 6 app typechecks clean.
 
+## 2026-09-18 — E2E revalidation of remediated platform (135/135 green)
+- Dev merchant seed drift fixed (passwordHash stale in dev DB — copied from staging; env fix, not code).
+- E2E suite updated to the hardened reality: Part J now drives the REAL production lifecycle (POST /trips/:id/arrive → rider reads startPin → POST /trips/:id/start with PIN → complete; J3a/J3b/J3c) instead of the closed socket hole; Part G6 assigns the driver before its socket joins the trip room (unassigned-driver joins are now correctly refused per audit A2).
+- Full run: **135/135 passed** (Parts A–K + stress S1–S9), 43 expected non-2xx, p95 79.5ms across 227 calls — on dev backend (tsx watch, reaper swept 1 stale row at boot).
+

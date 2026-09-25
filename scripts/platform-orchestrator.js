@@ -172,28 +172,35 @@ drvSocket.on('trip:offer', async (offer) => {
 setInterval(async () => {
   if (!drvState.tripId || drvState.phase === 'IDLE') return;
   drvState.step++;
-  const phases = [
-    { t: 1, name: 'DRIVER_ARRIVING' },
-    { t: 3, name: 'ARRIVED' },
-    { t: 5, name: 'IN_PROGRESS' },
-    { t: 7, name: 'COMPLETE' },
-  ];
-  const ph = phases.find(p => p.t === drvState.step);
-  if (!ph) return;
-  if (ph.name === 'COMPLETE') {
+  // Real production lifecycle (2026-09-25): no psql shortcuts. Mirrors the
+  // driver app exactly: MATCHED →(en route, driver:location streams)→ ARRIVED
+  // → PIN start → COMPLETE. Exercising the same endpoints the app uses is the
+  // point of the live-device audit.
+  if (drvState.step === 1) {
+    // En route: roamDriver() keeps streaming driver:location to the rider.
+    return;
+  }
+  if (drvState.step === 3) {
+    const r = await api('POST', `/api/v1/trips/${drvState.tripId}/arrive`, DRV, {});
+    log('DRV', `phase -> ARRIVED: HTTP ${r.status} ${r.ok ? 'OK' : (r.data?.error || JSON.stringify(r.data))}`);
+    return;
+  }
+  if (drvState.step === 5) {
+    // PIN flow: the rider sees the PIN on their phone; the sim plays both
+    // personas and reads it via the rider token (as the rider would relay it).
+    const view = await api('GET', `/api/v1/trips/${drvState.tripId}`, RIDER);
+    const pin = view.data?.trip?.startPin;
+    const r = await api('POST', `/api/v1/trips/${drvState.tripId}/start`, DRV, pin ? { pin } : {});
+    log('DRV', `phase -> IN_PROGRESS: HTTP ${r.status} ${r.ok ? 'OK' : (r.data?.error || JSON.stringify(r.data))}${pin ? ` (PIN ${pin})` : ' (legacy)'}`);
+    return;
+  }
+  if (drvState.step >= 7) {
     const r = await api('POST', `/api/v1/trips/${drvState.tripId}/complete`, DRV, {});
-    log('DRV', `phase -> ${ph.name}: HTTP ${r.status} ${r.ok ? 'OK' : (r.data?.error || '')}`);
+    log('DRV', `phase -> COMPLETE: HTTP ${r.status} ${r.ok ? 'OK' : (r.data?.error || JSON.stringify(r.data))}`);
     log('DRV', `trip ${drvState.tripId} complete`);
     drvState.tripId = null;
     drvState.phase = 'IDLE';
     drvState.step = 0;
-  } else {
-    try {
-      await advanceTrip(drvState.tripId, ph.name);
-      log('DRV', `phase -> ${ph.name}: DB OK`);
-    } catch (e) {
-      log('DRV', `phase -> ${ph.name}: DB FAILED ${e.message}`);
-    }
   }
 }, 4000);
 

@@ -42,21 +42,31 @@ export default function TripDetailPage() {
 
   useEffect(() => { fetchTrip(); fetchDrivers(); }, [fetchTrip, fetchDrivers]);
 
+  const [actionError, setActionError] = useState<string | null>(null);
+
   const assign = async (driverId: string) => {
     if (!tripId) return;
     setAssigning(true);
+    setActionError(null);
     try {
       await api.post(`/api/v1/dispatch/trips/${tripId}/assign`, { driverId });
       fetchTrip();
-    } catch { /* */ } finally {
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : 'Assignment failed');
+    } finally {
       setAssigning(false);
     }
   };
 
   const cancelTrip = async () => {
     if (!tripId || !confirm('Cancel this trip?')) return;
-    await api.post(`/api/v1/dispatch/trips/${tripId}/cancel`);
-    fetchTrip();
+    setActionError(null);
+    try {
+      await api.post(`/api/v1/dispatch/trips/${tripId}/cancel`);
+      fetchTrip();
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : 'Cancel failed — trip may already be closed');
+    }
   };
 
   if (!tripId) return <div className="flex items-center justify-center h-screen text-text-tertiary">No trip selected.</div>;
@@ -86,13 +96,17 @@ export default function TripDetailPage() {
             <div><dt className="text-text-tertiary">Fare Estimate</dt><dd>{formatFare(trip.fareEstimate)}</dd></div>
           </dl>
           <button onClick={cancelTrip} className="mt-6 px-4 py-2 bg-red-600 text-white rounded text-sm hover:bg-red-700">Cancel Trip</button>
+          {actionError && <p className="mt-2 text-sm text-red-600 dark:text-red-400">{actionError}</p>}
         </div>
 
-        {/* Manual assignment */}
+        {/* Manual assignment — only when the backend can accept it (audit D8:
+            REQUESTED/MATCHING/NO_DRIVER_FOUND; SCHEDULED 409s) */}
         <div className="bg-surface-card rounded-lg border border-border p-6">
           <h2 className="font-semibold mb-4">Assign Driver</h2>
           {trip.driverId ? (
             <p className="text-green-600 dark:text-green-400 text-sm">Driver already assigned: {trip.driver?.user?.fullName}</p>
+          ) : !['REQUESTED', 'MATCHING', 'NO_DRIVER_FOUND'].includes(trip.status) ? (
+            <p className="text-text-tertiary text-sm">Assignment is only available for unassigned trips (status {trip.status} cannot be manually assigned).</p>
           ) : (
             <div className="space-y-2 max-h-80 overflow-y-auto">
               {drivers.map(d => (

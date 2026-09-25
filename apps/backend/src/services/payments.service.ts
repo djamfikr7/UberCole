@@ -50,7 +50,7 @@ export type PaymentError =
 export const LATE_CONFIRMATION_THRESHOLD_HOURS = 24;
 
 /** Number of unconfirmed payments that triggers a temporary suspension review */
-export const UNCONFIRMED_PAYMENT_SUSPENSION_THRESHOLD = 5;
+export const UNCONFIRMED_PAYMENT_SUSPENSION_THRESHOLD = 15;
 
 /** Rating below which a driver is flagged for suspension review */
 export const LOW_RATING_THRESHOLD = 3.0;
@@ -76,6 +76,124 @@ export function calculateSettlement(fareFinal: number): {
   const driverEarning = Math.round(fareFinal * 0.75 * 100) / 100;
   const platformFee = Math.round(fareFinal * 0.25 * 100) / 100;
   return { driverEarning, platformFee };
+}
+
+// ─── Tipping ─────────────────────────────────────────────────
+// Wallet-funded rider→driver tips. 100% goes to the driver (no platform fee).
+// No migration: WalletTransaction.type is a free String (TIP_SENT/TIP_RECEIVED).
+
+/** Minimum tip, DZD (whole dinars). */
+export const TIP_MIN = 1;
+/** Maximum tip per trip, DZD (abuse cap). */
+export const TIP_MAX = 10_000;
+/** Suggested chip amounts, DZD. */
+export const TIP_CHIPS_DZD = [50, 100, 200] as const;
+
+/** Returns an error code string when invalid, null when valid. */
+export function validateTipAmount(amount: unknown): string | null {
+  if (typeof amount !== 'number' || !Number.isFinite(amount)) return 'TIP_INVALID';
+  if (!Number.isInteger(amount)) return 'TIP_INVALID';
+  if (amount < TIP_MIN || amount > TIP_MAX) return 'TIP_OUT_OF_RANGE';
+  return null;
+}
+
+export interface TipInput {
+  tripId: string;
+  riderId: string;
+  amount: number;
+}
+
+export type TipError =
+  | 'TRIP_NOT_FOUND'
+  | 'TRIP_NOT_COMPLETED'
+  | 'FORBIDDEN'
+  | 'TIP_ALREADY_GIVEN'
+  | 'TIP_INVALID'
+  | 'TIP_OUT_OF_RANGE'
+  | 'INSUFFICIENT_WALLET_BALANCE'
+  | 'NO_DRIVER';
+
+/**
+ * Moves a wallet-funded tip rider → driver, atomically.
+ * Guards: trip exists + COMPLETED + owned by rider + no prior TIP_SENT tx +
+ * rider wallet funded. Driver wallet is found-or-created (same as earnings).
+ */
+export async function tipTrip(
+  prisma: PrismaClient,
+  input: TipInput,
+): Promise<
+  | { tip: { amount: number; riderBalanceAfter: number; driverBalanceAfter: number; driverUserId: string } }
+  | { error: TipError; message: string }
+> {
+  const trip = await prisma.trip.findUnique({ where: { id: input.tripId } });
+  if (!trip) return { error: 'TRIP_NOT_FOUND', message: 'Trip not found' };
+  // Defense in depth: the route validates via zod, but direct service callers
+  // get the same bounds check here. Codes map to 422 in trip.routes.ts.
+  const tipAmountError = validateTipAmount(input.amount);
+  if (tipAmountError) {
+    return {
+      error: tipAmountError as 'TIP_INVALID' | 'TIP_OUT_OF_RANGE',
+      message: tipAmountError === 'TIP_OUT_OF_RANGE' ? 'Tip amount out of range' : 'Invalid tip amount',
+    };
+  }
+  if (trip.status !== 'COMPLETED') return { error: 'TRIP_NOT_COMPLETED', message: 'Trip must be COMPLETED to tip' };
+  if (trip.riderId !== input.riderId) return { error: 'FORBIDDEN', message: 'Only the trip rider can tip' };
+
+  const prior = await prisma.walletTransaction.findFirst({
+    where: { tripId: input.tripId, type: 'TIP_SENT' },
+  });
+  if (prior) return { error: 'TIP_ALREADY_GIVEN', message: 'A tip was already given for this trip' };
+
+  if (!trip.driverId) return { error: 'NO_DRIVER', message: 'Trip has no driver to tip' };
+  const driverProfile = await prisma.driverProfile.findUnique({
+    where: { id: trip.driverId },
+    select: { id: true, userId: true },
+  });
+  if (!driverProfile) return { error: 'NO_DRIVER', message: 'Trip has no driver to tip' };
+
+  const riderWallet = await prisma.wallet.findUnique({ where: { userId: input.riderId } });
+  if (!riderWallet || Number(riderWallet.balance) < input.amount) {
+    return { error: 'INSUFFICIENT_WALLET_BALANCE', message: 'Rider wallet has insufficient balance' };
+  }
+
+  let driverWallet = await prisma.wallet.findUnique({ where: { userId: driverProfile.userId } });
+  if (!driverWallet) {
+    driverWallet = await prisma.wallet.create({ data: { userId: driverProfile.userId } });
+  }
+
+  const riderAfter = Number(riderWallet.balance) - input.amount;
+  const driverAfter = Number(driverWallet.balance) + input.amount;
+
+  await prisma.$transaction(async (tx) => {
+    await tx.wallet.update({ where: { id: riderWallet.id }, data: { balance: riderAfter } });
+    await tx.walletTransaction.create({
+      data: {
+        walletId: riderWallet.id,
+        type: 'TIP_SENT',
+        amount: input.amount,
+        balanceAfter: riderAfter,
+        description: `Tip to driver for trip ${input.tripId}`,
+        tripId: input.tripId,
+      },
+    });
+    await tx.wallet.update({ where: { id: driverWallet!.id }, data: { balance: driverAfter } });
+    await tx.walletTransaction.create({
+      data: {
+        walletId: driverWallet!.id,
+        type: 'TIP_RECEIVED',
+        amount: input.amount,
+        balanceAfter: driverAfter,
+        description: `Tip from rider for trip ${input.tripId}`,
+        tripId: input.tripId,
+      },
+    });
+    await tx.driverProfile.update({
+      where: { id: driverProfile.id },
+      data: { totalEarnings: { increment: input.amount } },
+    });
+  });
+
+  return { tip: { amount: input.amount, riderBalanceAfter: riderAfter, driverBalanceAfter: driverAfter, driverUserId: driverProfile.userId } };
 }
 
 // ─── chargeTrip ──────────────────────────────────────────────

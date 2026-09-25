@@ -31,9 +31,11 @@ import { Ionicons } from '@expo/vector-icons';
 import { useI18n, formatCurrency, getLocale } from '@ubercole/shared';
 import { apiRequest } from '../../lib/api-client';
 import { decodePolylineToLatLngs } from '../../lib/polyline';
+import * as ExpoLocation from 'expo-location';
 import { useTripStore } from '../../store/trip-store';
 import type { Location } from '../../store/trip-store';
-import LocationSearchSheet from '../../components/booking/LocationSearchSheet';
+import { useAuthStore } from '../../lib/auth';
+import LocationSearchSheet, { stopIndexOf } from '../../components/booking/LocationSearchSheet';
 import type { LocationField, LocationSelection } from '../../components/booking/LocationSearchSheet';
 
 // ---------------------------------------------------------------------------
@@ -81,6 +83,7 @@ interface TripResponse {
   trip: {
     id: string;
     status: string;
+    scheduledFor?: string | null;
     pickupLat: number;
     pickupLng: number;
     pickupAddress: string;
@@ -122,8 +125,47 @@ function fmtMoney(n: number): string {
   return formatCurrency(n, getLocale());
 }
 
-function regionFor(pickup: Location, dropoff: Location | null): Region {
-  if (!dropoff) {
+// ---------------------------------------------------------------------------
+// Scheduled rides (Now/Later) — TextInput path (no datetimepicker dep).
+// Client-side mirror of the server window: pickup 1h–7d ahead.
+// ---------------------------------------------------------------------------
+
+const SCHEDULE_MIN_LEAD_MS = 60 * 60 * 1000;
+const SCHEDULE_MAX_AHEAD_MS = 7 * 24 * 60 * 60 * 1000;
+const SCHEDULE_WINDOW_MSG = 'Pickup must be 1 hour to 7 days ahead';
+
+/** Max intermediate stops on a multi-stop trip (mirrors backend MAX_TRIP_STOPS). */
+const MAX_STOPS = 2;
+
+type ScheduleWhen = 'now' | 'later';
+
+/** Parse `YYYY-MM-DD HH:mm` (local time). Null when malformed or rolled over. */
+function parseLaterText(text: string): Date | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})$/.exec(text.trim());
+  if (!m) return null;
+  const nums = m.slice(1, 6).map(Number);
+  if (nums.some((n) => !Number.isInteger(n))) return null;
+  const [y, mo, d, h, mi] = nums as [number, number, number, number, number];
+  const at = new Date(y, mo - 1, d, h, mi, 0, 0);
+  if (!Number.isFinite(at.getTime())) return null;
+  if (
+    at.getFullYear() !== y ||
+    at.getMonth() !== mo - 1 ||
+    at.getDate() !== d ||
+    at.getHours() !== h ||
+    at.getMinutes() !== mi
+  ) {
+    return null;
+  }
+  return at;
+}
+
+/** Demo-centre fallback used when GPS is unavailable (same as fleet/dashboard). */
+const DEFAULT_RIDER_POSITION = { latitude: 36.7538, longitude: 3.0588 };
+
+function regionFor(pickup: Location, dropoff: Location | null, extra: Location[] = []): Region {
+  const pts = dropoff ? [pickup, dropoff, ...extra] : [pickup, ...extra];
+  if (pts.length <= 1) {
     return {
       latitude: pickup.latitude,
       longitude: pickup.longitude,
@@ -131,11 +173,18 @@ function regionFor(pickup: Location, dropoff: Location | null): Region {
       longitudeDelta: 0.03,
     };
   }
-  const lat = (pickup.latitude + dropoff.latitude) / 2;
-  const lng = (pickup.longitude + dropoff.longitude) / 2;
-  const latDelta = Math.max(Math.abs(pickup.latitude - dropoff.latitude) * 1.6, 0.02);
-  const lngDelta = Math.max(Math.abs(pickup.longitude - dropoff.longitude) * 1.6, 0.02);
-  return { latitude: lat, longitude: lng, latitudeDelta: latDelta, longitudeDelta: lngDelta };
+  const lats = pts.map((p) => p.latitude);
+  const lngs = pts.map((p) => p.longitude);
+  const minLat = Math.min(...lats);
+  const maxLat = Math.max(...lats);
+  const minLng = Math.min(...lngs);
+  const maxLng = Math.max(...lngs);
+  return {
+    latitude: (minLat + maxLat) / 2,
+    longitude: (minLng + maxLng) / 2,
+    latitudeDelta: Math.max((maxLat - minLat) * 1.6, 0.02),
+    longitudeDelta: Math.max((maxLng - minLng) * 1.6, 0.02),
+  };
 }
 
 /**
@@ -168,6 +217,7 @@ function regionForCoords(coords: LatLng[]): Region {
 
 export default function RequestRideScreen() {
   const { t } = useI18n();
+  const riderId = useAuthStore((s) => s.user?.id ?? null);
   const pickup = useTripStore((s) => s.pickup);
   const dropoff = useTripStore((s) => s.dropoff);
   const setPickup = useTripStore((s) => s.setPickup);
@@ -179,6 +229,11 @@ export default function RequestRideScreen() {
   const [mapPickMode, setMapPickMode] = useState<'pickup' | 'destination' | null>(null);
   const [searchVisible, setSearchVisible] = useState(false);
   const [searchTarget, setSearchTarget] = useState<LocationField>('destination');
+
+  // Multi-stop (up to 2 intermediate stops). Null = slot being added.
+  const [stops, setStops] = useState<Array<Location | null>>([]);
+  const validStops = stops.filter((s): s is Location => s !== null);
+  const stopsKey = validStops.map((s) => `${s.latitude},${s.longitude}`).join('|');
 
   // Ride options
   const [vehicleType, setVehicleType] = useState<VehicleType>('ECONOMY');
@@ -196,6 +251,10 @@ export default function RequestRideScreen() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // Scheduled rides: 'now' = ASAP, 'later' = book 1h–7d ahead.
+  const [when, setWhen] = useState<ScheduleWhen>('now');
+  const [laterText, setLaterText] = useState('');
+
   // Route geometry for the map polyline (decoded from /maps/route).
   const [routeCoords, setRouteCoords] = useState<LatLng[]>([]);
   // Signature of the last-committed route — avoids re-setting a new array
@@ -204,12 +263,61 @@ export default function RequestRideScreen() {
   const routeSigRef = useRef('');
 
   const hasLocations = pickup !== null && dropoff !== null;
+
+  // Seed the pickup on entry. Device audit 2026-09-25: a rider without a GPS
+  // fix (indoors, emulator, denied permission) had no pickup → the ride
+  // options button stayed disabled with no way to proceed. Use the device
+  // position when permitted, else fall back to the demo centre — the same
+  // fallback fleet/dashboard already use. The label is refined in the
+  // background so a slow geocoder never blocks booking.
+  const pickupSeededRef = useRef(false);
+  useEffect(() => {
+    if (pickupSeededRef.current || pickup !== null) return;
+    pickupSeededRef.current = true;
+    let cancelled = false;
+    (async () => {
+      let next: Location = { ...DEFAULT_RIDER_POSITION, address: 'Position actuelle' };
+      try {
+        const perm = await ExpoLocation.getForegroundPermissionsAsync();
+        if (perm.status === 'granted') {
+          const pos = await ExpoLocation.getCurrentPositionAsync({
+            accuracy: ExpoLocation.Accuracy.Balanced,
+          });
+          next = {
+            latitude: pos.coords.latitude,
+            longitude: pos.coords.longitude,
+            address: 'Position actuelle',
+          };
+        }
+      } catch {
+        // GPS hiccup — keep the fallback so booking still works.
+      }
+      if (cancelled) return;
+      setPickup(next);
+      try {
+        const res = await apiRequest<{ reverse: { displayName: string } }>(
+          `/maps/geocode?lat=${next.latitude}&lon=${next.longitude}&reverse=1`,
+        );
+        const name = res.ok ? res.data.reverse?.displayName : '';
+        // The degraded reverse geocoder returns a bare "lat, lon" label —
+        // keep the friendly fallback instead.
+        if (!cancelled && name && !/^-?\d+\.\d+,\s*-?\d+\.\d+$/.test(name)) {
+          setPickup({ ...next, address: name });
+        }
+      } catch {
+        // Non-fatal — the pickup is already usable with the fallback label.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [pickup, setPickup]);
   const selectedEstimate = estimates[vehicleType];
 
   // --- Fare estimates for all vehicle types (re-run when locations change) ---
   const estimateKey =
     pickup && dropoff
-      ? `${pickup.latitude},${pickup.longitude}|${dropoff.latitude},${dropoff.longitude}`
+      ? `${pickup.latitude},${pickup.longitude}|${dropoff.latitude},${dropoff.longitude}|${stopsKey}`
       : null;
   const lastEstimatedKey = useRef<string | null>(null);
 
@@ -221,6 +329,9 @@ export default function RequestRideScreen() {
       pickupLng: pickup.longitude,
       destinationLat: dropoff.latitude,
       destinationLng: dropoff.longitude,
+      ...(validStops.length > 0
+        ? { stops: validStops.map((s) => ({ lat: s.latitude, lng: s.longitude })) }
+        : {}),
     };
     const settled = await Promise.allSettled(
       VEHICLE_TYPES.map((vt) =>
@@ -240,7 +351,7 @@ export default function RequestRideScreen() {
     });
     setEstimates(next);
     setEstimating(false);
-  }, [pickup, dropoff]);
+  }, [pickup, dropoff, stopsKey]);
 
   useEffect(() => {
     if (estimateKey && estimateKey !== lastEstimatedKey.current) {
@@ -262,8 +373,10 @@ export default function RequestRideScreen() {
     }
     const from = pickup;
     const to = dropoff;
+    const via = validStops.map((s) => ({ latitude: s.latitude, longitude: s.longitude }));
     const straightLine: LatLng[] = [
       { latitude: from.latitude, longitude: from.longitude },
+      ...via,
       { latitude: to.latitude, longitude: to.longitude },
     ];
     const commit = (coords: LatLng[]) => {
@@ -279,6 +392,7 @@ export default function RequestRideScreen() {
         fromLon: from.longitude,
         toLat: to.latitude,
         toLon: to.longitude,
+        ...(via.length > 0 ? { via: via.map((v) => ({ lat: v.latitude, lon: v.longitude })) } : {}),
       },
     })
       .then((res) => {
@@ -296,7 +410,7 @@ export default function RequestRideScreen() {
     return () => {
       cancelled = true;
     };
-  }, [pickup, dropoff]);
+  }, [pickup, dropoff, stopsKey]);
 
   // --- Location search handling ---
   const openSearch = (field: LocationField) => {
@@ -306,8 +420,32 @@ export default function RequestRideScreen() {
 
   const handlePick = (field: LocationField, loc: LocationSelection) => {
     const next: Location = { latitude: loc.latitude, longitude: loc.longitude, address: loc.address };
-    if (field === 'pickup') setPickup(next);
+    const stopIdx = stopIndexOf(field);
+    if (stopIdx !== null) {
+      setStops((prev) => {
+        const updated = [...prev];
+        updated[stopIdx] = next;
+        return updated;
+      });
+    } else if (field === 'pickup') setPickup(next);
     else setDropoff(next);
+    // Reset promo + estimates context when the route changes.
+    setPromoCode(null);
+    setPromoDiscount(0);
+    setPromoState('idle');
+    setPromoMsg(null);
+  };
+
+  // Multi-stop slot management (max 2).
+  const addStop = () => {
+    if (stops.length >= MAX_STOPS) return;
+    const next = [...stops, null] as Array<Location | null>;
+    setStops(next);
+    openSearch(`stop-${next.length - 1}`);
+  };
+
+  const removeStop = (idx: number) => {
+    setStops((prev) => prev.filter((_, i) => i !== idx));
     // Reset promo + estimates context when the route changes.
     setPromoCode(null);
     setPromoDiscount(0);
@@ -364,12 +502,17 @@ export default function RequestRideScreen() {
     if (code.length === 0 || !selectedEstimate) return;
     setPromoState('checking');
     setPromoMsg(null);
+    if (!riderId) {
+      setPromoState('invalid');
+      setPromoMsg(t('auth.required'));
+      return;
+    }
     try {
       const res = await apiRequest<PromoValidateResponse>('/pricing/promo/validate', {
         method: 'POST',
         body: {
           code,
-          userId: 'self',
+          userId: riderId,
           tripFare: selectedEstimate.fareEstimate,
           vehicleType,
         },
@@ -416,8 +559,34 @@ export default function RequestRideScreen() {
         destinationAddress: dropoff.address ?? 'Destination',
         vehicleType,
         paymentMethod,
+        ...(validStops.length > 0
+          ? {
+            stops: validStops.map((s) => ({
+              lat: s.latitude,
+              lng: s.longitude,
+              address: s.address ?? 'Stop',
+            })),
+          }
+          : {}),
       };
       if (promoCode) body.promoCode = promoCode;
+
+      // Scheduled (Later) flow: parse + window-check client-side, then send ISO.
+      let scheduledFor: string | null = null;
+      if (when === 'later') {
+        const at = parseLaterText(laterText);
+        if (!at) {
+          setError('Enter pickup time as YYYY-MM-DD HH:mm');
+          return;
+        }
+        const diff = at.getTime() - Date.now();
+        if (diff < SCHEDULE_MIN_LEAD_MS || diff > SCHEDULE_MAX_AHEAD_MS) {
+          setError(SCHEDULE_WINDOW_MSG);
+          return;
+        }
+        scheduledFor = at.toISOString();
+        body.scheduledFor = scheduledFor;
+      }
 
       const res = await apiRequest<TripResponse>('/trips', { method: 'POST', body });
       if (!res.ok) {
@@ -429,6 +598,7 @@ export default function RequestRideScreen() {
       setTrip({
         tripId: t.id,
         status: 'searching',
+        ...(t.scheduledFor ? { scheduledFor: t.scheduledFor } : {}),
         pickup: { latitude: t.pickupLat, longitude: t.pickupLng, address: t.pickupAddress },
         dropoff: {
           latitude: t.destinationLat,
@@ -458,7 +628,7 @@ export default function RequestRideScreen() {
     routeCoords.length >= 2
       ? regionForCoords(routeCoords)
       : pickup
-        ? regionFor(pickup, dropoff)
+        ? regionFor(pickup, dropoff, validStops)
         : DEFAULT_REGION;
 
   return (
@@ -486,6 +656,14 @@ export default function RequestRideScreen() {
               pinColor="#EF4444"
             />
           )}
+          {validStops.map((s, i) => (
+            <Marker
+              key={`stop-${i}`}
+              coordinate={{ latitude: s.latitude, longitude: s.longitude }}
+              title={`Stop ${i + 1}`}
+              pinColor="#F59E0B"
+            />
+          ))}
           {routeCoords.length >= 2 && (
             <Polyline coordinates={routeCoords} strokeColor="#0EA5E9" strokeWidth={5} />
           )}
@@ -560,8 +738,12 @@ export default function RequestRideScreen() {
           <LocationsStep
             pickup={pickup}
             dropoff={dropoff}
+            stops={stops}
             onEditPickup={() => openSearch('pickup')}
             onEditDestination={() => openSearch('destination')}
+            onEditStop={(i) => openSearch(`stop-${i}`)}
+            onAddStop={addStop}
+            onRemoveStop={removeStop}
             onNext={goNext}
             canContinue={hasLocations}
           />
@@ -595,6 +777,10 @@ export default function RequestRideScreen() {
             promoDiscount={promoDiscount}
             onApplyPromo={applyPromo}
             onClearPromo={clearPromo}
+            when={when}
+            onWhenChange={setWhen}
+            laterText={laterText}
+            onLaterTextChange={setLaterText}
             submitting={submitting}
             error={error}
             onConfirm={confirmRide}
@@ -608,6 +794,7 @@ export default function RequestRideScreen() {
         target={searchTarget}
         initialPickup={pickup}
         initialDestination={dropoff}
+        initialStops={stops}
         onPick={handlePick}
         onClose={() => setSearchVisible(false)}
       />
@@ -667,8 +854,12 @@ function StepIndicator({ step }: { step: Step }) {
 interface LocationsStepProps {
   pickup: Location | null;
   dropoff: Location | null;
+  stops: Array<Location | null>;
   onEditPickup: () => void;
   onEditDestination: () => void;
+  onEditStop: (idx: number) => void;
+  onAddStop: () => void;
+  onRemoveStop: (idx: number) => void;
   onNext: () => void;
   canContinue: boolean;
 }
@@ -676,8 +867,12 @@ interface LocationsStepProps {
 function LocationsStep({
   pickup,
   dropoff,
+  stops,
   onEditPickup,
   onEditDestination,
+  onEditStop,
+  onAddStop,
+  onRemoveStop,
   onNext,
   canContinue,
 }: LocationsStepProps) {
@@ -700,6 +895,27 @@ function LocationsStep({
           <Ionicons name="pencil-outline" size={16} color="#94A3B8" />
         </TouchableOpacity>
 
+        {/* Intermediate stops (up to 2) */}
+        {stops.map((stop, i) => (
+          <View key={`stop-row-${i}`}>
+            <View className="ml-3 border-b border-border" />
+            <View className="flex-row items-center py-sm">
+              <View className="w-6 items-center mr-md">
+                <View className="w-2.5 h-2.5 rounded-full bg-brand-accent" />
+              </View>
+              <TouchableOpacity className="flex-1" onPress={() => onEditStop(i)} activeOpacity={0.7}>
+                <Text className="text-caption text-text-tertiary">STOP {i + 1}</Text>
+                <Text className="text-body text-text-primary" numberOfLines={1}>
+                  {stop?.address ?? 'Tap to set stop'}
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity onPress={() => onRemoveStop(i)} activeOpacity={0.7} hitSlop={8}>
+                <Ionicons name="close-circle-outline" size={18} color="#94A3B8" />
+              </TouchableOpacity>
+            </View>
+          </View>
+        ))}
+
         <View className="ml-3 border-b border-border" />
 
         <TouchableOpacity className="flex-row items-center py-sm" onPress={onEditDestination} activeOpacity={0.7}>
@@ -715,6 +931,17 @@ function LocationsStep({
           <Ionicons name="pencil-outline" size={16} color="#94A3B8" />
         </TouchableOpacity>
       </View>
+
+      {stops.length < MAX_STOPS && (
+        <TouchableOpacity
+          className="rounded-md py-md items-center border border-dashed border-brand-primary mb-md flex-row justify-center"
+          onPress={onAddStop}
+          activeOpacity={0.7}
+        >
+          <Ionicons name="add-circle-outline" size={18} color="#0EA5E9" />
+          <Text className="text-button text-brand-primary ml-xs">Add stop</Text>
+        </TouchableOpacity>
+      )}
 
       <TouchableOpacity
         className={`rounded-md py-lg items-center ${canContinue ? 'bg-brand-primary' : 'bg-brand-primary/40'}`}
@@ -843,6 +1070,10 @@ interface ConfirmStepProps {
   promoDiscount: number;
   onApplyPromo: () => void;
   onClearPromo: () => void;
+  when: ScheduleWhen;
+  onWhenChange: (w: ScheduleWhen) => void;
+  laterText: string;
+  onLaterTextChange: (v: string) => void;
   submitting: boolean;
   error: string | null;
   onConfirm: () => void;
@@ -859,6 +1090,10 @@ function ConfirmStep({
   promoDiscount,
   onApplyPromo,
   onClearPromo,
+  when,
+  onWhenChange,
+  laterText,
+  onLaterTextChange,
   submitting,
   error,
   onConfirm,
@@ -976,6 +1211,51 @@ function ConfirmStep({
       {error && (
         <View className="bg-brand-danger/10 rounded-lg px-md py-md mb-md">
           <Text className="text-bodySmall text-brand-danger">{error}</Text>
+        </View>
+      )}
+
+      {/* Schedule: Now / Later (segmented toggle above the request button) */}
+      <Text className="text-overline text-text-tertiary mb-sm">WHEN</Text>
+      <View className="flex-row rounded-lg border border-border bg-surface-background p-xs mb-md">
+        {(['now', 'later'] as const).map((w) => {
+          const active = when === w;
+          return (
+            <TouchableOpacity
+              key={w}
+              className={`flex-1 flex-row items-center justify-center rounded-md py-sm ${
+                active ? 'bg-brand-primary' : 'bg-transparent'
+              }`}
+              onPress={() => onWhenChange(w)}
+              activeOpacity={0.7}
+            >
+              <Ionicons
+                name={w === 'now' ? 'flash-outline' : 'time-outline'}
+                size={16}
+                color={active ? '#FFFFFF' : '#475569'}
+              />
+              <Text
+                className={`text-bodySmall ml-xs ${active ? 'text-text-inverse' : 'text-text-secondary'}`}
+              >
+                {w === 'now' ? 'Now' : 'Later'}
+              </Text>
+            </TouchableOpacity>
+          );
+        })}
+      </View>
+      {when === 'later' && (
+        <View className="bg-surface-background rounded-lg border border-border px-md py-md mb-md">
+          <TextInput
+            className="text-bodySmall text-text-primary"
+            placeholder="YYYY-MM-DD HH:mm"
+            placeholderTextColor="#94A3B8"
+            value={laterText}
+            onChangeText={onLaterTextChange}
+            autoCapitalize="none"
+            autoCorrect={false}
+          />
+          <Text className="text-caption text-text-tertiary mt-xs">
+            Pickup must be 1 hour to 7 days ahead
+          </Text>
         </View>
       )}
 

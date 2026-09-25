@@ -11,22 +11,33 @@
  * Data: polls GET /api/v1/trips?status=active for the driver's current trip.
  * Lifecycle transitions:
  *   - arrive / start use the dev-only POST /trips/:id/sim-advance endpoint
- *     (the production backend has no driver-facing arrive/start; the dispatcher
- *     advances those states). sim-advance exists only when NODE_ENV !== production.
+ *     when present; otherwise they fall back to the realtime socket
+ *     `trip:status` emit (deployed backends pre-O1 lack arrive/start —
+ *     the socket path applies + broadcasts the same transition, 2026-09-04).
  *   - complete uses the real POST /trips/:id/complete.
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { View, Text, TouchableOpacity, ActivityIndicator, Linking, StyleSheet } from 'react-native';
+import { View, Text, TextInput, TouchableOpacity, ActivityIndicator, Linking, StyleSheet } from 'react-native';
 import MapView, { PROVIDER_DEFAULT, Marker, Polyline } from 'react-native-maps';
 import type { LatLng, Region } from 'react-native-maps';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useI18n } from '@ubercole/shared';
 import { api } from '../../lib/api-client';
+import { emitTripStatusUpdate } from '../../store/driver-store';
 import { decodePolylineToLatLngs } from '../../lib/polyline';
 
 type TripPhase = 'TO_PICKUP' | 'ARRIVED' | 'IN_PROGRESS' | 'COMPLETED';
+
+interface TripStop {
+  id: string;
+  sequence: number;
+  lat: number;
+  lng: number;
+  address: string;
+  arrivedAt?: string | null;
+}
 
 interface Trip {
   id: string;
@@ -37,6 +48,7 @@ interface Trip {
   destinationLat: number;
   destinationLng: number;
   destinationAddress: string;
+  stops?: TripStop[];
   fareEstimate: string | number;
   baseFare?: string | number;
   distanceFare?: string | number;
@@ -86,13 +98,19 @@ function phaseForStatus(status: string): TripPhase {
 
 /** Build a map region that frames both pickup and destination. */
 function regionForTrip(trip: Trip): Region {
-  const lat = (trip.pickupLat + trip.destinationLat) / 2;
-  const lng = (trip.pickupLng + trip.destinationLng) / 2;
+  // Number() coercion: Prisma Decimals arrive as strings over JSON and
+  // `a + b` would concatenate instead of averaging (NaN camera, 2026-09-04).
+  const pLat = Number(trip.pickupLat);
+  const pLng = Number(trip.pickupLng);
+  const dLat = Number(trip.destinationLat);
+  const dLng = Number(trip.destinationLng);
+  const lat = (pLat + dLat) / 2;
+  const lng = (pLng + dLng) / 2;
   return {
     latitude: lat,
     longitude: lng,
-    latitudeDelta: Math.max(Math.abs(trip.pickupLat - trip.destinationLat) * 1.6, 0.02),
-    longitudeDelta: Math.max(Math.abs(trip.pickupLng - trip.destinationLng) * 1.6, 0.02),
+    latitudeDelta: Math.max(Math.abs(pLat - dLat) * 1.6, 0.02),
+    longitudeDelta: Math.max(Math.abs(pLng - dLng) * 1.6, 0.02),
   };
 }
 
@@ -104,11 +122,29 @@ export default function ActiveTripScreen() {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [pin, setPin] = useState('');
+  const [pinError, setPinError] = useState<string | null>(null);
   const [route, setRoute] = useState<LatLng[] | null>(null);
   const [routeMeta, setRouteMeta] = useState<{ distanceMeters: number; durationSeconds: number } | null>(null);
   const [earning, setEarning] = useState<number | null>(null);
+  const [rating, setRating] = useState(0);
+  const [ratingBusy, setRatingBusy] = useState(false);
+  const [ratingDone, setRatingDone] = useState(false);
+  const [ratingError, setRatingError] = useState<string | null>(null);
   const [waitSec, setWaitSec] = useState(0);
   const completedRef = useRef(false);
+
+  // ── Multi-stop progress: first un-arrived stop else destination ─────────
+  const orderedStops = [...(trip?.stops ?? [])].sort((a, b) => a.sequence - b.sequence);
+  const pendingStops = orderedStops.filter((s) => !s.arrivedAt);
+  const stopsSig = orderedStops.map((s) => `${s.id}:${s.arrivedAt ? '1' : '0'}`).join('|');
+  const firstPending = pendingStops[0] ?? null;
+  const currentTarget =
+    trip === null
+      ? null
+      : firstPending !== null
+        ? { lat: firstPending.lat, lng: firstPending.lng, label: `Stop ${firstPending.sequence}: ${firstPending.address}` }
+        : { lat: trip.destinationLat, lng: trip.destinationLng, label: trip.destinationAddress };
 
   // ── Poll for the driver's active trip ──────────────────────────────────
   const loadTrip = useCallback(async () => {
@@ -140,6 +176,7 @@ export default function ActiveTripScreen() {
   useEffect(() => {
     if (!trip) return;
     let cancelled = false;
+    const viaCoords = pendingStops.map((s) => ({ lat: Number(s.lat), lon: Number(s.lng) }));
     const from =
       phase === 'IN_PROGRESS'
         ? { lat: trip.destinationLat, lon: trip.destinationLng } // best-effort: draw remaining leg
@@ -147,25 +184,59 @@ export default function ActiveTripScreen() {
     const to = { lat: trip.destinationLat, lon: trip.destinationLng };
     if (phase !== 'IN_PROGRESS' && from.lat === to.lat && from.lon === to.lon) return;
 
+    // Optimistic track (2026-09-04): paint the straight pickup→destination
+    // line IMMEDIATELY so the map always shows a trace to the rider position,
+    // then upgrade to the drivable road route when the fetch resolves.
+    // Number() coercion: Prisma Decimals serialize as strings over JSON and
+    // some map renderers drop polylines with non-numeric coordinates.
+    const num = (v: unknown): number => Number(v);
+    const viaStraight: LatLng[] = viaCoords
+      .map((v) => ({ latitude: num(v.lat), longitude: num(v.lon) }))
+      .filter((p) => Number.isFinite(p.latitude) && Number.isFinite(p.longitude));
+    const straight: LatLng[] = [
+      { latitude: num(trip.pickupLat), longitude: num(trip.pickupLng) },
+      ...viaStraight,
+      { latitude: num(trip.destinationLat), longitude: num(trip.destinationLng) },
+    ];
+    if (straight.every((p) => Number.isFinite(p.latitude) && Number.isFinite(p.longitude))) {
+      setRoute(straight);
+    }
+
     api
       .post<RouteInfo>('/api/v1/maps/route', {
         fromLat: from.lat,
         fromLon: from.lon,
         toLat: to.lat,
         toLon: to.lon,
+        ...(viaCoords.length > 0 ? { via: viaCoords } : {}),
       })
       .then((r) => {
         if (cancelled) return;
+        console.log('[Route] ok, geom len=', r.geometry?.length ?? 0, 'dist=', r.distanceMeters);
         setRoute(decodePolylineToLatLngs(r.geometry));
         setRouteMeta({ distanceMeters: r.distanceMeters, durationSeconds: r.durationSeconds });
       })
-      .catch(() => {
-        /* route is a progressive enhancement — fallback to straight-line pins */
+      .catch((e) => {
+        console.log('[Route] FAILED:', e instanceof Error ? `${e.name}:${e.message}` : String(e));
+        // Guaranteed visible trace: real route preferred, straight line
+        // between the two pins when routing fails (2026-09-04 — the map
+        // must never render without a track).
+        if (cancelled) return;
+        const n2 = (v: unknown): number => Number(v);
+        const fallback: LatLng[] = [
+          { latitude: n2(trip.pickupLat), longitude: n2(trip.pickupLng) },
+          { latitude: n2(trip.destinationLat), longitude: n2(trip.destinationLng) },
+        ];
+        if (fallback.every((p) => Number.isFinite(p.latitude) && Number.isFinite(p.longitude))) {
+          setRoute(fallback);
+        }
+        const msg = e instanceof Error ? e.message : String(e);
+        setError(`Route trace: live routing failed (${msg}) — straight line shown`);
       });
     return () => {
       cancelled = true;
     };
-  }, [trip?.id, phase]);
+  }, [trip?.id, phase, stopsSig]);
 
   // ── Wait timer while ARRIVED (Frame 2) ─────────────────────────────────
   useEffect(() => {
@@ -178,23 +249,76 @@ export default function ActiveTripScreen() {
   }, [phase]);
 
   // ── Lifecycle actions ──────────────────────────────────────────────────
+  // ARRIVED: production /arrive endpoint → dev sim-advance → guarded socket
+  // emit (legacy images). IN_PROGRESS: sim-advance only — starting a trip
+  // MUST go through startWithPin (POST /trips/:id/start, PIN check); the
+  // socket path can no longer set IN_PROGRESS (audit A1) and we don't try.
   const advance = useCallback(
     async (status: 'ARRIVED' | 'IN_PROGRESS') => {
       if (!trip) return;
       setBusy(true);
       setError(null);
       try {
-        await api.post(`/api/v1/trips/${trip.id}/sim-advance`, { status });
+        if (status === 'ARRIVED') {
+          try {
+            await api.post(`/api/v1/trips/${trip.id}/arrive`);
+          } catch (arriveErr) {
+            // 404 → backend predates /arrive: fall through to sim-advance.
+            const a = arriveErr as { status?: number };
+            if (a?.status !== 404) throw arriveErr;
+            await api.post(`/api/v1/trips/${trip.id}/sim-advance`, { status });
+          }
+        } else {
+          await api.post(`/api/v1/trips/${trip.id}/sim-advance`, { status });
+        }
         setPhase(phaseForStatus(status));
         await loadTrip();
       } catch (e) {
-        setError(e instanceof Error ? e.message : 'Failed to update trip');
+        const restErr = e instanceof Error ? e.message : 'Failed to update trip';
+        // Last resort (ARRIVED only): emit over the realtime socket — the
+        // server authorizes driver-owned ARRIVED transitions and broadcasts.
+        const emitted = status === 'ARRIVED' && emitTripStatusUpdate(trip.id, status);
+        if (emitted) {
+          await new Promise((r) => setTimeout(r, 800));
+          setPhase(phaseForStatus(status));
+          await loadTrip();
+        } else {
+          setError(restErr);
+        }
       } finally {
         setBusy(false);
       }
     },
     [trip, loadTrip],
   );
+
+  // ── Start with pickup PIN (real endpoint first, sim-advance fallback) ────
+  const startWithPin = useCallback(async () => {
+    if (!trip) return;
+    setBusy(true);
+    setError(null);
+    setPinError(null);
+    try {
+      await api.post(`/api/v1/trips/${trip.id}/start`, { pin });
+      setPhase('IN_PROGRESS');
+      await loadTrip();
+    } catch (e) {
+      const err = e as { status?: number; code?: string };
+      if (err?.status === 404) {
+        // Old backend without the start endpoint — fall back to sim-advance
+        // (which itself falls back to the realtime socket).
+        await advance('IN_PROGRESS');
+      } else if (err?.status === 429) {
+        setPinError('Too many attempts — contact dispatcher');
+      } else if (err?.code === 'PIN_MISMATCH') {
+        setPinError('Wrong PIN, try again');
+      } else {
+        setPinError(e instanceof Error ? e.message : 'Failed to start trip');
+      }
+    } finally {
+      setBusy(false);
+    }
+  }, [trip, pin, advance, loadTrip]);
 
   const complete = useCallback(async () => {
     if (!trip) return;
@@ -213,6 +337,41 @@ export default function ActiveTripScreen() {
     }
   }, [trip]);
 
+  // ── Rate the rider (two-sided rating: POST /trips/:id/rate as DRIVER) ───
+  const submitRiderRating = useCallback(async () => {
+    if (!trip || rating === 0 || ratingBusy || ratingDone) return;
+    setRatingBusy(true);
+    setRatingError(null);
+    try {
+      await api.post(`/api/v1/trips/${trip.id}/rate`, { score: rating });
+      setRatingDone(true);
+    } catch (e) {
+      const err = e as { status?: number; code?: string };
+      if (err?.status === 409 || err?.code === 'ALREADY_RATED') {
+        setRatingDone(true);
+      } else {
+        setRatingError(e instanceof Error ? e.message : 'Failed to submit rating');
+      }
+    } finally {
+      setRatingBusy(false);
+    }
+  }, [trip, rating, ratingBusy, ratingDone]);
+
+  // ── Multi-stop: mark arrival at the current intermediate stop ──────────
+  const arriveAtStop = useCallback(async (stopId: string) => {
+    if (!trip) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api.post(`/api/v1/trips/${trip.id}/stops/${stopId}/arrive`, {});
+      await loadTrip();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Failed to mark stop arrival');
+    } finally {
+      setBusy(false);
+    }
+  }, [trip, loadTrip]);
+
   const callRider = () => {
     const phone = trip?.rider?.phone;
     if (phone) void Linking.openURL(`tel:${phone}`);
@@ -222,6 +381,22 @@ export default function ActiveTripScreen() {
   const messageRider = () => {
     if (!trip) return;
     router.push({ pathname: '/(tabs)/trip-chat', params: { tripId: trip.id } });
+  };
+
+  // External turn-by-turn navigation (2026-09-04): opens the device's
+  // installed navigation app (Google Maps / OsmAnd / Waze) via a geo: URI —
+  // pickup while heading there, current stop (or destination) once aboard.
+  const navigateExternal = () => {
+    if (!trip || (phase !== 'TO_PICKUP' && phase !== 'IN_PROGRESS')) return;
+    const dest =
+      phase === 'IN_PROGRESS'
+        ? (currentTarget ?? { lat: trip.destinationLat, lng: trip.destinationLng, label: trip.destinationAddress })
+        : { lat: trip.pickupLat, lng: trip.pickupLng, label: trip.pickupAddress };
+    if (!Number.isFinite(dest.lat) || !Number.isFinite(dest.lng)) return;
+    const uri = `geo:${dest.lat},${dest.lng}?q=${encodeURIComponent(`${dest.lat},${dest.lng}(${dest.label ?? 'Destination'})`)}`;
+    void Linking.openURL(uri).catch(() => {
+      setError('No navigation app found on this device');
+    });
   };
 
   const triggerSos = async () => {
@@ -280,12 +455,21 @@ export default function ActiveTripScreen() {
       <View style={StyleSheet.absoluteFill}>
         <MapView provider={PROVIDER_DEFAULT} initialRegion={regionForTrip(trip)} showsUserLocation>
           <Marker
-            coordinate={{ latitude: trip.pickupLat, longitude: trip.pickupLng }}
+            coordinate={{ latitude: Number(trip.pickupLat), longitude: Number(trip.pickupLng) }}
             title="Pickup"
             pinColor="#0EA5E9"
           />
+          {orderedStops.map((s) => (
+            <Marker
+              key={s.id}
+              coordinate={{ latitude: Number(s.lat), longitude: Number(s.lng) }}
+              title={`Stop ${s.sequence}`}
+              description={s.address}
+              pinColor={s.arrivedAt ? GREEN : '#F59E0B'}
+            />
+          ))}
           <Marker
-            coordinate={{ latitude: trip.destinationLat, longitude: trip.destinationLng }}
+            coordinate={{ latitude: Number(trip.destinationLat), longitude: Number(trip.destinationLng) }}
             title="Destination"
             pinColor="#EF4444"
           />
@@ -293,10 +477,15 @@ export default function ActiveTripScreen() {
         </MapView>
       </View>
 
-      {/* Top status banner */}
-      <View className="absolute top-12 left-0 right-0 px-lg">
+      {/* Top status banner — inline styles (not classNames): the NativeWind
+          absolute-positioned banner measured zero-size on device (nodes in
+          hierarchy, nothing painted), so layout + colors are explicit here
+          (2026-09-04). */}
+      <View style={{ position: 'absolute', top: 48, left: 16, right: 16, zIndex: 10, elevation: 10 }}>
         {phase === 'TO_PICKUP' && (
-          <View className="bg-brand-secondary rounded-lg px-lg py-md flex-row items-center justify-between shadow-md">
+          <View
+            style={{ backgroundColor: '#10B981', borderRadius: 12, paddingHorizontal: 16, paddingVertical: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}
+          >
             <View className="flex-row items-center">
               <Ionicons name="navigate" size={18} color="#fff" />
               <Text className="text-button text-text-inverse ml-sm">{distanceKm.toFixed(1)} km</Text>
@@ -305,12 +494,16 @@ export default function ActiveTripScreen() {
           </View>
         )}
         {phase === 'ARRIVED' && (
-          <View className="bg-status-warning rounded-lg px-lg py-md items-center shadow-md">
+          <View
+            style={{ backgroundColor: '#F59E0B', borderRadius: 12, paddingHorizontal: 16, paddingVertical: 12, alignItems: 'center' }}
+          >
             <Text className="text-button text-text-inverse">Waiting for rider · {waitLabel}</Text>
           </View>
         )}
         {phase === 'IN_PROGRESS' && (
-          <View className="bg-surface-card rounded-lg px-lg py-md flex-row items-center justify-between shadow-md">
+          <View
+            style={{ backgroundColor: '#FFFFFF', borderRadius: 12, paddingHorizontal: 16, paddingVertical: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}
+          >
             <Text className="text-heading3 text-text-primary">Fare {money(trip.fareEstimate)}</Text>
             <View className="flex-row items-center bg-status-success/15 rounded-full px-md py-xs">
               <Ionicons name="checkmark-circle" size={14} color={GREEN} />
@@ -343,6 +536,35 @@ export default function ActiveTripScreen() {
                 {earning !== null ? `+${money(earning)}` : money(trip.fareEstimate)}
               </Text>
             </View>
+            {/* Rate the rider (two-sided rating) */}
+            <View className="bg-surface-input rounded-lg p-md mb-md">
+              <Text className="text-bodySmall text-text-primary mb-sm">Rate the rider</Text>
+              {ratingDone ? (
+                <Text className="text-bodySmall text-status-success">Thanks — rating submitted</Text>
+              ) : (
+                <View>
+                  <View className="flex-row mb-sm">
+                    {[1, 2, 3, 4, 5].map((s) => (
+                      <TouchableOpacity key={s} onPress={() => setRating(s)} className="mr-xs">
+                        <Ionicons name={s <= rating ? 'star' : 'star-outline'} size={28} color="#F59E0B" />
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+                  {ratingError !== null && <Text className="text-bodySmall text-status-error mb-sm">{ratingError}</Text>}
+                  <TouchableOpacity
+                    className="bg-brand-secondary rounded-lg py-md items-center"
+                    onPress={() => void submitRiderRating()}
+                    disabled={rating === 0 || ratingBusy}
+                  >
+                    {ratingBusy ? (
+                      <ActivityIndicator color="#fff" />
+                    ) : (
+                      <Text className="text-button text-text-inverse">Submit rating</Text>
+                    )}
+                  </TouchableOpacity>
+                </View>
+              )}
+            </View>
             <TouchableOpacity
               className="bg-brand-secondary rounded-lg py-lg items-center"
               onPress={() => router.replace('/(tabs)/dashboard')}
@@ -361,7 +583,7 @@ export default function ActiveTripScreen() {
               <View className="flex-1">
                 <Text className="text-body text-text-primary">{riderName}</Text>
                 <Text className="text-caption text-text-tertiary" numberOfLines={1}>
-                  {phase === 'IN_PROGRESS' ? trip.destinationAddress : trip.pickupAddress}
+                  {phase === 'IN_PROGRESS' ? (currentTarget?.label ?? trip.destinationAddress) : trip.pickupAddress}
                 </Text>
               </View>
               <TouchableOpacity
@@ -402,10 +624,62 @@ export default function ActiveTripScreen() {
               />
             )}
             {phase === 'ARRIVED' && (
-              <ActionButton label="Start trip" color="bg-brand-secondary" busy={busy} onPress={() => void advance('IN_PROGRESS')} />
+              <View>
+                {pinError !== null && <Text className="text-bodySmall text-status-error mb-sm">{pinError}</Text>}
+                <TextInput
+                  className="bg-surface-input rounded-lg px-md py-md mb-md text-body text-text-primary"
+                  value={pin}
+                  onChangeText={setPin}
+                  keyboardType="numeric"
+                  maxLength={4}
+                  placeholder="Pickup PIN from rider"
+                  editable={!busy}
+                />
+                <ActionButton label="Start trip" color="bg-brand-secondary" busy={busy} onPress={() => void startWithPin()} />
+              </View>
+            )}
+            {phase === 'IN_PROGRESS' && orderedStops.length > 0 && (
+              <View className="bg-surface-background rounded-lg border border-border p-md mb-md">
+                {orderedStops.map((s) => (
+                  <View key={s.id} className="flex-row items-center py-xs">
+                    <Ionicons
+                      name={s.arrivedAt ? 'checkmark-circle' : 'ellipse-outline'}
+                      size={16}
+                      color={s.arrivedAt ? GREEN : '#F59E0B'}
+                    />
+                    <Text
+                      className={`flex-1 ml-sm ${s.arrivedAt ? 'text-bodySmall text-text-tertiary' : 'text-bodySmall text-text-primary'}`}
+                      numberOfLines={1}
+                    >
+                      Stop {s.sequence}: {s.address}
+                    </Text>
+                  </View>
+                ))}
+              </View>
+            )}
+            {phase === 'IN_PROGRESS' && firstPending !== null && (
+              <View className="mb-md">
+                <ActionButton
+                  label={`Arrived at stop ${firstPending.sequence}`}
+                  color="bg-brand-secondary"
+                  busy={busy}
+                  onPress={() => void arriveAtStop(firstPending.id)}
+                />
+              </View>
             )}
             {phase === 'IN_PROGRESS' && (
               <ActionButton label="Complete trip" color="bg-text-primary" busy={busy} onPress={() => void complete()} />
+            )}
+            {(phase === 'TO_PICKUP' || phase === 'IN_PROGRESS') && (
+              <TouchableOpacity
+                className="bg-surface-input rounded-lg py-md items-center mt-md flex-row justify-center"
+                onPress={navigateExternal}
+              >
+                <Ionicons name="navigate-outline" size={18} color="#475569" />
+                <Text className="text-button text-text-secondary ml-sm">
+                  {phase === 'IN_PROGRESS' ? 'Navigate to destination' : 'Navigate to pickup'}
+                </Text>
+              </TouchableOpacity>
             )}
           </View>
         )}

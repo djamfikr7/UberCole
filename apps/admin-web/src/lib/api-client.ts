@@ -122,7 +122,9 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 
     // JSON parse guard — a non-JSON body on a 2xx is a protocol violation;
     // on an error response fall back to the HTTP error below.
-    let json: { error?: { code?: string; message?: string; details?: unknown }; data?: unknown } = {};
+    // Backend envelope is flat: { error: 'CODE', message } (Zod adds details).
+    // Some legacy paths send nested { error: { code, message } } — handle both.
+    let json: { error?: string | { code?: string; message?: string; details?: unknown }; message?: string; data?: unknown } = {};
     const text = await res.text();
     if (text) {
       try {
@@ -134,12 +136,10 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
       }
     }
     if (!res.ok) {
-      throw new ApiError(
-        json?.error?.code ?? 'UNKNOWN',
-        json?.error?.message ?? res.statusText,
-        res.status,
-        json?.error?.details
-      );
+      const code = typeof json?.error === 'string' ? json.error : (json?.error?.code ?? 'UNKNOWN');
+      const nestedMessage = typeof json?.error === 'object' ? json?.error?.message : undefined;
+      const details = typeof json?.error === 'object' ? json?.error?.details : undefined;
+      throw new ApiError(code, json?.message ?? nestedMessage ?? res.statusText, res.status, details);
     }
     return (json.data ?? json) as T;
   }

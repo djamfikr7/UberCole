@@ -83,13 +83,15 @@ export default function MerchantWallet() {
       (
         await apiRequest<{
           orders: SettledOrder[];
-          totals: { subtotal: number; deliveryFees: number };
+          totals: { subtotal: number; deliveryFees: number; merchantPayoutNet?: number };
         }>('/merchants/me/settlements')
       ).data,
+    refetchInterval: 15000,
   });
   const payoutsQ = useQuery({
     queryKey: ['merchant-payouts'],
     queryFn: async () => (await apiRequest<{ payouts: Payout[] }>('/payouts/me')).data.payouts,
+    refetchInterval: 15000,
   });
   const txsQ = useQuery({
     queryKey: ['merchant-wallet-txs'],
@@ -103,7 +105,10 @@ export default function MerchantWallet() {
 
   const balance = Number(walletQ.data?.balance ?? 0);
   const totals = settlementsQ.data?.totals ?? { subtotal: 0, deliveryFees: 0 };
-  const revenue = totals.subtotal + totals.deliveryFees;
+  // Merchant's realized revenue is the net-of-commission payout. Delivery fees
+  // are passed through to the courier and do NOT belong to the merchant.
+  // Falls back to gross subtotal when the backend field is absent (old API).
+  const revenue = totals.merchantPayoutNet ?? totals.subtotal;
   const loading = walletQ.isLoading || settlementsQ.isLoading || payoutsQ.isLoading;
 
   const requestPayout = async () => {
@@ -231,6 +236,30 @@ export default function MerchantWallet() {
             <Text className="text-white font-semibold">{t('wallet.requestPayout')}</Text>
           )}
         </TouchableOpacity>
+      </View>
+
+      {/* Settled orders history (existing GET /merchants/me/settlements) */}
+      <View className="mx-4 mt-4 p-4 bg-white rounded-2xl">
+        <Text className="font-semibold text-base text-slate-800 mb-2">
+          {t('wallet.settledCount')}
+        </Text>
+        {settlementsQ.data?.orders.length === 0 && (
+          <Text className="text-slate-400 text-sm">—</Text>
+        )}
+        {settlementsQ.data?.orders.map((o) => (
+          <View
+            key={o.id}
+            className="flex-row items-center justify-between py-2.5 border-b border-slate-100"
+          >
+            <View className="flex-1">
+              <Text className="text-slate-800 font-medium">
+                {formatCurrency(Number(o.subtotal))}
+              </Text>
+              <Text className="text-slate-400 text-xs mt-0.5">{formatDate(o.createdAt)}</Text>
+            </View>
+            <Text className="text-xs font-semibold text-slate-500">{o.status}</Text>
+          </View>
+        ))}
       </View>
 
       {/* Payout history */}

@@ -6,8 +6,9 @@
  *   1. Persists an in-app Notification row (Prisma)
  *   2. Pushes a realtime `notification:new` event via Socket.IO (room `user:{userId}`)
  *   3. Fans-out to external delivery channels (FCM push, SMS via Twilio, email via SES)
- *      — each channel is a graceful stub that logs-and-skips when its env config is absent,
- *        so the system works fully in local dev with zero external dependencies.
+ *      — each channel records SKIPPED in the delivery trail when its env config
+ *        is absent, so the system works fully in local dev with zero external
+ *        dependencies and never claims an unsent delivery.
  *
  * Notification types (convention: SCREAMING_SNAKE):
  *   RIDE_MATCHED, NO_DRIVER_FOUND, TRIP_COMPLETED, TRIP_CANCELLED,
@@ -92,7 +93,7 @@ export async function notifyUser(
 
 // ─── Delivery Channels (G2: preferences + device tokens + delivery trail) ──
 // Each channel: feature-flag gate → user preference gate → recipient lookup →
-// provider call (or documented stub) → NotificationDelivery row.
+// provider call → NotificationDelivery row (SKIPPED when unconfigured).
 // Never throws — every failure is logged and recorded, never propagated.
 
 interface ChannelCtx {
@@ -166,12 +167,12 @@ async function deliverChannels(
     await deliverPush(ctx);
   }
 
-  // ── SMS (Twilio, stub integration point) ───────────────────────
+  // ── SMS (Twilio) ───────────────────────────────────────────────
   if (prefs.smsEnabled && (await flagOf('sms_notifications'))) {
     await deliverSms(ctx);
   }
 
-  // ── Email (SES, stub integration point) ────────────────────────
+  // ── Email (SES) ──────────────────────────────────────────────
   if (prefs.emailEnabled && (await flagOf('email_notifications'))) {
     await deliverEmail(ctx);
   }

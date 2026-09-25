@@ -3,8 +3,7 @@
  *
  * Emergency SOS + trip safety tools. Shows the active trip reference when a
  * trip is in progress. SOS dials the local emergency number; Share trip uses
- * the system share sheet; Emergency call dials the driver (on trip) or 911.
- * Trusted contacts is a placeholder (no backend support yet).
+ * the system share sheet; Emergency call dials the driver (on trip) or 17.
  */
 
 import { useState } from 'react';
@@ -15,7 +14,9 @@ import { useI18n } from '@ubercole/shared';
 import { apiRequest } from '../../lib/api-client';
 import { useTripStore } from '../../store/trip-store';
 
-const EMERGENCY_NUMBER = '911';
+// Algeria emergency numbers (P02/P06): Police 17, Civil Protection 14,
+// Gendarmerie 1021, SAMU ambulance 115. 911 (US) is not reachable in Algeria.
+const EMERGENCY_NUMBER = '17';
 
 export default function SafetyScreen() {
   const router = useRouter();
@@ -71,7 +72,6 @@ export default function SafetyScreen() {
 
   const tools = [
     { icon: 'shield-checkmark-outline' as const, label: 'Share trip', sub: 'Send your live trip link', onPress: onShareTrip },
-    { icon: 'lock-closed-outline' as const, label: 'Trusted contacts', sub: 'Coming soon', onPress: () => setNote('Trusted contacts are coming soon') },
     { icon: 'call-outline' as const, label: 'Emergency call', sub: currentTrip?.driver?.phone ? 'Call your driver' : 'Call emergency services', onPress: onEmergencyCall },
     { icon: 'time-outline' as const, label: 'Call history', sub: 'In-app calls with drivers', onPress: () => router.push('/(tabs)/call-history') },
   ];

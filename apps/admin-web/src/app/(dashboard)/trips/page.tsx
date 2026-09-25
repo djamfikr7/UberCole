@@ -26,8 +26,8 @@ const LIMIT = 20;
 
 /** Statuses where an admin may force-assign a driver (manual dispatch override). */
 const ASSIGNABLE = ['REQUESTED', 'MATCHING', 'NO_DRIVER_FOUND'];
-/** Statuses where an admin may force-cancel. */
-const CANCELLABLE = ['REQUESTED', 'MATCHING', 'MATCHED', 'DRIVER_ARRIVING', 'ARRIVED', 'IN_PROGRESS'];
+/** Statuses where an admin may force-cancel (mirrors the dispatch override guard). */
+const CANCELLABLE = ['REQUESTED', 'MATCHING', 'SCHEDULED', 'MATCHED', 'DRIVER_ARRIVING', 'ARRIVED', 'IN_PROGRESS'];
 
 interface DispatchDriver {
   id: string;
@@ -41,7 +41,7 @@ interface DispatchDriver {
 function statusVariant(status: string): 'neutral' | 'success' | 'danger' | 'warning' | 'info' {
   if (status === 'COMPLETED') return 'success';
   if (['MATCHING', 'MATCHED', 'DRIVER_ARRIVING', 'ARRIVED', 'IN_PROGRESS'].includes(status)) return 'info';
-  if (['CANCELLED', 'NO_DRIVER_FOUND'].includes(status)) return 'danger';
+  if (status.startsWith('CANCELLED') || status === 'NO_DRIVER_FOUND') return 'danger';
   if (status === 'REQUESTED') return 'warning';
   return 'neutral';
 }
@@ -115,7 +115,11 @@ export default function TripsPage() {
             <option value="ARRIVED">Arrived</option>
             <option value="IN_PROGRESS">In Progress</option>
             <option value="COMPLETED">Completed</option>
-            <option value="CANCELLED">Cancelled</option>
+            <option value="SCHEDULED">Scheduled</option>
+            <option value="NO_DRIVER_FOUND">No driver found</option>
+            <option value="CANCELLED_BY_RIDER">Cancelled by rider</option>
+            <option value="CANCELLED_BY_DRIVER">Cancelled by driver</option>
+            <option value="CANCELLED_BY_SYSTEM">Cancelled by system</option>
           </select>
         </div>
       </div>
@@ -154,7 +158,7 @@ export default function TripsPage() {
                       </TD>
                       <TD><Badge variant={statusVariant(trip.status)}>{trip.status.replace(/_/g, ' ')}</Badge></TD>
                       {/* Prisma Decimal serializes to string — wrap in Number() before formatting */}
-                      <TD className="font-medium">${Number(trip.fareFinal ?? trip.fareEstimate ?? 0).toFixed(2)}</TD>
+                      <TD className="font-medium">{Number(trip.fareFinal ?? trip.fareEstimate ?? 0).toFixed(2)} DZD</TD>
                       <TD className="text-xs text-slate-500">{new Date(trip.requestedAt).toLocaleString()}</TD>
                       <TD>
                         <div className="flex gap-2" onClick={(e) => e.stopPropagation()}>

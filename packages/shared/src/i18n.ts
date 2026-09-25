@@ -258,6 +258,7 @@ const fr: TranslationTable = {
   'order.created': 'Commande créée',
   'order.status.CREATED': 'Créée',
   'order.status.CONFIRMED': 'Confirmée',
+  'order.status.READY': 'Prête',
   'order.status.DELIVERED': 'Livrée',
   'order.status.CANCELLED': 'Annulée',
   'order.deliveryFee': 'Frais de livraison',
@@ -818,6 +819,7 @@ const ar: TranslationTable = {
   'order.created': 'تم إنشاء الطلب',
   'order.status.CREATED': 'مُنشأ',
   'order.status.CONFIRMED': 'مؤكد',
+  'order.status.READY': 'جاهز',
   'order.status.DELIVERED': 'تم التسليم',
   'order.status.CANCELLED': 'ملغى',
   'order.deliveryFee': 'رسوم التوصيل',
@@ -1372,6 +1374,7 @@ const en: TranslationTable = {
   'order.created': 'Order created',
   'order.status.CREATED': 'Created',
   'order.status.CONFIRMED': 'Confirmed',
+  'order.status.READY': 'Ready',
   'order.status.DELIVERED': 'Delivered',
   'order.status.CANCELLED': 'Cancelled',
   'order.deliveryFee': 'Delivery fee',
@@ -1746,6 +1749,7 @@ const THOUSAND_SEP: Record<Locale, string> = { fr: '\u202F', ar: ',', en: ',' };
 
 /** 3500.5 → "3 500,50" (fr) / "3,500.50" (en/ar) */
 export function formatNumber(value: number, locale: Locale, maxFrac = 2): string {
+  if (value == null || typeof value !== 'number' || isNaN(value)) return '0';
   const [intPart = '0', fracPart] = value.toFixed(maxFrac).split('.');
   const grouped = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, THOUSAND_SEP[locale]);
   return fracPart ? `${grouped}${DECIMAL_SEP[locale]}${fracPart}` : grouped;

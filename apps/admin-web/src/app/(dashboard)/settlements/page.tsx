@@ -5,6 +5,7 @@
  * Actions: pay the sender their collected COD (admin-confirmed cash-out).
  */
 import { useEffect, useState } from 'react';
+import { api } from '@/lib/api-client';
 
 interface Overview {
   settledDeliveries: number;
@@ -28,8 +29,6 @@ interface SettlementRow {
   settledAt: string;
 }
 
-const auth = () => ({ Authorization: `Bearer ${localStorage.getItem('accessToken')}` });
-
 const num = (v?: string | number | null) => Number(v ?? 0);
 
 export default function SettlementsPage() {
@@ -43,8 +42,8 @@ export default function SettlementsPage() {
 
   useEffect(() => {
     Promise.all([
-      fetch('/api/v1/admin/settlement/overview', { headers: auth() }).then(r => r.json()),
-      fetch(`/api/v1/admin/settlements?page=${page}&limit=15`, { headers: auth() }).then(r => r.json()),
+      api.get<{ overview: Overview }>('/api/v1/admin/settlement/overview'),
+      api.get<{ deliveries: SettlementRow[]; pagination?: { pages?: number; total?: number } }>(`/api/v1/admin/settlements?page=${page}&limit=15`),
     ])
       .then(([ov, list]) => {
         setOverview(ov.overview ?? null);
@@ -58,16 +57,17 @@ export default function SettlementsPage() {
 
   const paySender = async (id: string) => {
     if (!confirm('Confirm cash received from recipient — credit the sender wallet?')) return;
-    const res = await fetch(`/api/v1/admin/deliveries/${id}/pay-sender`, {
-      method: 'POST',
-      headers: auth(),
-    }).then(r => r.json());
-    if (res.paid) {
-      setActionMsg(`Sender credited ${res.amount} DZD`);
-      setRows(prev => prev.map(r => (r.id === id ? { ...r, senderPaidAt: new Date().toISOString() } : r)));
-      window.location.reload();
-    } else {
-      setActionMsg(res.message ?? 'Failed to pay sender');
+    try {
+      const res = await api.post<{ paid?: boolean; amount?: number | string; message?: string }>(`/api/v1/admin/deliveries/${id}/pay-sender`);
+      if (res.paid) {
+        setActionMsg(`Sender credited ${res.amount} DZD`);
+        setRows(prev => prev.map(r => (r.id === id ? { ...r, senderPaidAt: new Date().toISOString() } : r)));
+        window.location.reload();
+      } else {
+        setActionMsg(res.message ?? 'Failed to pay sender');
+      }
+    } catch (e) {
+      setActionMsg(e instanceof Error ? e.message : 'Failed to pay sender');
     }
   };
 

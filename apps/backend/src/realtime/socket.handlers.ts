@@ -16,6 +16,24 @@ import { logger } from '../utils/logger.js';
 
 const JWT_SECRET = process.env.JWT_SECRET || 'ubercole-dev-jwt-secret-change-me';
 
+/**
+ * Trip-status transitions a socket client may request directly.
+ * Security (audit 2026-09-16 A1): sockets carry no Zod/preHandler pipeline,
+ * so this is the ONLY socket-driven transition. IN_PROGRESS must go through
+ * POST /trips/:id/start (PIN verification); everything else is server-driven.
+ */
+export const SOCKET_ALLOWED_TRIP_STATUSES = ['ARRIVED'] as const;
+
+/**
+ * Pending deferred-OFFLINE transitions keyed by userId (audit 2026-09-16 E1).
+ * Module-level so it survives across socket objects: a reconnect deletes the
+ * entry before the grace timer fires. Never keyed on socket.data.
+ */
+const pendingOffline = new Map<string, { timer: NodeJS.Timeout }>();
+export function __pendingOfflineSizeForTests(): number {
+  return pendingOffline.size;
+}
+
 // ─── Module-level Socket.IO holder (G6 bridge) ──────────────
 // REST routes (messaging) emit realtime events through this without holding
 // an io reference — same pattern as notification.service.ts.
@@ -60,6 +78,18 @@ export function setupSocketHandlers(io: SocketIOServer, prisma: PrismaClient, re
     const userId = socket.data.userId;
     const role = socket.data.role;
     logger.info({ userId, role, socketId: socket.id }, 'Client connected');
+
+    // Reconnect (audit 2026-09-16 E1): a new socket from the same user
+    // cancels any pending deferred-OFFLINE from a previous socket. The old
+    // guard (`socket.data.disconnectTime`) lived on the dead socket object
+    // and could never be mutated by the reconnect — so drivers were flipped
+    // OFFLINE right after re-emitting ONLINE.
+    const pending = pendingOffline.get(userId);
+    if (pending) {
+      clearTimeout(pending.timer);
+      pendingOffline.delete(userId);
+      logger.info({ userId, socketId: socket.id }, 'Reconnect cancelled deferred OFFLINE');
+    }
 
     // --- Join role-based room ---
     socket.join(`role:${role}`);
@@ -109,9 +139,14 @@ export function setupSocketHandlers(io: SocketIOServer, prisma: PrismaClient, re
           heading: data.heading,
         });
 
-        // Broadcast to active trip room (if driver is on a trip)
+        // Broadcast to active trip room (if driver is on a trip).
+        // Include all active statuses so the rider sees the driver approaching
+        // during pickup (MATCHED/DRIVER_ARRIVING/ARRIVED) as well as the ride itself.
         const activeTrip = await prisma.trip.findFirst({
-          where: { driverId: socket.data.driverProfileId, status: 'IN_PROGRESS' },
+          where: {
+            driverId: socket.data.driverProfileId,
+            status: { in: ['MATCHED', 'DRIVER_ARRIVING', 'ARRIVED', 'IN_PROGRESS'] },
+          },
           select: { id: true, riderId: true },
         });
         if (activeTrip) {
@@ -191,9 +226,32 @@ export function setupSocketHandlers(io: SocketIOServer, prisma: PrismaClient, re
     });
 
     // --- Join trip room ---
-    socket.on('trip:join', (tripId: string) => {
-      socket.join(`trip:${tripId}`);
-      logger.info({ userId, tripId }, 'Joined trip room');
+    socket.on('trip:join', async (tripId: string) => {
+      try {
+        // Security (audit 2026-09-16 A2): room names are not capability
+        // tokens — verify the caller is a trip participant (or ops) before
+        // granting access to chat + live GPS.
+        const trip = await prisma.trip.findUnique({
+          where: { id: tripId },
+          select: { riderId: true, driverId: true },
+        });
+        const driverProfileId = socket.data.driverProfileId as string | null;
+        const allowed =
+          !!trip &&
+          (trip.riderId === userId ||
+            (trip.driverId != null && driverProfileId === trip.driverId) ||
+            role === 'DISPATCHER' ||
+            role === 'ADMIN');
+        if (!allowed) {
+          logger.warn({ userId, role, tripId }, 'trip:join refused — not a participant');
+          socket.emit('trip:error', { event: 'trip:join', error: 'FORBIDDEN' });
+          return;
+        }
+        socket.join(`trip:${tripId}`);
+        logger.info({ userId, tripId }, 'Joined trip room');
+      } catch (err) {
+        handleSocketError('trip:join', err);
+      }
     });
 
     // --- Leave trip room ---
@@ -206,10 +264,34 @@ export function setupSocketHandlers(io: SocketIOServer, prisma: PrismaClient, re
       try {
         const { tripId, status } = data;
 
+        // Security (audit 2026-09-16 A1): previously ANY authenticated
+        // socket could set ANY trip to ANY status (bypassing PIN-start and
+        // payment). Now: driver-owned trips only, ARRIVED-only transitions.
+        if (role !== 'DRIVER' || !(SOCKET_ALLOWED_TRIP_STATUSES as readonly string[]).includes(status)) {
+          logger.warn({ userId, role, tripId, status }, 'trip:status refused — role/status not permitted');
+          socket.emit('trip:error', { event: 'trip:status', error: 'FORBIDDEN' });
+          return;
+        }
+        const driverProfileId = socket.data.driverProfileId as string | null;
+        const trip = await prisma.trip.findUnique({
+          where: { id: tripId },
+          select: { driverId: true, status: true },
+        });
+        if (!trip || driverProfileId == null || trip.driverId !== driverProfileId) {
+          logger.warn({ userId, tripId }, 'trip:status refused — not the trip driver');
+          socket.emit('trip:error', { event: 'trip:status', error: 'FORBIDDEN' });
+          return;
+        }
+        if (status === 'ARRIVED' && trip.status !== 'MATCHED' && trip.status !== 'DRIVER_ARRIVING') {
+          logger.warn({ userId, tripId, current: trip.status }, 'trip:status refused — illegal ARRIVED transition');
+          socket.emit('trip:error', { event: 'trip:status', error: 'INVALID_STATE' });
+          return;
+        }
+
         // Update trip
         await prisma.trip.update({
           where: { id: tripId },
-          data: { status: status as any },
+          data: { status: status as 'ARRIVED', driverArrivedAt: new Date() },
         });
 
         // Notify all trip participants
@@ -238,6 +320,24 @@ export function setupSocketHandlers(io: SocketIOServer, prisma: PrismaClient, re
 
         if (!conversation) return;
 
+        // Security (audit 2026-09-16 A3): mirror the REST participant guard
+        // (messaging.routes.ts) — only the rider or the assigned driver may
+        // post into the trip's conversation.
+        const trip = await prisma.trip.findUnique({
+          where: { id: tripId },
+          select: { riderId: true, driverId: true },
+        });
+        const driverProfileId = socket.data.driverProfileId as string | null;
+        const isParticipant =
+          !!trip &&
+          (trip.riderId === userId ||
+            (trip.driverId != null && driverProfileId === trip.driverId));
+        if (!isParticipant) {
+          logger.warn({ userId, role, tripId }, 'message:send refused — not a participant');
+          socket.emit('trip:error', { event: 'message:send', error: 'FORBIDDEN' });
+          return;
+        }
+
         const message = await prisma.message.create({
           data: {
             conversationId: conversation.id,
@@ -260,21 +360,58 @@ export function setupSocketHandlers(io: SocketIOServer, prisma: PrismaClient, re
     });
 
     // --- Disconnect ---
+    // Grace period: don't immediately mark driver OFFLINE on socket disconnect.
+    // Mobile networks drop sockets frequently (backgrounding, tunnel switch).
+    // Only mark OFFLINE if no reconnect within 10s AND no active trip.
     socket.on('disconnect', async () => {
       try {
         logger.info({ userId, socketId: socket.id }, 'Client disconnected');
 
-        // If driver, remove from Redis geo set
+        // If driver, schedule deferred OFFLINE transition (cancelled if they reconnect)
         if (role === 'DRIVER') {
-          await redis.zrem('drivers:locations', userId);
-          await prisma.driverProfile.updateMany({
-            where: { userId },
-            data: { status: 'OFFLINE' },
-          });
-          socket.to('role:DISPATCHER').emit('driver:status', {
-            driverId: userId,
-            status: 'OFFLINE',
-          });
+          const GRACE_MS = 10_000;
+          // Supersede any older pending transition for this user (e.g. a
+          // previous disconnect whose timer is still armed).
+          const stale = pendingOffline.get(userId);
+          if (stale) clearTimeout(stale.timer);
+
+          const timer = setTimeout(async () => {
+            try {
+              // Only proceed if this entry is still current (a reconnect
+              // deletes it — see the connection handler above).
+              const current = pendingOffline.get(userId);
+              if (current?.timer !== timer) return;
+              pendingOffline.delete(userId);
+
+              // Check if driver has an active trip — don't offline mid-trip
+              const activeTrip = await prisma.trip.findFirst({
+                where: {
+                  driverId: socket.data.driverProfileId,
+                  status: { in: ['MATCHED', 'DRIVER_ARRIVING', 'ARRIVED', 'IN_PROGRESS'] },
+                },
+              });
+
+              if (activeTrip) {
+                logger.info({ userId, tripId: activeTrip.id }, 'Driver disconnected but has active trip — keeping ONLINE');
+                return;
+              }
+
+              // No active trip and grace period elapsed — mark OFFLINE
+              await redis.zrem('drivers:locations', userId);
+              await prisma.driverProfile.updateMany({
+                where: { userId },
+                data: { status: 'OFFLINE' },
+              });
+              socket.to('role:DISPATCHER').emit('driver:status', {
+                driverId: userId,
+                status: 'OFFLINE',
+              });
+              logger.info({ userId }, 'Driver marked OFFLINE after disconnect grace period');
+            } catch (err) {
+              logger.error({ userId, err: (err as Error).message }, 'Deferred OFFLINE failed');
+            }
+          }, GRACE_MS);
+          pendingOffline.set(userId, { timer });
         }
       } catch (err) {
         logger.error({ userId, err: (err as Error).message }, 'disconnect cleanup failed');

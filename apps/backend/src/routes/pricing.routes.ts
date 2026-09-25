@@ -8,14 +8,20 @@
 
 import type { FastifyInstance, FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
-import { calculateFareEstimate } from '../services/pricing.service';
-import { validatePromo } from '../services/promotions.service';
+import { calculateFareEstimate, sumLegDistanceMeters, estimateDurationSec, MAX_TRIP_STOPS } from '../services/pricing.service.js';
+import { validatePromo } from '../services/promotions.service.js';
+
+const tripStopSchema = z.object({
+  lat: z.number().min(-90).max(90),
+  lng: z.number().min(-180).max(180),
+});
 
 const fareEstimateSchema = z.object({
   pickupLat: z.number().min(-90).max(90),
   pickupLng: z.number().min(-180).max(180),
   destinationLat: z.number().min(-90).max(90),
   destinationLng: z.number().min(-180).max(180),
+  stops: z.array(tripStopSchema).optional(),
   vehicleType: z.enum(['ECONOMY', 'COMFORT', 'PREMIUM', 'XL', 'LUX', 'BIKE']).default('ECONOMY'),
   riderTripCount: z.number().int().min(0).optional(),
   promoCode: z.string().optional(),
@@ -50,7 +56,28 @@ export const pricingRoutes: FastifyPluginAsync = async (fastify: FastifyInstance
       return reply.status(400).send({ error: 'VALIDATION_ERROR', details: parseResult.error.flatten() });
     }
 
-    const result = await calculateFareEstimate(prisma, { ...parseResult.data, redis });
+    const stops = parseResult.data.stops ?? [];
+    if (stops.length > MAX_TRIP_STOPS) {
+      return reply.status(422).send({ error: 'TOO_MANY_STOPS', message: `At most ${MAX_TRIP_STOPS} intermediate stops allowed` });
+    }
+    const legDistanceMeters = stops.length > 0
+      ? sumLegDistanceMeters([
+        { lat: parseResult.data.pickupLat, lng: parseResult.data.pickupLng },
+        ...stops.map((s) => ({ lat: s.lat, lng: s.lng })),
+        { lat: parseResult.data.destinationLat, lng: parseResult.data.destinationLng },
+      ])
+      : undefined;
+
+    const result = await calculateFareEstimate(prisma, {
+      ...parseResult.data,
+      redis,
+      ...(legDistanceMeters !== undefined
+        ? {
+          distanceMetersOverride: Math.round(legDistanceMeters),
+          estimatedDurationSecOverride: estimateDurationSec(legDistanceMeters),
+        }
+        : {}),
+    });
     return reply.send(result);
   });
 

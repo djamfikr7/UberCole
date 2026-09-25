@@ -92,9 +92,23 @@ export async function evaluateSuspension(
     reasons.push(`Rating ${driver.ratingAvg.toFixed(2)} below threshold ${LOW_RATING_THRESHOLD}`);
   }
 
-  // Check unconfirmed payments
-  if (driver.unconfirmedPayments >= UNCONFIRMED_PAYMENT_SUSPENSION_THRESHOLD) {
-    reasons.push(`${driver.unconfirmedPayments} unconfirmed cash payments (threshold: ${UNCONFIRMED_PAYMENT_SUSPENSION_THRESHOLD})`);
+  // Unconfirmed cash payments — count from the ledger, not the cached counter.
+  // The persisted `unconfirmedPayments` field drifts (incremented at trip
+  // completion, decremented at confirm, never recomputed), which produced
+  // false-positive suspensions of drivers who had confirmed recent payments
+  // (live-device audit 2026-09-25). The authoritative value is the number of
+  // CASH payments still PENDING for this driver's trips.
+  const liveUnconfirmed = await prisma.payment.count({
+    where: { method: 'CASH', status: 'PENDING', trip: { driverId: driverProfileId } },
+  });
+  if (liveUnconfirmed !== driver.unconfirmedPayments) {
+    await prisma.driverProfile.update({
+      where: { id: driverProfileId },
+      data: { unconfirmedPayments: liveUnconfirmed },
+    });
+  }
+  if (liveUnconfirmed >= UNCONFIRMED_PAYMENT_SUSPENSION_THRESHOLD) {
+    reasons.push(`${liveUnconfirmed} unconfirmed cash payments (threshold: ${UNCONFIRMED_PAYMENT_SUSPENSION_THRESHOLD})`);
   }
 
   // Check complaints

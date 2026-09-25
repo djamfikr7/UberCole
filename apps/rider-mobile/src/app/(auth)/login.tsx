@@ -6,7 +6,7 @@
  * On success the splash redirect handles navigation.
  */
 
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import {
   View,
   Text,
@@ -21,15 +21,34 @@ import { Link, useRouter } from 'expo-router';
 import { useAuthStore } from '../../lib/auth';
 
 export default function LoginScreen() {
-  // Demo credentials pre-seeded for ease of development and debugging
-  // (matches the seeded rider account; see wiki/Contributing).
-  const [identifier, setIdentifier] = useState('rider@ubercole.test');
-  const [password, setPassword] = useState('rider12345');
+  // Inputs are pre-filled with the seeded demo credentials from .env so the
+  // user can sign in immediately. Production builds would start empty.
+  // See apps/backend/prisma/seed.ts for the canonical demo accounts.
+  const [identifier, setIdentifier] = useState(
+    process.env.EXPO_PUBLIC_DEMO_IDENTIFIER || 'rider@ubercole.test'
+  );
+  const [password, setPassword] = useState(
+    process.env.EXPO_PUBLIC_DEMO_PASSWORD || 'rider12345'
+  );
   const login = useAuthStore((s) => s.login);
   const isAuthenticating = useAuthStore((s) => s.isAuthenticating);
   const error = useAuthStore((s) => s.error);
   const clearError = useAuthStore((s) => s.clearError);
   const router = useRouter();
+
+  // DEV auto-login for on-device testing (remove after demo).
+  useEffect(() => {
+    if (!__DEV__) return undefined;
+    const t = setTimeout(async () => {
+      const identifier = process.env.EXPO_PUBLIC_DEMO_IDENTIFIER || 'rider@ubercole.test';
+      const pass = process.env.EXPO_PUBLIC_DEMO_PASSWORD || 'rider12345';
+      const isEmail = identifier.includes('@');
+      const payload = isEmail ? { email: identifier, password: pass } : { phone: identifier, password: pass };
+      const ok = await login(payload);
+      if (ok) router.replace('/(tabs)/home');
+    }, 1500);
+    return () => clearTimeout(t);
+  }, []);
 
   // Detect if identifier looks like email (has @) or phone (digits)
   const isEmail = identifier.includes('@');

@@ -50,6 +50,7 @@ interface SummaryTrip {
   paymentStatus: string;
   riderRating: number | null;
   completedAt: string | null;
+  cancelledAt?: string | null;
   requestedAt: string;
   driver: {
     id: string;
@@ -124,7 +125,7 @@ export default function TripSummaryScreen() {
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
   const [routeCoords, setRouteCoords] = useState<LatLng[]>([]);
-  const [note, setNote] = useState('');
+  const [showReceipt, setShowReceipt] = useState(false);
 
   // Fetch the trip.
   useEffect(() => {
@@ -251,14 +252,25 @@ export default function TripSummaryScreen() {
         </View>
 
         <View className="px-lg pt-lg">
-          {/* Completed banner */}
-          <View className="flex-row items-center bg-brand-secondary/10 rounded-lg px-lg py-md mb-lg">
-            <Ionicons name="checkmark-circle" size={22} color="#10B981" />
-            <View className="ml-md flex-1">
-              <Text className="text-button text-text-primary">{t('trip.completed')}</Text>
-              <Text className="text-caption text-text-secondary">{fmtDate(trip.completedAt ?? trip.requestedAt)}</Text>
+          {/* Status banner: completed only for completed trips (audit D3 —
+              a cancelled trip opened from history showed a green success card) */}
+          {trip.status === 'COMPLETED' ? (
+            <View className="flex-row items-center bg-brand-secondary/10 rounded-lg px-lg py-md mb-lg">
+              <Ionicons name="checkmark-circle" size={22} color="#10B981" />
+              <View className="ml-md flex-1">
+                <Text className="text-button text-text-primary">{t('trip.completed')}</Text>
+                <Text className="text-caption text-text-secondary">{fmtDate(trip.completedAt ?? trip.requestedAt)}</Text>
+              </View>
             </View>
-          </View>
+          ) : (
+            <View className="flex-row items-center bg-surface-card rounded-lg px-lg py-md mb-lg border border-border">
+              <Ionicons name="information-circle" size={22} color="#64748B" />
+              <View className="ml-md flex-1">
+                <Text className="text-button text-text-primary">{String(trip.status).replace(/_/g, ' ')}</Text>
+                <Text className="text-caption text-text-secondary">{fmtDate(trip.cancelledAt ?? trip.requestedAt)}</Text>
+              </View>
+            </View>
+          )}
 
           {/* Route */}
           <View className="bg-surface-card rounded-lg p-lg border border-border mb-md">
@@ -313,17 +325,30 @@ export default function TripSummaryScreen() {
             </View>
           </View>
 
-          {/* Download receipt */}
+          {/* In-app receipt (built from the trip data on this screen) */}
           <TouchableOpacity
             className="flex-row items-center justify-center py-md mb-lg"
-            onPress={() => setNote('A receipt was sent to your email')}
+            onPress={() => setShowReceipt((v) => !v)}
           >
             <Ionicons name="download-outline" size={18} color="#0EA5E9" />
             <Text className="text-button text-brand-primary ml-sm">{t('trip.downloadReceipt')}</Text>
           </TouchableOpacity>
 
-          {note !== '' && (
-            <Text className="text-caption text-brand-secondary text-center mb-md">{note}</Text>
+          {showReceipt && (
+            <View className="bg-surface-card rounded-lg p-lg border border-border mb-md">
+              <Text className="text-overline text-text-tertiary mb-md">RECEIPT</Text>
+              <FareRow label="Trip" value={trip.id} />
+              <FareRow label="Date" value={fmtDate(trip.completedAt ?? trip.requestedAt)} />
+              <FareRow label="From" value={trip.pickupAddress} />
+              <FareRow label="To" value={trip.destinationAddress} />
+              <FareRow label="Base fare" value={fmtMoney(base)} />
+              <FareRow label="Distance" value={fmtMoney(distance)} />
+              <FareRow label="Time" value={fmtMoney(time)} />
+              {surge > 0 && <FareRow label="Surge" value={fmtMoney(surge)} />}
+              {discount > 0 && <FareRow label={t('ride.promoDiscount')} value={`-${fmtMoney(discount)}`} accent="#10B981" />}
+              <FareRow label="Total" value={fmtMoney(total)} />
+              <FareRow label="Paid with" value={`${paymentLabel(trip.paymentMethod)} · ${trip.paymentStatus}`} />
+            </View>
           )}
 
           {/* Rating CTA */}

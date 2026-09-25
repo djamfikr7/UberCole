@@ -59,8 +59,7 @@ async function secureDelete(key: string): Promise<void> {
   await SecureStore.deleteItemAsync(key);
 }
 
-const BASE_URL =
-  (process.env as Record<string, string>).EXPO_PUBLIC_API_URL || 'http://localhost:3001';
+const BASE_URL = process.env.EXPO_PUBLIC_API_URL || 'http://localhost:3001';
 
 // ---------------------------------------------------------------------------
 // Helpers

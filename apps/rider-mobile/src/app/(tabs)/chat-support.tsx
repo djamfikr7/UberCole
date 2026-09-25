@@ -252,7 +252,7 @@ export default function ChatSupportScreen() {
               onChangeText={setDraft}
               multiline
             />
-            <TouchableOpacity style={{ paddingHorizontal: 8 }} onPress={() => setError('Attachments are coming soon')}>
+            <TouchableOpacity style={{ paddingHorizontal: 8 }} onPress={() => setError('Attachments are not supported yet (text only)')}>
               <Ionicons name="attach-outline" size={22} color="#94A3B8" />
             </TouchableOpacity>
             <TouchableOpacity

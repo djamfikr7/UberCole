@@ -20,7 +20,8 @@ import {
   ActivityIndicator,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { useI18n } from '@ubercole/shared';
+import { formatCurrency, useI18n } from '@ubercole/shared';
+import type { Locale } from '@ubercole/shared';
 import { apiRequest } from '../../lib/api-client';
 
 // ---------------------------------------------------------------------------
@@ -52,12 +53,12 @@ interface PromoCard {
 // Helpers
 // ---------------------------------------------------------------------------
 
-function discountLabel(p: PromoCard): string {
+function discountLabel(p: PromoCard, locale: Locale): string {
   switch (p.type) {
     case 'PERCENTAGE':
       return `${p.value}% OFF`;
     case 'FIXED':
-      return `$${Number(p.value).toFixed(2)} OFF`;
+      return `${formatCurrency(p.value, locale)} OFF`;
     case 'FREE_RIDE':
       return 'FREE RIDE';
     default:
@@ -78,7 +79,7 @@ function fmtExpiry(iso: string): string {
 // ---------------------------------------------------------------------------
 
 export default function PromotionsScreen() {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [code, setCode] = useState('');
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -146,7 +147,7 @@ export default function PromotionsScreen() {
               className="text-caption font-bold"
               style={{ color: p.active ? '#10B981' : '#94A3B8' }}
             >
-              {discountLabel(p)}
+              {discountLabel(p, locale)}
             </Text>
           </View>
         </View>
@@ -155,7 +156,7 @@ export default function PromotionsScreen() {
         </Text>
         {p.minTripFare !== null && p.minTripFare > 0 && (
           <Text className="text-caption text-text-tertiary mt-xs">
-            Min trip fare ${Number(p.minTripFare).toFixed(2)}
+            Min trip fare {formatCurrency(p.minTripFare, locale)}
           </Text>
         )}
       </View>

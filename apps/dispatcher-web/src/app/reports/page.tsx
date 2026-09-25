@@ -73,7 +73,7 @@ export default function ReportsPage() {
         </div>
         <div className="bg-surface-card rounded-lg p-4 border border-border">
           <p className="text-text-tertiary text-sm">Revenue</p>
-          <p className="text-2xl font-bold mt-1 text-blue-600 dark:text-blue-400">${totals.revenue.toFixed(0)}</p>
+          <p className="text-2xl font-bold mt-1 text-blue-600 dark:text-blue-400">{totals.revenue.toFixed(0)} DZD</p>
         </div>
       </div>
 
@@ -94,8 +94,8 @@ export default function ReportsPage() {
               <td className="p-3 text-green-600 dark:text-green-400">{r.completedTrips}</td>
               <td className="p-3 text-red-600 dark:text-red-400">{r.cancelledTrips}</td>
               <td className="p-3">{Math.round(r.avgWaitSeconds / 60)}m {Math.round(r.avgWaitSeconds % 60)}s</td>
-              <td className="p-3">${r.avgFare.toFixed(2)}</td>
-              <td className="p-3 font-medium">${r.totalRevenue.toFixed(2)}</td>
+              <td className="p-3">{r.avgFare.toFixed(2)} DZD</td>
+              <td className="p-3 font-medium">{r.totalRevenue.toFixed(2)} DZD</td>
               <td className="p-3">{r.activeDrivers}</td>
               <td className="p-3 text-text-tertiary">{r.peakHour}</td>
             </tr>

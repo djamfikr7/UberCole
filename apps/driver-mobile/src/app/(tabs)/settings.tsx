@@ -61,7 +61,7 @@ export default function DriverSettings() {
 
   const support: Item[] = [
     { label: t('support.title'), icon: 'chatbubbles-outline', onPress: () => router.push('/(tabs)/support') },
-    { label: t('driver.emergencyCall'), icon: 'warning-outline', onPress: () => void Linking.openURL('tel:911'), danger: true },
+    { label: t('driver.emergencyCall'), icon: 'warning-outline', onPress: () => void Linking.openURL('tel:17'), danger: true },
   ];
 
   return (

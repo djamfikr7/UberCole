@@ -23,10 +23,11 @@ interface Order {
   merchant?: { id: string; name: string; kind?: string } | null;
 }
 
-const STATUSES = ['ALL', 'CREATED', 'CONFIRMED', 'DELIVERED', 'CANCELLED'];
+const STATUSES = ['ALL', 'CREATED', 'CONFIRMED', 'READY', 'DELIVERED', 'CANCELLED'];
 const STATUS_COLORS: Record<string, string> = {
   CREATED: '#F59E0B',
   CONFIRMED: '#0EA5E9',
+  READY: '#8B5CF6',
   DELIVERED: '#10B981',
   CANCELLED: '#EF4444',
 };
@@ -107,7 +108,7 @@ export default function OrdersScreen() {
                 </Text>
               </View>
               <Text className="text-caption font-semibold" style={{ color: STATUS_COLORS[o.status] ?? '#64748B' }}>
-                {t(`order.status.${o.status}`)}
+                {t(`order.status.${o.status}`, o.status)}
               </Text>
             </View>
             <View className="flex-row justify-between items-center mt-xs">

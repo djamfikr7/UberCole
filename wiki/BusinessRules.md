@@ -1,7 +1,7 @@
 ---
 title: Business Rules
 status: implemented
-last_updated: 2026-07-25
+last_updated: 2026-08-25
 ---
 
 # Business Rules
@@ -14,13 +14,16 @@ Core business logic rules governing the platform. All implementation MUST confor
 
 ### Base Fare Structure
 
+> All monetary values in this document are Algerian Dinar (DZD / DA),
+> matching the `DZD` currency in `pricing.service.ts` and the Algeria-first verticals.
+
 | Component | Description | Example |
 |-----------|-------------|---------|
-| Base Fare | Fixed starting amount | $1.50 |
-| Distance Rate | Per kilometer | $0.85/km |
-| Time Rate | Per minute spent on trip | $0.18/min |
-| Booking Fee | Fixed fee per trip | $1.00 |
-| Minimum Fare | Floor price | $3.00 |
+| Base Fare | Fixed starting amount | DA 1.50 |
+| Distance Rate | Per kilometer | DA 0.85/km |
+| Time Rate | Per minute spent on trip | DA 0.18/min |
+| Booking Fee | Fixed fee per trip | DA 1.00 |
+| Minimum Fare | Floor price | DA 3.00 |
 | Surge Multiplier | Demand-based multiplier | 1.0x – 3.0x |
 
 **MVP Formula:** `Fare = (Base + Distancekm×DistanceRate + TimeMin×TimeRate) × Surge × (1 - PromoDiscount)`
@@ -29,12 +32,12 @@ Core business logic rules governing the platform. All implementation MUST confor
 
 | Class | Base | Per km | Per min | Min Fare |
 |-------|------|--------|---------|----------|
-| Economy | $1.50 | $0.85 | $0.18 | $3.00 |
-| Comfort | $2.00 | $1.10 | $0.25 | $4.00 |
-| Premium | $3.00 | $1.75 | $0.45 | $6.00 |
-| XL | $2.50 | $1.45 | $0.30 | $5.00 |
-| Lux | $5.00 | $2.50 | $0.75 | $10.00 |
-| Bike | $1.00 | $0.40 | $0.10 | $2.00 |
+| Economy | DA 1.50 | DA 0.85 | DA 0.18 | DA 3.00 |
+| Comfort | DA 2.00 | DA 1.10 | DA 0.25 | DA 4.00 |
+| Premium | DA 3.00 | DA 1.75 | DA 0.45 | DA 6.00 |
+| XL | DA 2.50 | DA 1.45 | DA 0.30 | DA 5.00 |
+| Lux | DA 5.00 | DA 2.50 | DA 0.75 | DA 10.00 |
+| Bike | DA 1.00 | DA 0.40 | DA 0.10 | DA 2.00 |
 
 ### Surge Rules
 
@@ -49,7 +52,7 @@ Core business logic rules governing the platform. All implementation MUST confor
 | Cancelled By | Within 2 min | Within 5 min | After 5 min |
 |--------------|--------------|--------------|-------------|
 | Rider | Free | 50% driver cancel fee | Full driver cancel fee |
-| Driver | Full refund to rider | Full refund to rider | Full refund to rider + $5 credit |
+| Driver | Full refund to rider | Full refund to rider | Full refund to rider + DA 5 credit |
 | System (no driver) | Full refund | Full refund | Full refund |
 
 ## Trip Status State Machine
@@ -99,8 +102,8 @@ Each transition is logged with timestamp for analytics.
 | Type | Behavior |
 |------|----------|
 | Percentage | X% off fare, capped at promo's `maxDiscount` |
-| Fixed | Flat $$ off fare |
-| Free Ride | First trip free (capped at $10) |
+| Fixed | Flat DA amount off fare |
+| Free Ride | First trip free (capped at DA 10) |
 
 - One promo per trip
 - Promo code is locked once validated, not after trip completion
@@ -110,8 +113,8 @@ Each transition is logged with timestamp for analytics.
 ## Wallet Rules
 
 - Wallet top-ups are cash-based and require reconciliation: a rider creates a top-up **request** (PENDING), pays an agent/platform in cash, and the balance is credited only after an admin confirms receipt (`POST /admin/wallet-topups/:id/confirm`). Balance is **never minted without confirmation**.
-- Top-up requests are capped at $500 each (CASH method only); admins may confirm or reject pending requests (rejections record a reason and never change the balance)
-- Drivers can withdraw any amount above $0 after trip payout settles
+- Top-up requests are capped at DA 500 each (CASH method only); admins may confirm or reject pending requests (rejections record a reason and never change the balance)
+- Drivers can withdraw any amount above DA 0 after trip payout settles
 - T+7 days: driver earnings available for withdrawal
 - Negative balance on driver wallet blocks new trips until payoff
 - Driver earns **75%** of `fareFinal`; platform retains **25%**
@@ -123,7 +126,7 @@ Each transition is logged with timestamp for analytics.
 - Driver MUST confirm cash receipt via app (`POST /payments/:tripId/confirm`)
 - Confirmation credits driver wallet with 75% of fare atomically
 - Late confirmations (>24h after trip completion) are tracked for performance scoring
-- 5+ unconfirmed payments triggers automatic suspension review
+- **15+ unconfirmed payments triggers automatic suspension review** (raised from 5 on 2026-08-25 to accommodate high-volume cash testing and production use)
 - Wallet payments require sufficient rider balance (rejected otherwise)
 - Payment creation is idempotent (duplicate charges rejected with 422)
 - Refunds reverse both rider charge and driver earning atomically
@@ -135,11 +138,16 @@ Each transition is logged with timestamp for analytics.
 
 | Condition | Threshold | Action |
 |-----------|-----------|--------|
-| Low average rating | < 3.0 | Temporary suspension (7 days) |
-| Unconfirmed cash payments | ≥ 5 | Temporary suspension (7 days) |
-| Rider complaints | ≥ 10 | Temporary suspension (7 days) |
-| Cancellation rate (30d) | > 40% | Temporary suspension (7 days) |
+| Low average rating | < 3.0 (over 10+ trips) | Temporary suspension (7 days) |
+| Unconfirmed cash payments | **≥ 15** (updated 2026-08-25) | Temporary suspension (7 days) |
+| Rider complaints | ≥ 10 (in 30 days) | Temporary suspension (7 days) |
+| Cancellation rate (30d) | > 40% (over 20+ trips) | Temporary suspension (7 days) |
 | 3rd temporary suspension | cumulative | **Escalation to permanent** |
+
+**Notes:**
+- Unconfirmed payment threshold raised from 5 → 15 on 2026-08-25 to reduce false positives during intensive testing and accommodate real-world cash payment workflows
+- Rating and cancellation thresholds require minimum trip counts for statistical significance
+- All thresholds are configurable in `payments.service.ts`
 
 ### Suspension Behavior
 

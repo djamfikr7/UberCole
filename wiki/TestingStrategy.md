@@ -1,7 +1,7 @@
 ---
 title: Testing Strategy
 status: implemented
-last_updated: 2026-07-25
+last_updated: 2026-08-25
 ---
 
 # Testing Strategy
@@ -58,10 +58,43 @@ Test pyramid + automation. Every PR must ship with tests; coverage gates in CI.
 | Backend | Supertest + Vitest |
 | Web (admin, dispatcher) | Playwright |
 | Mobile (rider, driver) | Detox |
+| **Mobile (ADB, 2026-08-25)** | **Android Debug Bridge for physical device/emulator testing** |
 | **Multi-Agent API** | **Custom harness (`tests/e2e/run-e2e.ts`)** |
 | **All-in-one journey + stress** | **`tests/e2e/all-in-one-e2e.ts` — 59/59 checks** |
 
 E2E runs on merge to main (and scheduled nightly).
+
+### Mobile App Testing via ADB (2026-08-25)
+
+Physical Android devices and emulators are tested using Android Debug Bridge (ADB):
+
+**Setup:**
+```bash
+# Enable USB debugging on device
+# Connect via USB or WiFi
+adb devices  # Verify device is connected
+
+# Install APK
+adb install apps/rider-mobile/android/app/build/outputs/apk/debug/app-debug.apk
+
+# View logs
+adb logcat -s ReactNativeJS:V ReactNative:V
+
+# Capture screenshots
+adb exec-out screencap -p > screen.png
+```
+
+**Testing workflow:**
+1. Start Metro bundler: `npm run dev -w @ubercole/rider-mobile`
+2. Connect device/emulator via ADB
+3. Install and launch app
+4. Monitor logs for errors and state transitions
+5. Verify real-time features (Socket.IO location updates, trip status changes)
+
+**Log files:** Stored in `.tmp/` directory:
+- `rider-mobile-metro.log` — Metro bundler output
+- `driver-mobile-metro.log` — Metro bundler output
+- `rider-live.log` — Live rider app logs
 
 ### All-in-One E2E (2026-08-09, 59/59)
 

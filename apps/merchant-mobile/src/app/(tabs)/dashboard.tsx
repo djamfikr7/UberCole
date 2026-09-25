@@ -12,6 +12,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   RefreshControl,
   ScrollView,
   Text,
@@ -42,10 +43,11 @@ interface Merchant {
   status: string;
 }
 
-const STATUSES = ['ALL', 'CREATED', 'CONFIRMED', 'DELIVERED', 'CANCELLED'];
+const STATUSES = ['ALL', 'CREATED', 'CONFIRMED', 'READY', 'DELIVERED', 'CANCELLED'];
 const STATUS_COLORS: Record<string, string> = {
   CREATED: '#F59E0B',
   CONFIRMED: '#0EA5E9',
+  READY: '#8B5CF6',
   DELIVERED: '#10B981',
   CANCELLED: '#EF4444',
 };
@@ -56,6 +58,8 @@ export default function MerchantDashboard() {
   const [onboarding, setOnboarding] = useState<{ name: string; kind: 'RESTAURANT' | 'GROCERY' } | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [cancellingId, setCancellingId] = useState<string | null>(null);
+  const [fulfilId, setFulfilId] = useState<string | null>(null);
 
   // ── Merchant profile (404 → show onboarding) ──────────────────────
   const merchantQuery = useQuery({
@@ -71,7 +75,7 @@ export default function MerchantDashboard() {
   const statsQuery = useQuery({
     queryKey: ['merchant', 'stats'],
     queryFn: async () => {
-      const res = await apiRequest<{ stats: { todayOrders: number; todayRevenue: number; pending: number; open: number } }>('/merchants/me/stats');
+      const res = await apiRequest<{ stats: { todayOrders: number; todayRevenue: number; todayNet?: number; pending: number; open: number } }>('/merchants/me/stats');
       return res.ok ? res.data.stats : null;
     },
     enabled: merchantQuery.data !== null,
@@ -104,6 +108,19 @@ export default function MerchantDashboard() {
       await merchantQuery.refetch();
     } else {
       setError(res.error ?? 'Registration failed');
+    }
+  };
+
+  // ── Fulfillment: accept (CREATED→CONFIRMED) / ready (CONFIRMED→READY) ──
+  const fulfilOrder = async (orderId: string, action: 'accept' | 'ready') => {
+    setFulfilId(orderId);
+    setError(null);
+    try {
+      const res = await apiRequest(`/merchants/me/orders/${orderId}/${action}`, { method: 'POST' });
+      if (res.ok) void ordersQuery.refetch();
+      else setError(res.error ?? `${action} failed`);
+    } finally {
+      setFulfilId(null);
     }
   };
 
@@ -168,23 +185,25 @@ export default function MerchantDashboard() {
         </View>
       </View>
 
-      {/* Stats */}
+      {/* Stats — labels say what the backend actually counts (audit C9):
+          orders since midnight, net-of-commission take-home, open-order count */}
       <View className="flex-row gap-md mb-lg">
         <View className="flex-1 bg-surface-card rounded-xl border border-border p-md">
           <Text className="text-heading2 text-text-primary">{statsQuery.data?.todayOrders ?? '—'}</Text>
-          <Text className="text-caption text-text-tertiary mt-xs">{t('order.status.CREATED')} (24h)</Text>
+          <Text className="text-caption text-text-tertiary mt-xs">Orders today</Text>
         </View>
         <View className="flex-1 bg-surface-card rounded-xl border border-border p-md">
-          <Text className="text-heading2 text-text-primary">{formatCurrency(statsQuery.data?.todayRevenue ?? 0)}</Text>
-          <Text className="text-caption text-text-tertiary mt-xs">{t('order.total')}</Text>
+          <Text className="text-heading2 text-text-primary">{formatCurrency(statsQuery.data?.todayNet ?? statsQuery.data?.todayRevenue ?? 0)}</Text>
+          <Text className="text-caption text-text-tertiary mt-xs">Net earnings</Text>
         </View>
         <View className="flex-1 bg-surface-card rounded-xl border border-border p-md">
           <Text className="text-heading2 text-text-primary">{statsQuery.data?.pending ?? '—'}</Text>
-          <Text className="text-caption text-text-tertiary mt-xs">{t('merchant.slots')}</Text>
+          <Text className="text-caption text-text-tertiary mt-xs">Open orders</Text>
         </View>
       </View>
 
       {/* Status filter chips */}
+      {error !== null && <Text className="text-bodySmall text-brand-danger mb-sm">{error}</Text>}
       <ScrollView horizontal showsHorizontalScrollIndicator={false} className="mb-md">
         <View className="flex-row gap-sm">
           {STATUSES.map((s) => (
@@ -214,7 +233,7 @@ export default function MerchantDashboard() {
                 {formatDate(o.createdAt)} {formatTime(o.createdAt)}
               </Text>
               <Text className="text-caption font-semibold" style={{ color: STATUS_COLORS[o.status] ?? '#64748B' }}>
-                {t(`order.status.${o.status}`)}
+                {t(`order.status.${o.status}`, o.status)}
               </Text>
             </View>
             {o.items.map((it) => (
@@ -231,6 +250,74 @@ export default function MerchantDashboard() {
               <Text className="text-body font-semibold text-text-primary">{t('order.total')}</Text>
               <Text className="text-body font-semibold text-brand-primary">{formatCurrency(Number(o.total))}</Text>
             </View>
+            {(o.status === 'CREATED' || o.status === 'CONFIRMED') && (
+              <View className="flex-row gap-sm mt-sm">
+                {o.status === 'CREATED' && (
+                  <TouchableOpacity
+                    className="flex-1 rounded-lg bg-brand-primary py-sm items-center"
+                    disabled={fulfilId === o.id}
+                    onPress={() => void fulfilOrder(o.id, 'accept')}
+                  >
+                    {fulfilId === o.id ? (
+                      <ActivityIndicator color="#FFFFFF" />
+                    ) : (
+                      <Text className="text-bodySmall font-semibold text-text-inverse">{t('merchant.accept', 'Accept')}</Text>
+                    )}
+                  </TouchableOpacity>
+                )}
+                {o.status === 'CONFIRMED' && (
+                  <TouchableOpacity
+                    className="flex-1 rounded-lg bg-brand-secondary py-sm items-center"
+                    disabled={fulfilId === o.id}
+                    onPress={() => void fulfilOrder(o.id, 'ready')}
+                  >
+                    {fulfilId === o.id ? (
+                      <ActivityIndicator color="#FFFFFF" />
+                    ) : (
+                      <Text className="text-bodySmall font-semibold text-text-inverse">{t('merchant.markReady', 'Mark ready')}</Text>
+                    )}
+                  </TouchableOpacity>
+                )}
+              </View>
+            )}
+            {(o.status === 'CREATED' || o.status === 'CONFIRMED') && (
+              <TouchableOpacity
+                className="mt-sm rounded-lg border border-border py-sm items-center"
+                disabled={cancellingId === o.id}
+                onPress={() => {
+                  Alert.alert(
+                    t('common.confirm'),
+                    `#${o.id.slice(-8)} · ${formatCurrency(Number(o.total))}`,
+                    [
+                      { text: t('common.cancel'), style: 'cancel' },
+                      {
+                        text: t('common.confirm'),
+                        style: 'destructive',
+                        onPress: () => {
+                          void (async () => {
+                            setCancellingId(o.id);
+                            setError(null);
+                            try {
+                              const res = await apiRequest(`/merchants/me/orders/${o.id}/cancel`, { method: 'POST' });
+                              if (res.ok) void ordersQuery.refetch();
+                              else setError(res.error ?? 'Cancel failed');
+                            } finally {
+                              setCancellingId(null);
+                            }
+                          })();
+                        },
+                      },
+                    ],
+                  );
+                }}
+              >
+                {cancellingId === o.id ? (
+                  <ActivityIndicator color="#EF4444" />
+                ) : (
+                  <Text className="text-bodySmall text-brand-danger">{t('common.cancel')}</Text>
+                )}
+              </TouchableOpacity>
+            )}
             {o.pickupWindow && (
               <Text className="text-caption text-text-tertiary mt-xs">
                 {t('order.pickupWindow')}: {formatTime(o.pickupWindow.start ?? '')}

@@ -4,6 +4,7 @@
  * List pending/confirmed/rejected payouts; confirm (debits wallet) or reject with reason.
  */
 import { useEffect, useState } from 'react';
+import { api } from '@/lib/api-client';
 
 interface Payout {
   id: string;
@@ -18,7 +19,6 @@ interface Payout {
   user?: { fullName?: string | null; email?: string | null; phone?: string | null } | null;
 }
 
-const auth = () => ({ Authorization: `Bearer ${localStorage.getItem('accessToken')}` });
 
 const statusColor: Record<string, string> = {
   PENDING: 'bg-yellow-100 text-yellow-700',
@@ -37,8 +37,7 @@ export default function PayoutsPage() {
     setLoading(true);
     const params = new URLSearchParams();
     if (filter !== 'ALL') params.set('status', filter);
-    fetch(`/api/v1/admin/payouts?${params}`, { headers: auth() })
-      .then(r => r.json())
+    api.get<{ payouts: Payout[] }>(`/api/v1/admin/payouts?${params}`)
       .then(d => { setPayouts(d.payouts ?? []); setLoading(false); })
       .catch(() => setLoading(false));
   }, [filter]);
@@ -46,16 +45,19 @@ export default function PayoutsPage() {
   const act = async (id: string, action: 'confirm' | 'reject', reason?: string) => {
     setBusyId(id);
     setMsg(null);
-    const res = await fetch(`/api/v1/admin/payouts/${id}/${action}`, {
-      method: 'POST',
-      headers: { ...auth(), 'Content-Type': 'application/json' },
-      body: JSON.stringify(action === 'reject' ? { reason } : {}),
-    }).then(r => r.json());
-    if (res.confirmed || res.payout) {
-      setMsg(action === 'confirm' ? 'Payout confirmed — wallet debited' : 'Payout rejected');
-      setPayouts(prev => prev.filter(p => p.id !== id));
-    } else {
-      setMsg(res.message ?? `Failed to ${action} payout`);
+    try {
+      const res = await api.post<{ confirmed?: boolean; payout?: unknown; message?: string }>(
+        `/api/v1/admin/payouts/${id}/${action}`,
+        action === 'reject' ? { reason } : {},
+      );
+      if (res.confirmed || res.payout) {
+        setMsg(action === 'confirm' ? 'Payout confirmed — wallet debited' : 'Payout rejected');
+        setPayouts(prev => prev.filter(p => p.id !== id));
+      } else {
+        setMsg(res.message ?? `Failed to ${action} payout`);
+      }
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : `Failed to ${action} payout`);
     }
     setBusyId(null);
   };

@@ -18,7 +18,19 @@ import { Ionicons } from '@expo/vector-icons';
 import { useI18n } from '@ubercole/shared';
 import { apiRequest } from '../../lib/api-client';
 
-const DEMO_CENTER = { lat: 36.7538, lng: 3.0588 }; // Algiers demo point
+const SEARCH_CENTER = { lat: 36.7538, lng: 3.0588 }; // Center of the nearby search query below
+
+/** Haversine distance in km between two coordinates. */
+function haversineKm(aLat: number, aLng: number, bLat: number, bLng: number): number {
+  const toRad = (d: number) => (d * Math.PI) / 180;
+  const R = 6371;
+  const dLat = toRad(bLat - aLat);
+  const dLng = toRad(bLng - aLng);
+  const s =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(aLat)) * Math.cos(toRad(bLat)) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+  return 2 * R * Math.asin(Math.sqrt(s));
+}
 
 interface FleetVehicle {
   id: string;
@@ -166,7 +178,9 @@ export default function FleetScreen() {
               </View>
             </View>
             <Text className="text-caption text-text-tertiary mb-md">
-              {v.type} · {Math.abs((v.lat ?? DEMO_CENTER.lat) - 36.7538) < 0.01 ? '< 1 km away' : 'nearby'}
+              {v.lat != null && v.lng != null
+                ? `${v.type} · ${haversineKm(SEARCH_CENTER.lat, SEARCH_CENTER.lng, v.lat, v.lng).toFixed(1)} km away`
+                : v.type}
             </Text>
             <TouchableOpacity
               className="bg-brand-secondary rounded-lg py-md items-center"

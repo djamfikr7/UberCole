@@ -25,7 +25,8 @@ import {
 } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
-import { useI18n } from '@ubercole/shared';
+import { formatCurrency, useI18n } from '@ubercole/shared';
+import type { Locale } from '@ubercole/shared';
 import { apiRequest } from '../../lib/api-client';
 
 // ---------------------------------------------------------------------------
@@ -63,9 +64,9 @@ type Tab = (typeof TABS)[number];
 // Helpers
 // ---------------------------------------------------------------------------
 
-function fmtMoney(v: string | number | null | undefined): string {
+function fmtMoney(v: string | number | null | undefined, locale: Locale): string {
   const n = Number(v ?? 0);
-  return `$${(Number.isFinite(n) ? n : 0).toFixed(2)}`;
+  return formatCurrency(Number.isFinite(n) ? n : 0, locale);
 }
 
 /** Relative timestamp — "2h ago", "1d ago", "3d ago" (matches the template). */
@@ -132,7 +133,7 @@ const STATUS_COLOR: Record<TopUp['status'], string> = {
 // ---------------------------------------------------------------------------
 
 export default function WalletScreen() {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [wallet, setWallet] = useState<Wallet | null>(null);
   const [topUps, setTopUps] = useState<TopUp[]>([]);
   const [loading, setLoading] = useState(true);
@@ -223,7 +224,7 @@ export default function WalletScreen() {
       {/* Balance card */}
       <View className="bg-surface-card rounded-xl p-xl border border-border shadow-sm mb-md">
         <Text className="text-bodySmall text-text-tertiary mb-xs">{t('payment.balance')}</Text>
-        <Text className="text-display text-brand-primary font-bold">{fmtMoney(balance)}</Text>
+        <Text className="text-display text-brand-primary font-bold">{fmtMoney(balance, locale)}</Text>
 
         <TouchableOpacity
           className="bg-brand-secondary rounded-lg py-md items-center mt-lg"
@@ -336,7 +337,7 @@ export default function WalletScreen() {
               </View>
               <Text className={`text-body font-bold ${charge ? 'text-brand-danger' : 'text-brand-secondary'}`}>
                 {charge ? '-' : '+'}
-                {fmtMoney(tx.amount)}
+                {fmtMoney(tx.amount, locale)}
               </Text>
             </View>
           );
@@ -353,7 +354,7 @@ export default function WalletScreen() {
               className="flex-row items-center bg-surface-card rounded-lg p-md mb-sm border border-border"
             >
               <View className="flex-1 pr-sm">
-                <Text className="text-body text-text-primary">{fmtMoney(topUp.amount)}</Text>
+                <Text className="text-body text-text-primary">{fmtMoney(topUp.amount, locale)}</Text>
                 <Text className="text-caption text-text-tertiary mt-xs">
                   {topUp.reference ? `${topUp.reference} · ` : ''}
                   {fmtRel(topUp.createdAt)}

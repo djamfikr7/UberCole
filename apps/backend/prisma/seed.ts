@@ -23,7 +23,7 @@ async function main() {
       role: 'ADMIN',
       isVerified: true,
       emailVerified: true,
-      adminProfile: { create: { permissions: ['all'] } },
+      // NOTE: no adminProfile — dropped by migration 20260811141500 (G8).
     },
   });
   console.log('  ✓ Admin user:', admin.email);

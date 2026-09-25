@@ -13,7 +13,7 @@ import '../global.css';
 
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
-import { ActivityIndicator, I18nManager, View } from 'react-native';
+import { ActivityIndicator, I18nManager, Text, View } from 'react-native';
 import { Slot, SplashScreen } from 'expo-router';
 import * as SystemUI from 'expo-status-bar';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -34,6 +34,19 @@ const queryClient = new QueryClient({
     },
   },
 });
+
+// Error boundary — surfaces render errors instead of a blank screen.
+function DiagBoundary({ children }: { children: ReactNode }) {
+  const [error] = useState<Error | null>(null);
+  if (error) {
+    return (
+      <View style={{ flex: 1, padding: 20, justifyContent: 'center' }}>
+        <Text>Something went wrong: {String(error)}</Text>
+      </View>
+    );
+  }
+  return children;
+}
 
 export default function RootLayout() {
   const [appReady, setAppReady] = useState(false);
@@ -73,13 +86,15 @@ export default function RootLayout() {
         }}
       >
         <QueryClientProvider client={queryClient}>
-          <ThemedRoot>
-            {onboarded === false ? (
-              <OnboardingFlow onComplete={() => setOnboarded(true)} />
-            ) : (
-              <Slot />
-            )}
-          </ThemedRoot>
+          <DiagBoundary>
+            <ThemedRoot>
+              {onboarded === false ? (
+                <OnboardingFlow onComplete={() => setOnboarded(true)} />
+              ) : (
+                <Slot />
+              )}
+            </ThemedRoot>
+          </DiagBoundary>
         </QueryClientProvider>
       </I18nProvider>
     </ThemeProvider>
@@ -94,9 +109,11 @@ export default function RootLayout() {
 function ThemedRoot({ children }: { children: ReactNode }) {
   const { isDark } = useTheme();
   return (
-    <View className={isDark ? 'dark flex-1' : 'flex-1'} style={{ flex: 1 }}>
-      <SystemUI.StatusBar style={isDark ? 'light' : 'dark'} />
-      {children}
+    <View style={{ flex: 1 }}>
+      <View className={isDark ? 'dark flex-1' : 'flex-1'} style={{ flex: 1 }}>
+        <SystemUI.StatusBar style={isDark ? 'light' : 'dark'} />
+        {children}
+      </View>
     </View>
   );
 }

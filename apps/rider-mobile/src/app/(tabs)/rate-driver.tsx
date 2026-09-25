@@ -3,8 +3,8 @@
  *
  * Post-trip driver rating: 5-star score, quick compliment chips and an optional
  * comment. Submits `POST /trips/:id/rate` ({ score, comment }). The compliment
- * chips are folded into the comment text (the API has no separate tags/tip
- * fields — tipping is not yet supported backend-side).
+ * chips are folded into the comment text (the API has no separate tags field).
+ * Done-view offers wallet-funded tipping via `POST /trips/:id/tip` ({ amount }).
  */
 
 import { useEffect, useState } from 'react';
@@ -64,6 +64,12 @@ export default function RateDriverScreen() {
   const [done, setDone] = useState(false);
   const [error, setError] = useState('');
 
+  const [tipAmount, setTipAmount] = useState('');
+  const [tipCustom, setTipCustom] = useState('');
+  const [tipSending, setTipSending] = useState(false);
+  const [tipSent, setTipSent] = useState<number | null>(null);
+  const [tipError, setTipError] = useState('');
+
   useEffect(() => {
     if (!id) {
       setLoading(false);
@@ -120,6 +126,27 @@ export default function RateDriverScreen() {
     }
   };
 
+  const sendTip = async () => {
+    const raw = tipCustom.trim() !== '' ? tipCustom.trim() : tipAmount;
+    const amount = Number(raw);
+    if (!id || tipSending || tipSent !== null) return;
+    if (!Number.isInteger(amount) || amount < 1 || amount > 10000) {
+      setTipError('Enter a whole amount between 1 and 10,000 DZD');
+      return;
+    }
+    setTipSending(true);
+    setTipError('');
+    const res = await apiRequest(`/trips/${id}/tip`, { method: 'POST', body: { amount } });
+    setTipSending(false);
+    if (res.ok) {
+      setTipSent(amount);
+    } else if (res.status === 409) {
+      setTipSent(amount); // already tipped in a previous session — show as sent
+    } else {
+      setTipError(res.error === 'INSUFFICIENT_WALLET_BALANCE' ? 'Insufficient wallet balance for this tip' : (res.error ?? 'Failed to send tip'));
+    }
+  };
+
   if (loading) {
     return (
       <View className="flex-1 items-center justify-center bg-surface-background">
@@ -164,6 +191,94 @@ export default function RateDriverScreen() {
             <Text className="text-bodySmall text-text-secondary text-center mt-sm mb-lg">
               Your rating helps keep UberCole great for everyone.
             </Text>
+            {/* Tip block — chip values mirror backend TIP_CHIPS_DZD in payments.service.ts */}
+            <View className="w-full bg-surface-card rounded-lg p-md mb-lg border border-border">
+              <Text className="text-button text-text-primary text-center mb-sm">
+                Add a tip (100% goes to your driver)
+              </Text>
+              {tipSent !== null ? (
+                <View className="flex-row items-center justify-center">
+                  <Ionicons name="checkmark-circle" size={20} color="#10B981" />
+                  <Text className="text-bodySmall text-text-primary ml-xs">
+                    Tip sent: {tipSent} DZD
+                  </Text>
+                </View>
+              ) : (
+                <>
+                  <View className="flex-row justify-center mb-sm">
+                    {[50, 100, 200].map((chip) => {
+                      const active = tipAmount === String(chip);
+                      return (
+                        <TouchableOpacity
+                          key={chip}
+                          onPress={() => {
+                            setTipAmount(String(chip));
+                            setTipCustom('');
+                          }}
+                          className={`px-md py-sm rounded-full mx-xs border ${
+                            active
+                              ? 'bg-brand-primary border-brand-primary'
+                              : 'bg-surface-background border-border'
+                          }`}
+                        >
+                          <Text
+                            className={`text-bodySmall ${active ? 'text-text-inverse' : 'text-text-secondary'}`}
+                          >
+                            {chip}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+                  <View className="bg-surface-input rounded-lg px-md py-sm mb-sm">
+                    <TextInput
+                      className="text-body text-text-primary text-center"
+                      placeholder="Custom amount (DZD)"
+                      placeholderTextColor="#94A3B8"
+                      value={tipCustom}
+                      onChangeText={(v) => {
+                        setTipCustom(v);
+                        setTipAmount('');
+                      }}
+                      keyboardType="numeric"
+                      maxLength={5}
+                    />
+                  </View>
+                  {tipError !== '' && (
+                    <Text className="text-bodySmall text-brand-danger text-center mb-sm">
+                      {tipError}
+                    </Text>
+                  )}
+                  <TouchableOpacity
+                    className={`rounded-lg py-md items-center ${
+                      tipSending || (tipCustom.trim() === '' && tipAmount === '')
+                        ? 'bg-surface-input'
+                        : 'bg-brand-primary'
+                    }`}
+                    onPress={sendTip}
+                    disabled={
+                      tipSending ||
+                      tipSent !== null ||
+                      (tipCustom.trim() === '' && tipAmount === '')
+                    }
+                  >
+                    {tipSending ? (
+                      <ActivityIndicator size="small" color="#FFFFFF" />
+                    ) : (
+                      <Text
+                        className={`text-button ${
+                          tipCustom.trim() === '' && tipAmount === ''
+                            ? 'text-text-disabled'
+                            : 'text-text-inverse'
+                        }`}
+                      >
+                        Send tip
+                      </Text>
+                    )}
+                  </TouchableOpacity>
+                </>
+              )}
+            </View>
             <TouchableOpacity
               className="bg-brand-primary rounded-lg px-2xl py-md"
               onPress={() => router.replace('/(tabs)/home')}

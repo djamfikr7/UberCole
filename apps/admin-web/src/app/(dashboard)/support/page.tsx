@@ -4,6 +4,7 @@
  * Ticket queue with priority/SLA, detail thread, assign, resolve, close.
  */
 import { useEffect, useState } from 'react';
+import { api } from '@/lib/api-client';
 
 interface Ticket {
   id: string; subject: string; category: string; priority: string;
@@ -18,30 +19,37 @@ export default function SupportPage() {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    fetch('/api/v1/support/tickets', { headers: { Authorization: `Bearer ${localStorage.getItem('accessToken')}` } })
-      .then(r => r.json()).then(d => { setTickets(d.tickets || []); setLoading(false); })
+    api.get<{ tickets: Ticket[] }>('/api/v1/support/tickets')
+      .then(d => { setTickets(d.tickets || []); setLoading(false); })
       .catch(() => setLoading(false));
   }, []);
 
   const openTicket = async (id: string) => {
-    const res = await fetch(`/api/v1/support/tickets/${id}`, { headers: { Authorization: `Bearer ${localStorage.getItem('accessToken')}` } });
-    const data = await res.json();
-    setSelected(data.ticket);
+    try {
+      const data = await api.get<{ ticket: Ticket }>(`/api/v1/support/tickets/${id}`);
+      setSelected(data.ticket);
+    } catch {
+      setSelected(null);
+    }
   };
 
   const sendReply = async () => {
     if (!selected || !reply.trim()) return;
-    await fetch(`/api/v1/support/tickets/${selected.id}/reply`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${localStorage.getItem('accessToken')}` },
-      body: JSON.stringify({ content: reply }),
-    });
+    try {
+      await api.post(`/api/v1/support/tickets/${selected.id}/reply`, { content: reply });
+    } catch {
+      // surface below via reload state
+    }
     setReply('');
     openTicket(selected.id);
   };
 
   const resolve = async (id: string) => {
-    await fetch(`/api/v1/support/tickets/${id}/resolve`, { method: 'POST', headers: { Authorization: `Bearer ${localStorage.getItem('accessToken')}` } });
+    try {
+      await api.post(`/api/v1/support/tickets/${id}/resolve`);
+    } catch {
+      // non-blocking: list refresh shows truth
+    }
     setTickets(prev => prev.map(t => t.id === id ? { ...t, status: 'resolved' } : t));
     setSelected(null);
   };

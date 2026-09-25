@@ -98,7 +98,7 @@ export default function FoodScreen() {
           {t('order.total')} {placed.order.total} {t('common.dzd')} — {t('food.cashOnDelivery')}.
         </Text>
         <Text className="text-caption text-text-inverse/60 mb-xl">
-          Order {placed.order.id} · {placed.order.status}
+          Order {placed.order.id} · {t(`order.status.${placed.order.status}`, placed.order.status)}
         </Text>
         <TouchableOpacity
           className="bg-brand-secondary rounded-xl px-xl py-lg"
@@ -218,7 +218,7 @@ export default function FoodScreen() {
               <View className="flex-1">
                 <Text className="text-body text-text-primary">{m.name}</Text>
                 <Text className="text-caption text-text-tertiary">
-                  ⭐ {m.ratingAvg.toFixed(1)} · {m.items.length} {t('food.itemCount')}
+                  ⭐ {m.ratingAvg?.toFixed(1) ?? '—'} · {m.items.length} {t('food.itemCount')}
                 </Text>
               </View>
               <Ionicons name="chevron-forward" size={20} color="#94A3B8" />

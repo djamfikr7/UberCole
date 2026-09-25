@@ -10,6 +10,7 @@ export enum UserRole {
   DRIVER = 'DRIVER',
   ADMIN = 'ADMIN',
   DISPATCHER = 'DISPATCHER',
+  MERCHANT = 'MERCHANT',
 }
 
 export interface User {
@@ -73,6 +74,17 @@ export enum PaymentMethod {
   CARD = 'CARD',
 }
 
+export interface TripStop {
+  id: string;
+  tripId: string;
+  sequence: number;
+  lat: number;
+  lng: number;
+  address: string;
+  arrivedAt?: string;
+  createdAt: string;
+}
+
 export interface Trip {
   id: string;
   riderId: string;
@@ -83,6 +95,7 @@ export interface Trip {
   destinationLat: number;
   destinationLng: number;
   destinationAddress: string;
+  stops?: TripStop[];
   routeEncoded?: string;
   distanceMeters?: number;
   estimatedDurationSec?: number;
@@ -116,6 +129,8 @@ export interface TripStatusUpdate {
   tripId: string;
   status: TripStatus;
   timestamp: string;
+  /** Set when a driver marks arrival at an intermediate multi-stop (TripStop.id). */
+  stopArrived?: string;
 }
 
 export interface ChatMessage {
@@ -125,6 +140,73 @@ export interface ChatMessage {
   content: string;
   type: 'text' | 'image' | 'location' | 'system';
   createdAt: string;
+}
+
+// ─── Merchant / Orders ─────────────────────────────────────
+export type MerchantKind = 'RESTAURANT' | 'GROCERY';
+export type MerchantStatus = 'PENDING' | 'ACTIVE' | 'SUSPENDED';
+export type MerchantOrderStatus = 'CREATED' | 'CONFIRMED' | 'DELIVERED' | 'CANCELLED';
+
+export interface Merchant {
+  id: string;
+  userId: string;
+  name: string;
+  kind: MerchantKind;
+  status: MerchantStatus;
+}
+
+export interface MerchantOrderLine {
+  itemId: string;
+  name: string;
+  qty: number;
+  price: number;
+}
+
+export interface MerchantOrder {
+  id: string;
+  merchantId: string;
+  userId: string;
+  items: MerchantOrderLine[];
+  subtotal: number;
+  deliveryFee: number;
+  total: number;
+  status: MerchantOrderStatus;
+  deliveryId?: string | null;
+  createdAt: string;
+}
+
+// ─── Wallet / Payouts ──────────────────────────────────────
+export interface WalletTotals {
+  balance: number;
+}
+
+export type PayoutStatus = 'PENDING' | 'CONFIRMED' | 'REJECTED';
+export interface PayoutRequest {
+  id: string;
+  userId: string;
+  amount: number;
+  method: 'CASH' | 'BANK';
+  status: PayoutStatus;
+  createdAt: string;
+}
+
+// ─── Loyalty / Quests / Promotions ─────────────────────────
+export interface LoyaltyTier {
+  tier: string;
+  minTrips: number;
+  maxTripDistanceKm?: number | null;
+}
+
+export interface DriverQuest {
+  id: string;
+  title: string;
+  targetTrips: number;
+  bonusAmount: number;
+}
+
+export interface Promotion {
+  code: string;
+  discountPct: number;
 }
 
 // ─── API Response ──────────────────────────────────────────

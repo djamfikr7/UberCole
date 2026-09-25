@@ -49,6 +49,23 @@ export const driverRoutes: FastifyPluginAsync = async (fastify: FastifyInstance)
     const allowed = ['ONLINE', 'OFFLINE', 'BUSY'];
     if (status && !allowed.includes(status)) return reply.status(400).send({ error: 'VALIDATION_ERROR', message: 'Invalid status' });
 
+    // Suspension enforcement (audit 2026-09-16 D9): a suspended driver must
+    // not be able to self-restore to an available state.
+    if (status === 'ONLINE' || status === 'BUSY') {
+      const profile = await prisma.driverProfile.findUnique({
+        where: { userId: (request.user as any).userId },
+        select: { id: true, status: true },
+      });
+      if (!profile) return reply.status(404).send({ error: 'DRIVER_PROFILE_NOT_FOUND' });
+      const activeSuspension = await prisma.driverSuspension.findFirst({
+        where: { driverId: profile.id, liftedAt: null },
+        select: { id: true },
+      });
+      if (activeSuspension != null || profile.status === 'SUSPENDED_TEMPORARY' || profile.status === 'SUSPENDED_PERMANENT') {
+        return reply.status(409).send({ error: 'DRIVER_SUSPENDED', message: 'Account is suspended — contact support' });
+      }
+    }
+
     const driver = await prisma.driverProfile.update({ where: { userId: (request.user as any).userId }, data: status ? { status } : {} });
     return reply.send({ driver });
   });

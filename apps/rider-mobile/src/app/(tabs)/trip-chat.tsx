@@ -64,7 +64,7 @@ type CallPhase = 'IDLE' | 'RINGING' | 'ACTIVE' | 'ENDED';
 
 const POLL_MS = 4000;
 const CALL_POLL_MS = 2500;
-const SOCKET_URL = (process.env as Record<string, string>).EXPO_PUBLIC_SOCKET_URL || 'http://localhost:3002';
+const SOCKET_URL = process.env.EXPO_PUBLIC_SOCKET_URL || 'http://localhost:3002';
 
 export default function TripChatScreen() {
   const { tripId: paramTripId } = useLocalSearchParams<{ tripId?: string }>();
@@ -406,7 +406,7 @@ export default function TripChatScreen() {
       {assistOpen && assist && (
         <View className="mx-md mt-sm bg-violet-50 rounded-xl border border-violet-200 p-md">
           <View className="flex-row items-center justify-between">
-            <Text className="text-bodySmall font-semibold text-violet-700">{t('chat.assist.summary')}</Text>
+            <Text className="text-bodySmall font-semibold text-violet-700">{t('chat.assist.summary')} (rule-based beta)</Text>
             <TouchableOpacity onPress={() => setAssistOpen(false)}>
               <Ionicons name="close" size={16} color="#7C3AED" />
             </TouchableOpacity>

@@ -19,7 +19,8 @@ import {
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
-import { useI18n } from '@ubercole/shared';
+import { formatCurrency, useI18n } from '@ubercole/shared';
+import type { Locale } from '@ubercole/shared';
 import { apiRequest } from '../../lib/api-client';
 
 // ---------------------------------------------------------------------------
@@ -48,9 +49,9 @@ type Filter = (typeof FILTERS)[number];
 // Helpers
 // ---------------------------------------------------------------------------
 
-function fmtMoney(v: string | null | undefined): string {
+function fmtMoney(v: string | null | undefined, locale: Locale): string {
   const n = Number(v ?? 0);
-  return `$${(Number.isFinite(n) ? n : 0).toFixed(2)}`;
+  return formatCurrency(Number.isFinite(n) ? n : 0, locale);
 }
 
 function fmtDate(iso: string): string {
@@ -93,7 +94,7 @@ function matchesFilter(status: string, filter: Filter): boolean {
 // ---------------------------------------------------------------------------
 
 export default function TripHistoryScreen() {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const router = useRouter();
   const [trips, setTrips] = useState<TripRow[]>([]);
   const [loading, setLoading] = useState(true);
@@ -146,7 +147,7 @@ export default function TripHistoryScreen() {
 
         <View className="flex-row justify-between items-center">
           <Text className="text-heading3 text-text-primary">
-            {fmtMoney(item.fareFinal ?? item.fareEstimate)}
+            {fmtMoney(item.fareFinal ?? item.fareEstimate, locale)}
           </Text>
           <Ionicons name="chevron-forward" size={18} color="#94A3B8" />
         </View>

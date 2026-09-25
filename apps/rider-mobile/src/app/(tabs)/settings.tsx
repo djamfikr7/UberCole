@@ -209,6 +209,7 @@ export default function SettingsScreen() {
                 className={`flex-row items-center px-md py-md ${i > 0 ? 'border-t border-border' : ''}`}
                 activeOpacity={0.7}
                 onPress={() => onItem(item)}
+                accessibilityState={item.route ? undefined : { disabled: true }}
               >
                 <View className="w-8 h-8 rounded-full items-center justify-center bg-surface-input mr-md">
                   <Ionicons name={item.icon} size={16} color="#475569" />

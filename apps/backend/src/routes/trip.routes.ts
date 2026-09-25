@@ -7,22 +7,37 @@
  * - GET    /trips/:id      — trip details
  * - POST   /trips/:id/cancel — cancel
  * - POST   /trips/:id/rate — rate the other party
+ * - POST   /trips/:id/tip — wallet-funded rider→driver tip (100% to driver)
+ * - POST   /trips/:id/start — driver starts trip with pickup PIN
+ * - POST   /trips/:id/arrive — driver marks arrival at pickup
  */
 
 import type { FastifyInstance, FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
-import { calculateFareEstimate, haversineDistance } from '../services/pricing.service.js';
+import { calculateFareEstimate, haversineDistance, sumLegDistanceMeters, estimateDurationSec, MAX_TRIP_STOPS } from '../services/pricing.service.js';
 import { validatePromo, lockPromoForUser } from '../services/promotions.service.js';
-import { chargeTrip } from '../services/payments.service.js';
+import { chargeTrip, tipTrip } from '../services/payments.service.js';
+import { canAttemptPin, generateStartPin, isPinFormat, redactStartPin } from '../services/trip-pin.js';
+import { validateScheduledFor, computeMatchDelayMs } from '../services/scheduled-ride.js';
+import { ACTIVE_TRIP_STATUSES } from '../services/trip-status.js';
 import { checkAndApplyAutoSuspension } from '../services/driver-suspension.service.js';
 import { trackEvent } from '../services/analytics.service.js';
 import { advanceQuestProgress } from '../services/quest.service.js';
 import { notifyUser } from '../services/notification.service.js';
+import { emitToTripRoom } from '../realtime/socket.handlers.js';
 import { registerDemand, removeDemand } from '../services/surge.service.js';
 import { computeUserTier } from './loyalty.routes.js';
+import { getRoute, getRouteViaLatLngs } from '../services/maps.service.js';
+import { logger } from '../utils/logger.js';
 import type { VehicleType } from '@prisma/client';
 
 // ─── Zod Schemas ────────────────────────────────────────────
+
+const tripStopSchema = z.object({
+  lat: z.number().min(-90).max(90),
+  lng: z.number().min(-180).max(180),
+  address: z.string().min(3).max(500),
+});
 
 const createTripSchema = z.object({
   pickupLat: z.number().min(-90).max(90),
@@ -31,9 +46,11 @@ const createTripSchema = z.object({
   destinationLat: z.number().min(-90).max(90),
   destinationLng: z.number().min(-180).max(180),
   destinationAddress: z.string().min(3).max(500),
+  stops: z.array(tripStopSchema).optional(),
   vehicleType: z.enum(['ECONOMY', 'COMFORT', 'PREMIUM', 'XL', 'LUX', 'BIKE']).default('ECONOMY'),
   paymentMethod: z.enum(['CASH', 'WALLET']).default('CASH'),
   promoCode: z.string().max(50).optional(),
+  scheduledFor: z.string().datetime().optional(),
 });
 
 const cancelTripSchema = z.object({
@@ -43,6 +60,14 @@ const cancelTripSchema = z.object({
 const rateTripSchema = z.object({
   score: z.number().int().min(1).max(5),
   comment: z.string().max(500).optional(),
+});
+
+const tipTripSchema = z.object({
+  amount: z.number().int().min(1).max(10_000),
+});
+
+const startTripSchema = z.object({
+  pin: z.string().max(10).optional(),
 });
 
 // ─── Routes ────────────────────────────────────────────────
@@ -72,11 +97,27 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
     const data = parseResult.data;
     const riderId = (request.user as { userId: string }).userId;
 
+    // Multi-stop cap (0–2 intermediate stops)
+    const stops = data.stops ?? [];
+    if (stops.length > MAX_TRIP_STOPS) {
+      return reply.status(422).send({
+        error: 'TOO_MANY_STOPS',
+        message: `A trip can have at most ${MAX_TRIP_STOPS} intermediate stops`,
+      });
+    }
+    // Leg chain: pickup → stop₁ (→ stop₂) → destination
+    const legPoints = [
+      { lat: data.pickupLat, lng: data.pickupLng },
+      ...stops.map((s) => ({ lat: s.lat, lng: s.lng })),
+      { lat: data.destinationLat, lng: data.destinationLng },
+    ];
+    const legDistanceMeters = stops.length > 0 ? sumLegDistanceMeters(legPoints) : undefined;
+
     // Check for active trip
     const activeTrip = await prisma.trip.findFirst({
       where: {
         riderId,
-        status: { in: ['REQUESTED', 'MATCHING', 'MATCHED', 'DRIVER_ARRIVING', 'ARRIVED', 'IN_PROGRESS'] },
+        status: { in: [...ACTIVE_TRIP_STATUSES] },
       },
     });
 
@@ -101,7 +142,8 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       heatmapAccess: boolean;
     };
     const distanceKm =
-      haversineDistance(data.pickupLat, data.pickupLng, data.destinationLat, data.destinationLng) / 1000;
+      (legDistanceMeters
+        ?? haversineDistance(data.pickupLat, data.pickupLng, data.destinationLat, data.destinationLng)) / 1000;
     if (distanceKm > Number(tierBenefits.maxTripDistanceKm)) {
       return reply.status(403).send({
         error: 'TRIP_DISTANCE_EXCEEDS_TIER',
@@ -114,7 +156,8 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       });
     }
 
-    // Compute fare using pricing service (includes surge, booking fee, night surcharge)
+    // Compute fare using pricing service (includes surge, booking fee, night surcharge).
+    // Multi-stop trips run the same formula over summed leg-chain totals.
     const fareResult = await calculateFareEstimate(prisma, {
       pickupLat: data.pickupLat,
       pickupLng: data.pickupLng,
@@ -124,6 +167,12 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       riderTripCount,
       bookingFeeDiscountPct: Number(tierBenefits.feeReductionPct),
       redis,
+      ...(legDistanceMeters !== undefined
+        ? {
+          distanceMetersOverride: Math.round(legDistanceMeters),
+          estimatedDurationSecOverride: estimateDurationSec(legDistanceMeters),
+        }
+        : {}),
     });
 
     // Validate + optionally lock promo
@@ -140,6 +189,38 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
         promoDiscount = Math.round(promoResult.discountApplied * 100) / 100;
         promoCode = promoResult.promotion.code;
       }
+    }
+
+    let scheduledFor: Date | null = null;
+    if (data.scheduledFor !== undefined) {
+      const at = new Date(data.scheduledFor);
+      const err = validateScheduledFor(at, Date.now());
+      if (err) {
+        return reply.status(422).send({ error: err, message: 'Pickup must be 1 hour to 7 days ahead' });
+      }
+      scheduledFor = at;
+    }
+    // validateScheduledFor rejects anything <60min ahead, so every validated
+    // scheduledFor is always beyond the 15min match-lead window — the
+    // isWithinMatchLead branch was dead. Immediate == no schedule requested.
+    const immediate = scheduledFor === null;
+
+    // Fetch OSRM route geometry for map display (non-blocking, best-effort).
+    // Multi-stop trips route through all waypoints; the full geometry is stored.
+    let routeEncoded: string | null = null;
+    try {
+      const routeResult = stops.length > 0
+        ? await getRouteViaLatLngs(legPoints)
+        : await getRoute(
+          data.pickupLat,
+          data.pickupLng,
+          data.destinationLat,
+          data.destinationLng,
+        );
+      routeEncoded = routeResult.geometry ?? null;
+    } catch (err) {
+      // Routing is best-effort — trip creation should not fail if OSRM is down
+      logger.warn({ err }, 'Failed to fetch route geometry for trip');
     }
 
     // Persist trip atomically with promo lock
@@ -167,8 +248,24 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
           surgeMultiplier: fareResult.surgeMultiplier,
           promoCode,
           promoDiscount,
-          status: 'MATCHING',
+          routeEncoded,
+          startPin: generateStartPin(),
+          ...(scheduledFor !== null ? { scheduledFor } : {}),
+          status: immediate ? 'MATCHING' : 'SCHEDULED',
+          ...(stops.length > 0
+            ? {
+              stops: {
+                create: stops.map((s, i) => ({
+                  sequence: i + 1,
+                  lat: s.lat,
+                  lng: s.lng,
+                  address: s.address,
+                })),
+              },
+            }
+            : {}),
         },
+        include: { stops: { orderBy: { sequence: 'asc' } } },
       });
 
       // Lock promo for this rider if one was applied
@@ -184,22 +281,30 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       return newTrip;
     });
 
-    // Enqueue matching job
-    await (fastify as unknown as { queues: { matching: { add: (name: string, data: unknown) => Promise<void> } } }).queues.matching.add('find-driver', {
-      tripId: trip.id,
-      pickupLat: data.pickupLat,
-      pickupLng: data.pickupLng,
-      vehicleType: data.vehicleType,
-    });
-
-    // Register in surge demand geo set (removed when matching completes/cancels)
-    void registerDemand(redis, trip.id, data.pickupLat, data.pickupLng);
+    // Enqueue matching job (delayed for scheduled rides)
+    const queues = (fastify as unknown as { queues: { matching: { add: (name: string, data: unknown, opts?: unknown) => Promise<void> } } }).queues;
+    if (immediate) {
+      await queues.matching.add('find-driver', {
+        tripId: trip.id,
+        pickupLat: data.pickupLat,
+        pickupLng: data.pickupLng,
+        vehicleType: data.vehicleType,
+      });
+      void registerDemand(redis, trip.id, data.pickupLat, data.pickupLng);
+    } else {
+      const delay = computeMatchDelayMs(scheduledFor as Date, Date.now());
+      await queues.matching.add(
+        'find-driver',
+        { tripId: trip.id, pickupLat: data.pickupLat, pickupLng: data.pickupLng, vehicleType: data.vehicleType },
+        { delay, jobId: `match-${trip.id}` },
+      );
+    }
 
     // G3: server-side analytics
     trackEvent(prisma, { userId: riderId, eventType: 'trip_requested', eventData: { vehicleType: data.vehicleType, fareEstimate: fareResult.fareEstimate }, platform: 'SERVER' });
 
     return reply.status(201).send({
-      trip,
+      trip: redactStartPin(trip, { role: 'RIDER', userId: riderId }),
       fare: {
         estimate: fareResult.fareEstimate,
         breakdown: fareResult.breakdown,
@@ -229,7 +334,7 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       if (driverProfile) where.driverId = driverProfile.id;
     }
     // `status=active` is a dispatcher/panel shorthand for "any non-terminal trip".
-    const ACTIVE_STATUSES = ['REQUESTED', 'MATCHING', 'MATCHED', 'DRIVER_ARRIVING', 'ARRIVED', 'IN_PROGRESS'];
+    const ACTIVE_STATUSES = [...ACTIVE_TRIP_STATUSES];
     if (status === 'active') {
       where.status = { in: ACTIVE_STATUSES };
     } else if (status) {
@@ -244,14 +349,18 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
         orderBy: { requestedAt: 'desc' },
         include: {
           rider: { select: { fullName: true, phone: true } },
-          driver: { include: { user: { select: { id: true, fullName: true, phone: true } } } },
+          driver: { include: { user: { select: { id: true, fullName: true, phone: true } }, activeVehicle: true } },
+          stops: { orderBy: { sequence: 'asc' } },
         },
       }),
       prisma.trip.count({ where }),
     ]);
 
+    const viewer = { role, userId } as { role: string; userId: string };
+    const visibleTrips = trips.map((t) => redactStartPin(t, viewer));
+
     return reply.send({
-      trips,
+      trips: visibleTrips,
       pagination: {
         page: parseInt(page ?? '1'),
         limit: take,
@@ -271,6 +380,7 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
         driver: { include: { user: { select: { fullName: true, phone: true, avatarUrl: true } }, activeVehicle: true } },
         payment: true,
         ratings: true,
+        stops: { orderBy: { sequence: 'asc' } },
       },
     });
 
@@ -281,7 +391,7 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       return reply.status(403).send({ error: 'FORBIDDEN' });
     }
 
-    return reply.send({ trip });
+    return reply.send({ trip: redactStartPin(trip, { role, userId }) });
   });
 
   // POST /trips/:id/complete — Complete a trip (driver only)
@@ -341,7 +451,7 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       await checkAndApplyAutoSuspension(prisma, driverProfile.id);
     }
 
-    // Notify rider that trip is completed
+    // Notify rider that trip is completed (push notification)
     void notifyUser(prisma, completedTrip.riderId, {
       type: 'TRIP_COMPLETED',
       title: 'Trip completed',
@@ -349,8 +459,11 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       data: { tripId: id },
     });
 
+    // Notify trip room so rider gets instant status update via Socket.IO
+    emitToTripRoom(id, 'trip:status', { tripId: id, status: 'COMPLETED' });
+
     return reply.send({
-      trip: completedTrip,
+      trip: redactStartPin(completedTrip, { role, userId }),
       payment: 'error' in chargeResult
         ? { status: 'pending', note: chargeResult.message }
         : {
@@ -359,6 +472,52 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
             requiresConfirmation: completedTrip.paymentMethod === 'CASH',
           },
     });
+  });
+
+  // POST /trips/:id/stops/:stopId/arrive — Driver marks arrival at an intermediate stop
+  fastify.post('/:id/stops/:stopId/arrive', { preHandler: [authenticate] }, async (request, reply) => {
+    const { id, stopId } = request.params as { id: string; stopId: string };
+    const { role, userId } = request.user as { role: string; userId: string };
+    if (role !== 'DRIVER') {
+      return reply.status(403).send({ error: 'FORBIDDEN', message: 'Only drivers can mark stop arrival' });
+    }
+
+    const trip = await prisma.trip.findUnique({ where: { id } });
+    if (!trip) return reply.status(404).send({ error: 'NOT_FOUND', message: 'Trip not found' });
+
+    const driverProfile = await prisma.driverProfile.findUnique({ where: { userId } });
+    if (!driverProfile || driverProfile.id !== trip.driverId) {
+      return reply.status(403).send({ error: 'FORBIDDEN', message: 'Not your trip' });
+    }
+
+    if (trip.status !== 'IN_PROGRESS') {
+      return reply.status(409).send({ error: 'CANNOT_ARRIVE_STOP', message: 'Trip must be IN_PROGRESS to arrive at a stop' });
+    }
+
+    const stop = await prisma.tripStop.findUnique({ where: { id: stopId } });
+    if (!stop || stop.tripId !== id) {
+      return reply.status(404).send({ error: 'STOP_NOT_FOUND', message: 'Stop not found on this trip' });
+    }
+    if (stop.arrivedAt) {
+      return reply.status(409).send({ error: 'STOP_ALREADY_ARRIVED', message: 'Stop already marked as arrived' });
+    }
+
+    // Enforce in-order arrival: all earlier stops must be arrived first
+    const pendingEarlier = await prisma.tripStop.count({
+      where: { tripId: id, sequence: { lt: stop.sequence }, arrivedAt: null },
+    });
+    if (pendingEarlier > 0) {
+      return reply.status(409).send({ error: 'STOP_OUT_OF_ORDER', message: 'Arrive at earlier stops first' });
+    }
+
+    const updated = await prisma.tripStop.update({
+      where: { id: stopId },
+      data: { arrivedAt: new Date() },
+    });
+
+    emitToTripRoom(id, 'trip:status', { tripId: id, status: 'IN_PROGRESS', stopArrived: updated.id });
+
+    return reply.send({ stop: updated });
   });
 
   // POST /trips/:id/accept — Accept a pending trip offer (driver only)
@@ -396,7 +555,7 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
     const trip = await prisma.trip.findUnique({ where: { id } });
     if (!trip) return reply.status(404).send({ error: 'NOT_FOUND', message: 'Trip not found' });
 
-    const cancellableStatuses = ['REQUESTED', 'MATCHING', 'MATCHED', 'DRIVER_ARRIVING'];
+    const cancellableStatuses = ['REQUESTED', 'MATCHING', 'SCHEDULED', 'MATCHED', 'DRIVER_ARRIVING'];
     if (!cancellableStatuses.includes(trip.status)) {
       return reply.status(409).send({ error: 'CANNOT_CANCEL', message: 'Trip cannot be cancelled at this stage' });
     }
@@ -420,6 +579,16 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       where: { id },
       data: { status: cancelStatus, cancelledAt: new Date(), cancelReason: reason },
     });
+
+    if (trip.status === 'SCHEDULED') {
+      try {
+        const q = (fastify as unknown as { queues: { matching: { getJob: (id: string) => Promise<{ remove: () => Promise<void> } | undefined> } } }).queues.matching;
+        const job = await q.getJob(`match-${id}`);
+        if (job) await job.remove();
+      } catch (err) {
+        logger.warn({ err, tripId: id }, 'Scheduled match job removal failed (worker guards stale jobs)');
+      }
+    }
 
     // Remove from surge demand if trip was still in matching phase
     if (trip.status === 'MATCHING') {
@@ -446,7 +615,10 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       });
     }
 
-    return reply.send({ trip: updated });
+    // Notify trip room so both rider/driver get instant status update via Socket.IO
+    emitToTripRoom(id, 'trip:status', { tripId: id, status: cancelStatus });
+
+    return reply.send({ trip: redactStartPin(updated, { role, userId }) });
   });
 
   // POST /trips/:id/rate — Rate trip
@@ -463,13 +635,25 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
     const { userId, role } = request.user as { userId: string; role: string };
     let toUserId: string | null = null;
     if (role === 'RIDER') {
+      if (trip.riderId !== userId) {
+        return reply.status(403).send({ error: 'FORBIDDEN', message: 'Only the trip rider can rate this trip' });
+      }
       // driverId on Trip is a DriverProfile.id; Rating.toUserId must be a User.id
       const driverProfile = trip.driverId
         ? await prisma.driverProfile.findUnique({ where: { id: trip.driverId }, select: { userId: true } })
         : null;
       toUserId = driverProfile?.userId ?? null;
-    } else {
+    } else if (role === 'DRIVER') {
+      // Mirror guard: only the owning driver can rate the rider.
+      const owningDriver = trip.driverId
+        ? await prisma.driverProfile.findUnique({ where: { id: trip.driverId }, select: { userId: true } })
+        : null;
+      if (!owningDriver || owningDriver.userId !== userId) {
+        return reply.status(403).send({ error: 'FORBIDDEN', message: 'Only the trip driver can rate this trip' });
+      }
       toUserId = trip.riderId;
+    } else {
+      return reply.status(403).send({ error: 'FORBIDDEN', message: 'Only the trip rider or driver can rate' });
     }
     if (!toUserId) return reply.status(400).send({ error: 'NO_TARGET' });
 
@@ -505,6 +689,106 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
     return reply.send({ rating });
   });
 
+  // POST /trips/:id/tip — wallet-funded rider→driver tip (100% to driver)
+  fastify.post('/:id/tip', { preHandler: [authenticate] }, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const parseResult = tipTripSchema.safeParse(request.body);
+    if (!parseResult.success) return reply.status(400).send({ error: 'VALIDATION_ERROR', details: parseResult.error.flatten() });
+
+    const { userId } = request.user as { userId: string };
+    const result = await tipTrip(prisma, { tripId: id, riderId: userId, amount: parseResult.data.amount });
+    if ('error' in result) {
+      const status =
+        result.error === 'TRIP_NOT_FOUND'
+          ? 404
+          : result.error === 'FORBIDDEN'
+            ? 403
+            : result.error === 'TRIP_NOT_COMPLETED' || result.error === 'TIP_ALREADY_GIVEN'
+              ? 409
+              : 422;
+      return reply.status(status).send({ error: result.error, message: result.message });
+    }
+    // Best-effort driver notification (notifyUser never throws by design).
+    await notifyUser(prisma, result.tip.driverUserId, {
+      type: 'TIP_RECEIVED',
+      title: 'Tip received',
+      body: `You received a ${result.tip.amount} DZD tip`,
+      data: { tripId: id, amount: result.tip.amount },
+    });
+    return reply.send({ tip: { amount: result.tip.amount, riderBalanceAfter: result.tip.riderBalanceAfter, driverBalanceAfter: result.tip.driverBalanceAfter } });
+  });
+
+  // POST /trips/:id/start — driver starts trip with pickup PIN (also the
+  // production start transition; sim-advance remains as legacy fallback)
+  fastify.post('/:id/start', { preHandler: [authenticate] }, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const parseResult = startTripSchema.safeParse(request.body ?? {});
+    if (!parseResult.success) return reply.status(400).send({ error: 'VALIDATION_ERROR', details: parseResult.error.flatten() });
+
+    const { userId } = request.user as { userId: string };
+    const trip = await prisma.trip.findUnique({ where: { id } });
+    if (!trip) return reply.status(404).send({ error: 'NOT_FOUND', message: 'Trip not found' });
+
+    const driverProfile = trip.driverId
+      ? await prisma.driverProfile.findUnique({ where: { id: trip.driverId }, select: { userId: true } })
+      : null;
+    if (!driverProfile || driverProfile.userId !== userId) {
+      return reply.status(403).send({ error: 'FORBIDDEN', message: 'Only the trip driver can start the trip' });
+    }
+    if (trip.status !== 'ARRIVED') {
+      return reply.status(409).send({ error: 'TRIP_NOT_ARRIVED', message: 'Trip must be ARRIVED to start' });
+    }
+
+    // Legacy trips predate PINs — start without a check.
+    if (trip.startPin == null) {
+      const started = await prisma.trip.update({
+        where: { id },
+        data: { status: 'IN_PROGRESS', startedAt: new Date() },
+      });
+      emitToTripRoom(id, 'trip:status', { tripId: id, status: 'IN_PROGRESS' });
+      return reply.send({ trip: redactStartPin(started, { role: 'DRIVER', userId }) });
+    }
+
+    if (!canAttemptPin(trip.pinAttempts)) {
+      return reply.status(429).send({ error: 'PIN_ATTEMPTS_EXCEEDED', message: 'Too many wrong PIN attempts' });
+    }
+    if (!isPinFormat(parseResult.data.pin) || parseResult.data.pin !== trip.startPin) {
+      await prisma.trip.update({ where: { id }, data: { pinAttempts: { increment: 1 } } });
+      return reply.status(422).send({ error: 'PIN_MISMATCH', message: 'Wrong pickup PIN' });
+    }
+    const started = await prisma.trip.update({
+      where: { id },
+      data: { status: 'IN_PROGRESS', startedAt: new Date(), pinAttempts: 0 },
+    });
+    emitToTripRoom(id, 'trip:status', { tripId: id, status: 'IN_PROGRESS' });
+    return reply.send({ trip: redactStartPin(started, { role: 'DRIVER', userId }) });
+  });
+
+  // POST /trips/:id/arrive — driver marks arrival at pickup (production
+  // counterpart of /start; closes the socket trip:status hole, audit A1)
+  fastify.post('/:id/arrive', { preHandler: [authenticate] }, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const { userId } = request.user as { userId: string };
+    const trip = await prisma.trip.findUnique({ where: { id } });
+    if (!trip) return reply.status(404).send({ error: 'NOT_FOUND', message: 'Trip not found' });
+
+    const driverProfile = trip.driverId
+      ? await prisma.driverProfile.findUnique({ where: { id: trip.driverId }, select: { userId: true } })
+      : null;
+    if (!driverProfile || driverProfile.userId !== userId) {
+      return reply.status(403).send({ error: 'FORBIDDEN', message: 'Only the trip driver can mark arrival' });
+    }
+    if (trip.status !== 'MATCHED' && trip.status !== 'DRIVER_ARRIVING') {
+      return reply.status(409).send({ error: 'TRIP_NOT_ARRIVABLE', message: `Trip is ${trip.status}, cannot mark arrival` });
+    }
+    const arrived = await prisma.trip.update({
+      where: { id },
+      data: { status: 'ARRIVED', driverArrivedAt: new Date() },
+    });
+    emitToTripRoom(id, 'trip:status', { tripId: id, status: 'ARRIVED' });
+    return reply.send({ trip: redactStartPin(arrived, { role: 'DRIVER', userId }) });
+  });
+
   // POST /trips/:id/sim-assign — Simulator-only: manually assign driver to trip
   // This bridges the gap when the BullMQ matching worker can't complete (no Redis GEO data)
   if (process.env.NODE_ENV !== 'production') {
@@ -517,7 +801,7 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       if (role !== 'RIDER') {
         return reply.status(403).send({ error: 'FORBIDDEN', message: 'Only riders can clean up their trips' });
       }
-      const activeStatuses = ['REQUESTED', 'MATCHING', 'MATCHED', 'DRIVER_ARRIVING', 'ARRIVED', 'IN_PROGRESS'] as const;
+      const activeStatuses = [...ACTIVE_TRIP_STATUSES] as const;
       const updated = await prisma.trip.updateMany({
         where: { riderId: userId, status: { in: [...activeStatuses] } },
         data: { status: 'CANCELLED_BY_RIDER' },
@@ -559,12 +843,16 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
         },
       });
 
-      return reply.send({ trip: updated, message: 'Driver assigned (simulator)' });
+      // Notify trip room so rider gets instant status update via Socket.IO
+      emitToTripRoom(id, 'trip:status', { tripId: id, status: 'MATCHED' });
+      emitToTripRoom(id, 'match:found', { tripId: id, driverId: updated.driver?.userId ?? '' });
+      return reply.send({ trip: redactStartPin(updated, { role, userId }), message: 'Driver assigned (simulator)' });
     });
 
     // POST /trips/:id/sim-advance — Simulator-only: advance trip status
     fastify.post('/:id/sim-advance', { preHandler: [authenticate] }, async (request, reply) => {
       const { id } = request.params as { id: string };
+      const { role, userId } = request.user as { role: string; userId: string };
       const { status } = (request.body || {}) as { status?: string };
       const validStatuses = ['DRIVER_ARRIVING', 'ARRIVED', 'IN_PROGRESS'];
       if (!status || !validStatuses.includes(status)) {
@@ -583,7 +871,9 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
         },
       });
 
-      return reply.send({ trip: updated });
+      // Notify trip room so rider gets instant status update via Socket.IO
+      emitToTripRoom(id, 'trip:status', { tripId: id, status });
+      return reply.send({ trip: redactStartPin(updated, { role, userId }) });
     });
   }
 };

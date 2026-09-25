@@ -4,6 +4,7 @@
  * View low ratings, flag inappropriate reviews, respond.
  */
 import { useEffect, useState } from 'react';
+import { api } from '@/lib/api-client';
 
 interface Review {
   id: string;
@@ -23,20 +24,28 @@ export default function RatingsPage() {
 
   useEffect(() => {
     const params = tab === 'low' ? '?maxStars=2' : tab === 'flagged' ? '?flagged=true' : '';
-    fetch(`/api/v1/admin/ratings${params}`, { headers: { Authorization: `Bearer ${localStorage.getItem('accessToken')}` } })
-      .then(r => r.json()).then(d => { setReviews(d.ratings || []); setLoading(false); })
+    api.get<{ ratings: Review[] }>(`/api/v1/admin/ratings${params}`)
+      .then(d => { setReviews(d.ratings || []); setLoading(false); })
       .catch(() => setLoading(false));
   }, [tab]);
 
   const flag = async (id: string) => {
-    await fetch(`/api/v1/admin/ratings/${id}/flag`, { method: 'POST', headers: { Authorization: `Bearer ${localStorage.getItem('accessToken')}` } });
-    setReviews(prev => prev.map(r => r.id === id ? { ...r, flagged: true } : r));
+    try {
+      await api.post(`/api/v1/admin/ratings/${id}/flag`);
+      setReviews(prev => prev.map(r => r.id === id ? { ...r, flagged: true } : r));
+    } catch {
+      // non-blocking
+    }
   };
 
   const remove = async (id: string) => {
     if (!confirm('Remove this review permanently?')) return;
-    await fetch(`/api/v1/admin/ratings/${id}`, { method: 'DELETE', headers: { Authorization: `Bearer ${localStorage.getItem('accessToken')}` } });
-    setReviews(prev => prev.filter(r => r.id !== id));
+    try {
+      await api.delete(`/api/v1/admin/ratings/${id}`);
+      setReviews(prev => prev.filter(r => r.id !== id));
+    } catch {
+      // non-blocking
+    }
   };
 
   if (loading) return <div className="p-8 text-gray-500">Loading...</div>;

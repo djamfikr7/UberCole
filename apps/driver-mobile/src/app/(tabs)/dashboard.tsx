@@ -12,11 +12,12 @@
  *   GET /api/v1/trips?status=active   — current trip (polled)
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { View, Text, Switch, TouchableOpacity, ScrollView, ActivityIndicator, RefreshControl } from 'react-native';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useQuery } from '@tanstack/react-query';
+import * as Location from 'expo-location';
 import { useI18n } from '@ubercole/shared';
 import { useDriverStore, reportDriverLocation } from '../../store/driver-store';
 import { useAuth } from '../../lib/auth';
@@ -70,17 +71,20 @@ export default function DashboardScreen() {
   const [activeTrip, setActiveTrip] = useState<ActiveTrip | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [suspension, setSuspension] = useState<{ isSuspended: boolean; reason: string | null } | null>(null);
 
   const loadStats = useCallback(async () => {
     try {
-      const [earnRes, walletRes, meRes] = await Promise.all([
+      const [earnRes, walletRes, meRes, suspRes] = await Promise.all([
         api.get<Earnings>('/api/v1/drivers/me/earnings?period=daily').catch(() => null),
         api.get<{ wallet: WalletInfo }>('/api/v1/wallet').catch(() => null),
         api.get<{ driver: DriverProfile }>('/api/v1/drivers/me').catch(() => null),
+        api.get<{ isSuspended: boolean; activeSuspension?: { reason?: string } | null }>('/api/v1/drivers/me/suspension').catch(() => null),
       ]);
       if (earnRes) setEarnings(earnRes);
       if (walletRes) setBalance(Number(walletRes.wallet.balance));
       if (meRes) setProfile(meRes.driver);
+      if (suspRes) setSuspension({ isSuspended: suspRes.isSuspended, reason: suspRes.activeSuspension?.reason ?? null });
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -110,29 +114,39 @@ export default function DashboardScreen() {
   }, [loadActiveTrip]);
 
   // Stream location to the backend while ONLINE so the driver is visible to
-  // GEO-based matching and negotiation fan-out. Falls back to the demo
-  // position when geolocation is unavailable (web dev).
+  // GEO-based matching and negotiation fan-out. Uses real device GPS
+  // (expo-location, permission requested once); falls back to the Algiers
+  // demo position when permission is denied or GPS fails (2026-09-04: the
+  // previous navigator.geolocation shim never resolved on native, so the
+  // fallback was silently always used and no real tracking occurred).
+  const permRef = useRef<'granted' | 'denied' | null>(null);
   useEffect(() => {
     if (!isOnline) return;
     let cancelled = false;
-    const locate = () => {
-      const fallback = { lat: 36.7538, lng: 3.0588 };
-      if (typeof navigator !== 'undefined' && navigator.geolocation) {
-        navigator.geolocation.getCurrentPosition(
-          (pos) => {
-            if (!cancelled) reportDriverLocation(pos.coords.latitude, pos.coords.longitude);
-          },
-          () => {
-            if (!cancelled) reportDriverLocation(fallback.lat, fallback.lng);
-          },
-          { timeout: 5000, maximumAge: 30000 },
-        );
-      } else {
-        reportDriverLocation(fallback.lat, fallback.lng);
+    const fallback = { lat: 36.7538, lng: 3.0588 };
+    const locate = async () => {
+      try {
+        if (permRef.current === null) {
+          const req = await Location.requestForegroundPermissionsAsync();
+          if (cancelled) return;
+          permRef.current = req.status === 'granted' ? 'granted' : 'denied';
+        }
+        if (permRef.current === 'granted') {
+          const pos = await Location.getCurrentPositionAsync({
+            accuracy: Location.Accuracy.Balanced,
+          });
+          if (!cancelled) {
+            reportDriverLocation(pos.coords.latitude, pos.coords.longitude);
+            return;
+          }
+        }
+      } catch {
+        /* GPS hiccup — fall through to the last-known/demo position */
       }
+      if (!cancelled) reportDriverLocation(fallback.lat, fallback.lng);
     };
-    locate();
-    const timer = setInterval(locate, 5000);
+    void locate();
+    const timer = setInterval(() => void locate(), 5000);
     return () => {
       cancelled = true;
       clearInterval(timer);
@@ -171,6 +185,16 @@ export default function DashboardScreen() {
       {/* Greeting */}
       <Text className="text-caption text-text-tertiary">{t('driver.welcomeBack')}</Text>
       <Text className="text-heading1 text-text-primary mb-lg">{firstName}</Text>
+
+      {/* Suspension banner (audit D9) — suspended drivers cannot go online */}
+      {suspension?.isSuspended === true && (
+        <View className="rounded-xl p-md mb-lg border bg-brand-danger/10 border-brand-danger/40">
+          <Text className="text-body font-semibold text-brand-danger">Account suspended</Text>
+          <Text className="text-bodySmall text-text-secondary mt-xs">
+            {suspension.reason ?? 'Contact support to restore your account.'}
+          </Text>
+        </View>
+      )}
 
       {/* Online toggle card */}
       <View className={`rounded-xl p-lg mb-lg border ${isOnline ? 'bg-status-success/10 border-status-success/30' : 'bg-surface-card border-border'}`}>

@@ -33,6 +33,8 @@ function createMockPrisma(overrides: {
   totalSuspensions?: number;
   activeSuspensions?: Array<Record<string, unknown>>;
   suspendedDriver?: Record<string, unknown> | null;
+  /** Live count of PENDING cash payments (authoritative for the rule). */
+  unconfirmedPayments?: number;
 } = {}): PrismaClient {
   const defaultDriver = {
     id: 'driver-1',
@@ -57,6 +59,9 @@ function createMockPrisma(overrides: {
         overrides.driver === null ? null : { ...defaultDriver, ...(overrides.driver ?? {}) },
       ),
       update: vi.fn().mockResolvedValue({}),
+    },
+    payment: {
+      count: vi.fn().mockResolvedValue(overrides.unconfirmedPayments ?? 0),
     },
     driverSuspension: {
       count: vi.fn().mockResolvedValue(overrides.pastTempSuspensions ?? 0),
@@ -138,14 +143,30 @@ describe('evaluateSuspension', () => {
     expect(result).toBeNull();
   });
 
-  it('recommends suspension for 15+ unconfirmed payments', async () => {
+  it('recommends suspension for 15+ live unconfirmed cash payments', async () => {
     const prisma = createMockPrisma({
-      driver: { unconfirmedPayments: 15, suspensions: [] },
+      driver: { suspensions: [] },
+      unconfirmedPayments: 15, // authoritative live count
     });
     const result = await evaluateSuspension(prisma, 'driver-1');
     expect(result).not.toBeNull();
     expect(result!.shouldSuspend).toBe(true);
     expect(result!.reason).toContain('unconfirmed');
+  });
+
+  it('does NOT suspend on a drifted counter when the ledger shows no pending cash payments', async () => {
+    // Regression (live audit 2026-09-25): the cached field said 15 while every
+    // payment had been confirmed → false-positive suspension.
+    const prisma = createMockPrisma({
+      driver: { unconfirmedPayments: 15, suspensions: [] },
+      unconfirmedPayments: 0, // ledger truth
+    });
+    const result = await evaluateSuspension(prisma, 'driver-1');
+    if (result) {
+      expect(result.reason).not.toContain('unconfirmed');
+    } else {
+      expect(result).toBeNull();
+    }
   });
 
   it('recommends suspension for 10+ complaints', async () => {
@@ -192,10 +213,10 @@ describe('evaluateSuspension', () => {
       driver: {
         ratingAvg: 2.5,
         totalTrips: 50,
-        unconfirmedPayments: 15,
         complaintCount: 12,
         suspensions: [],
       },
+      unconfirmedPayments: 15,
     });
     const result = await evaluateSuspension(prisma, 'driver-1');
     expect(result).not.toBeNull();

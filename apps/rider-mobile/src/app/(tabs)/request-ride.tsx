@@ -31,6 +31,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useI18n, formatCurrency, getLocale } from '@ubercole/shared';
 import { apiRequest } from '../../lib/api-client';
 import { decodePolylineToLatLngs } from '../../lib/polyline';
+import * as ExpoLocation from 'expo-location';
 import { useTripStore } from '../../store/trip-store';
 import type { Location } from '../../store/trip-store';
 import { useAuthStore } from '../../lib/auth';
@@ -159,6 +160,9 @@ function parseLaterText(text: string): Date | null {
   return at;
 }
 
+/** Demo-centre fallback used when GPS is unavailable (same as fleet/dashboard). */
+const DEFAULT_RIDER_POSITION = { latitude: 36.7538, longitude: 3.0588 };
+
 function regionFor(pickup: Location, dropoff: Location | null, extra: Location[] = []): Region {
   const pts = dropoff ? [pickup, dropoff, ...extra] : [pickup, ...extra];
   if (pts.length <= 1) {
@@ -259,6 +263,55 @@ export default function RequestRideScreen() {
   const routeSigRef = useRef('');
 
   const hasLocations = pickup !== null && dropoff !== null;
+
+  // Seed the pickup on entry. Device audit 2026-09-25: a rider without a GPS
+  // fix (indoors, emulator, denied permission) had no pickup → the ride
+  // options button stayed disabled with no way to proceed. Use the device
+  // position when permitted, else fall back to the demo centre — the same
+  // fallback fleet/dashboard already use. The label is refined in the
+  // background so a slow geocoder never blocks booking.
+  const pickupSeededRef = useRef(false);
+  useEffect(() => {
+    if (pickupSeededRef.current || pickup !== null) return;
+    pickupSeededRef.current = true;
+    let cancelled = false;
+    (async () => {
+      let next: Location = { ...DEFAULT_RIDER_POSITION, address: 'Position actuelle' };
+      try {
+        const perm = await ExpoLocation.getForegroundPermissionsAsync();
+        if (perm.status === 'granted') {
+          const pos = await ExpoLocation.getCurrentPositionAsync({
+            accuracy: ExpoLocation.Accuracy.Balanced,
+          });
+          next = {
+            latitude: pos.coords.latitude,
+            longitude: pos.coords.longitude,
+            address: 'Position actuelle',
+          };
+        }
+      } catch {
+        // GPS hiccup — keep the fallback so booking still works.
+      }
+      if (cancelled) return;
+      setPickup(next);
+      try {
+        const res = await apiRequest<{ reverse: { displayName: string } }>(
+          `/maps/geocode?lat=${next.latitude}&lon=${next.longitude}&reverse=1`,
+        );
+        const name = res.ok ? res.data.reverse?.displayName : '';
+        // The degraded reverse geocoder returns a bare "lat, lon" label —
+        // keep the friendly fallback instead.
+        if (!cancelled && name && !/^-?\d+\.\d+,\s*-?\d+\.\d+$/.test(name)) {
+          setPickup({ ...next, address: name });
+        }
+      } catch {
+        // Non-fatal — the pickup is already usable with the fallback label.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [pickup, setPickup]);
   const selectedEstimate = estimates[vehicleType];
 
   // --- Fare estimates for all vehicle types (re-run when locations change) ---

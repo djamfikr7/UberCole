@@ -901,3 +901,9 @@ Previously required a manual `psql` step + `read -r` pause. Now:
 - **Architecture notes (documented, by design)**: `driver:status ONLINE` alone does not add the driver to Redis GEO — a `driver:location` emit is required (the real app streams GPS on going online); `DRIVER_ARRIVING` has no production endpoint (MATCHED → ARRIVED is the live flow; the rider UI shows en-route from MATCHED).
 - Verified consistent live: `admin/stats` (totalDrivers=6, driversOnline, activeTrips), `dispatch/metrics`, wallet/ledger, settlement math.
 
+## 2026-09-25 (cont.) — Real-device ride on the physical phone (Honor PTP-AN10)
+- Rider APK logged in and targeted **staging over LAN** (device 192.168.100.7 → host 192.168.100.16:3005); cold-start API calls all 200. Real UI booking produced live estimates (`/pricing/estimate` ×4 + `/maps/route` + reverse geocode: Economy 9.28 DA).
+- **Full ride completed from the device UI**: the app created the trip → BullMQ matching worker offered it → driver accepted over socket → `POST /arrive` → PIN start → `POST /complete` (200). App showed "Terminée" with the correct breakdown; DB `COMPLETED, fareFinal 9.28, CASH, PIN set, payment PENDING, driverEarning 6.96`.
+- **Finding fixed (rider app)**: booking required a resolved GPS pickup — with no fix it silently disabled "Voir les options" with no fallback, so an indoor/no-GPS rider could not book. Now seeds the pickup from the device position when permitted, else the demo-centre fallback (same as fleet/dashboard), with background reverse-geocode label refinement (`request-ride.tsx`).
+- Environment note: USB link re-enumerated repeatedly during the session (tunnels must be re-added after each reconnect).
+

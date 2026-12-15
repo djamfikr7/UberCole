@@ -47,8 +47,8 @@ export default function DispatcherLoginPage() {
           <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required
             className="w-full h-10 px-3 rounded bg-surface-input border border-border text-text-primary" />
         </div>
-        {error && <p className="text-sm text-red-400">{error}</p>}
-        <button type="submit" disabled={loading} className="w-full h-10 bg-sky-500 hover:bg-sky-600 rounded font-semibold text-white disabled:opacity-50">
+        {error && <p className="text-sm text-danger">{error}</p>}
+        <button type="submit" disabled={loading} className="w-full h-10 bg-primary hover:bg-primary rounded font-semibold text-primary-foreground disabled:opacity-50">
           {loading ? 'Signing in…' : 'Sign in'}
         </button>
       </form>

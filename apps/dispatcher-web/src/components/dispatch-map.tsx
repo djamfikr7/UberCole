@@ -260,7 +260,7 @@ export function DispatchMap({ trips, selectedTripId }: DispatchMapProps) {
         <div className="absolute bottom-4 left-4 z-10 w-72 rounded-lg border border-border bg-surface-card/95 p-3 text-sm shadow-xl backdrop-blur">
           <div className="mb-2 flex items-center justify-between">
             <span
-              className="rounded px-2 py-0.5 text-xs font-semibold text-slate-900"
+              className="rounded px-2 py-0.5 text-xs font-semibold text-foreground"
               style={{ backgroundColor: statusColor(selectedTrip.status) }}
             >
               {selectedTrip.status.replace(/_/g, ' ')}

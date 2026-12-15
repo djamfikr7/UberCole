@@ -59,11 +59,11 @@ export default function DriversPage() {
     <div className="space-y-4 p-6">
       <div>
         <h1 className="text-2xl font-bold">Drivers</h1>
-        <p className="mt-1 text-sm text-slate-500">Directory, approvals, and suspensions</p>
+        <p className="mt-1 text-sm text-muted-foreground">Directory, approvals, and suspensions</p>
       </div>
 
       {/* Tabs */}
-      <div className="flex gap-1 rounded-lg border border-slate-200 bg-white p-1 dark:border-slate-700 dark:bg-slate-800 w-fit">
+      <div className="flex gap-1 rounded-lg border border-border bg-white p-1 dark:border-border dark:bg-card w-fit">
         {([
           ['all', 'All Drivers'],
           ['pending', 'Pending Approval'],
@@ -75,8 +75,8 @@ export default function DriversPage() {
             className={cn(
               'rounded-md px-4 py-1.5 text-sm font-medium transition-colors',
               tab === key
-                ? 'bg-slate-900 text-white dark:bg-sky-500'
-                : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-700'
+                ? 'bg-background text-white dark:bg-primary'
+                : 'text-muted-foreground hover:bg-muted dark:text-muted-foreground dark:hover:bg-elevated'
             )}
           >
             {label}
@@ -109,11 +109,11 @@ function AllDriversTab() {
   return (
     <>
       <div className="relative w-72">
-        <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+        <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
         <Input value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} placeholder="Search drivers…" className="pl-9" />
       </div>
 
-      <div className="rounded-lg border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-800/40">
+      <div className="rounded-lg border border-border bg-white dark:border-border dark:bg-card/40">
         {isLoading ? (
           <TableSkeleton rows={6} cols={6} />
         ) : !data || data.drivers.length === 0 ? (
@@ -129,25 +129,25 @@ function AllDriversTab() {
                   <TR key={d.id} className="cursor-pointer" onClick={() => setSelectedId(d.id)}>
                     <TD>
                       <div className="flex items-center gap-3">
-                        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-xs font-bold text-emerald-600 dark:bg-emerald-900/40 dark:text-emerald-400">
+                        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-secondary/10 text-xs font-bold text-secondary dark:bg-secondary/40 dark:text-secondary">
                           {d.user.fullName.charAt(0)}
                         </div>
                         <div className="min-w-0">
                           <p className="font-medium">{d.user.fullName}</p>
-                          <p className="truncate text-xs text-slate-400">{d.user.phone}</p>
+                          <p className="truncate text-xs text-muted-foreground">{d.user.phone}</p>
                         </div>
                       </div>
                     </TD>
                     <TD><Badge variant={statusVariant(d.status)}>{d.status.replace(/_/g, ' ')}</Badge></TD>
-                    <TD className="text-sm text-slate-500">
+                    <TD className="text-sm text-muted-foreground">
                       {d.activeVehicle ? `${d.activeVehicle.year} ${d.activeVehicle.make} ${d.activeVehicle.model}` : '—'}
                     </TD>
                     <TD>
                       <span className="flex items-center gap-1 text-sm font-medium">
-                        {d.ratingAvg.toFixed(1)} <Star size={13} className="text-amber-400" />
+                        {d.ratingAvg.toFixed(1)} <Star size={13} className="text-accent" />
                       </span>
                     </TD>
-                    <TD className="text-sm text-slate-500">{d.totalTrips}</TD>
+                    <TD className="text-sm text-muted-foreground">{d.totalTrips}</TD>
                     <TD>
                       {d.documents.length > 0 ? (
                         <Badge variant={d.documents.some((doc) => doc.status === 'PENDING') ? 'warning' : 'success'}>
@@ -192,10 +192,10 @@ function PendingTab() {
   if (drivers.length === 0) {
     return (
       <EmptyState
-        icon={<CheckCircle2 size={26} className="text-emerald-500" />}
+        icon={<CheckCircle2 size={26} className="text-secondary" />}
         title="All caught up"
         description="No drivers awaiting approval."
-        className="rounded-lg border border-dashed border-slate-300 bg-white dark:border-slate-600 dark:bg-slate-800/40"
+        className="rounded-lg border border-dashed border-border bg-white dark:border-border dark:bg-card/40"
       />
     );
   }
@@ -210,27 +210,27 @@ function PendingTab() {
             <header className="flex items-center justify-between">
               <div>
                 <h2 className="font-semibold">{driver.user.fullName}</h2>
-                <p className="text-sm text-slate-500">{driver.user.email} · {driver.user.phone}</p>
+                <p className="text-sm text-muted-foreground">{driver.user.email} · {driver.user.phone}</p>
               </div>
               <Badge variant="warning">PENDING</Badge>
             </header>
 
             <section className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2">
               <div>
-                <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">
+                <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
                   Documents ({driver.documents.filter((d) => d.status === 'PENDING').length} pending)
                 </h3>
-                {driver.documents.length === 0 && <p className="text-sm text-slate-400">None uploaded</p>}
+                {driver.documents.length === 0 && <p className="text-sm text-muted-foreground">None uploaded</p>}
                 {driver.documents.map((doc) => (
                   <div key={doc.id} className="flex items-center justify-between py-1 text-sm">
-                    <a href={doc.fileUrl} target="_blank" rel="noreferrer" className="text-sky-600 hover:underline dark:text-sky-400">{doc.type}</a>
+                    <a href={doc.fileUrl} target="_blank" rel="noreferrer" className="text-primary hover:underline dark:text-primary">{doc.type}</a>
                     <Badge variant={doc.status === 'PENDING' ? 'warning' : doc.status === 'APPROVED' ? 'success' : 'danger'}>{doc.status}</Badge>
                   </div>
                 ))}
               </div>
               <div>
-                <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">Vehicles ({driver.vehicles.length})</h3>
-                {driver.vehicles.length === 0 && <p className="text-sm text-slate-400">None registered</p>}
+                <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Vehicles ({driver.vehicles.length})</h3>
+                {driver.vehicles.length === 0 && <p className="text-sm text-muted-foreground">None registered</p>}
                 {driver.vehicles.map((v) => (
                   <div key={v.id} className="py-1 text-sm">
                     {v.year} {v.make} {v.model} · <code className="text-xs">{v.plateNumber}</code>{' '}
@@ -240,7 +240,7 @@ function PendingTab() {
               </div>
             </section>
 
-            <footer className="mt-4 flex justify-end gap-2 border-t border-slate-200 pt-3 dark:border-slate-700">
+            <footer className="mt-4 flex justify-end gap-2 border-t border-border pt-3 dark:border-border">
               <Button size="sm" variant="outline" onClick={() => approve.mutate({ id: driver.id, approved: false, reason: 'Documents insufficient' })} disabled={approve.isPending}>
                 Reject
               </Button>
@@ -285,17 +285,17 @@ function SuspendedTab() {
   if (drivers.length === 0) {
     return (
       <EmptyState
-        icon={<CheckCircle2 size={26} className="text-emerald-500" />}
+        icon={<CheckCircle2 size={26} className="text-secondary" />}
         title="No suspended drivers"
         description="Nothing to review here."
-        className="rounded-lg border border-dashed border-slate-300 bg-white dark:border-slate-600 dark:bg-slate-800/40"
+        className="rounded-lg border border-dashed border-border bg-white dark:border-border dark:bg-card/40"
       />
     );
   }
 
   return (
     <>
-      <div className="rounded-lg border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-800/40">
+      <div className="rounded-lg border border-border bg-white dark:border-border dark:bg-card/40">
         <div className="p-4">
           <Table>
             <THead>
@@ -306,8 +306,8 @@ function SuspendedTab() {
                 <TR key={d.id} className="cursor-pointer" onClick={() => setSelectedId(d.id)}>
                   <TD className="font-medium">{d.user.fullName}</TD>
                   <TD><Badge variant="danger">{d.status.replace(/_/g, ' ')}</Badge></TD>
-                  <TD className="max-w-xs truncate text-sm text-slate-500">{d.suspensions[0]?.reason ?? '—'}</TD>
-                  <TD className="text-xs text-slate-500">{d.suspensions[0] ? new Date(d.suspensions[0].startedAt).toLocaleDateString() : '—'}</TD>
+                  <TD className="max-w-xs truncate text-sm text-muted-foreground">{d.suspensions[0]?.reason ?? '—'}</TD>
+                  <TD className="text-xs text-muted-foreground">{d.suspensions[0] ? new Date(d.suspensions[0].startedAt).toLocaleDateString() : '—'}</TD>
                   <TD>
                     <Button
                       size="sm"

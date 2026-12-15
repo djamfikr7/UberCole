@@ -1,6 +1,60 @@
 
 ---
 
+## 2026-12-15 — Real-DB baseline, immutable audit chain, double-entry ledger, dependency triage
+
+**Context:** Continued the consolidation: brought up a real PostgreSQL 16 instance and worked the P0 integrity backlog instead of documenting it.
+
+**Infrastructure / portability:**
+- The PostGIS `CREATE EXTENSION` in `20260725_soft_delete_postgis` is now conditional (`pg_available_extensions` check). Plain PostgreSQL (no PostGIS package, common on Windows) can provision a fresh DB; PostGIS is still enabled where installed. All migrations apply cleanly.
+- Full backend suite against PostgreSQL: **24 files / 220 tests passed** (previously the DB-backed auth suite could not run).
+
+**P0-2 Immutable audit trail (TRU-05, TRU-28):**
+- `prisma/migrations/20261214000000_audit_hash_chain`: hash chain in a dedicated `audit` schema (invisible to Prisma drift detection), append-only triggers on `AuditLog` and the chain, SHA-256 via pgcrypto with MD5 fallback, backfill of existing rows.
+- `src/services/audit-chain.service.ts` recomputes the chain; `GET /api/v1/admin-ext/audit-logs/verify` returns 200 intact / 409 with break points.
+- Tests: 9 unit + 7 DB (UPDATE/DELETE/TRUNCATE rejected; tampered row reported at the exact seq, then restored).
+
+**P0-1 Ledger core (PAY-01, PAY-02):**
+- Datamodel: `LedgerWallet`, `LedgerAccount`, `LedgerTxn`, `LedgerEntry` (+ enums), migration `20261214210624_ledger_core` with a DEFERRED balanced-posting constraint trigger, no-entries guard, currency guard, append-only entries, and idempotent opening-balance backfill from `Wallet.balance`.
+- `src/services/ledger.service.ts`: one balanced posting API, idempotency keys, optimistic locking with global lock order, spendable-account overdraft guard, wallet-cache reconciliation.
+- Dual-write wired into: trip wallet payment, cash confirmation (cash-clearing/revenue facets), driver earning, tips, refunds, withdrawals, payout confirmation, cash top-up confirmation, cancellation fee/compensation, delivery/quest settlement, fleet unlock/ride.
+- `npm run ledger:reconcile` (backend) proves `Wallet.balance` == ledger accounts.
+- Tests: 16 unit + 8 DB (unbalanced rejected at DB level, no-entry txn rejected, replay posts once, overdraw refused, concurrent spenders serialised, append-only, drift detection).
+
+**P0-4 Dependency triage:**
+- Applied `fastify@5.12.9` and `@fastify/jwt@10.2.9` (fast-jwt 6.3.8): backend runtime criticals 3 → 1 (the remaining one is ESLint-only `cross-spawn`).
+- `docs/integration/05-dependency-triage.md`: every remaining advisory with path, reachability verdict, remediation and owner; full-monorepo numbers recorded separately.
+- Fixed a time-bomb test (`auth-sessions.test.ts` pinned a refresh-token expiry to a fixed date).
+
+**Verified:** backend `tsc --noEmit` clean; 220/220 tests; ESLint clean on changed files (one pre-existing warning).
+
+---
+
+## 2026-12-14 — Multi-project consolidation: idea inventory, blueprint, backlog, and three backend additions
+
+**Context:** Resumed in `D:\project01\Haing drive` (snapshot of `D:\project01\UberCole03`, original untouched). Harvested every local (`D:\project01`) and GitHub (`djamfikr7`) ride-hailing project into one deduplicated inventory; preserved 534 raw source files under `docs/integration/sources/`.
+
+**Docs created:**
+- `docs/integration/01-idea-inventory.md` — sourced, deduplicated ideas with Implemented/Partial/New/Rejected status (incl. GitHub-only deltas: premium matching, profit dashboard, AI-support routing, specs103 canonical model)
+- `docs/integration/02-consolidated-blueprint.md` — canonical architecture, resolved conflicts (cash-only, modular monolith, one cancellation matrix, single-commission rule)
+- `docs/integration/03-implementation-backlog.md` — P0 integrity foundations (ledger, immutable audit, retention, dependency triage) → P1 trust/dispatch/hardening → P2/P3
+- `docs/integration/04-source-archive.md` — archive manifest and exclusions
+- `README.md` — onboarding (repo previously had none)
+
+**Code added (backend, no schema migration):**
+1. **Observability** — `src/plugins/observability.ts`: safe `x-request-id` echo, Prometheus `/metrics` (counters, latency histograms, process gauges), optional `METRICS_TOKEN`, bounded cardinality, excludes itself. Registered before all routes in `src/index.ts`. 6 tests.
+2. **Recency-weighted ratings** — `src/services/rating.service.ts` (90-day half-life, pure/testable); `rating.routes.ts` exposes `weightedRating` + true total count; `trip.routes.ts` write-back now stores weighted average in `ratingAvg` and returns `newAverage`/`ratingSummary`. 7 tests.
+3. **Session management API** — `GET /auth/sessions`, `DELETE /auth/sessions/:id`, `POST /auth/sessions/revoke-others`, `POST /auth/sessions/revoke-all`; no token values returned; cross-user revoke returns 404. 8 tests (mock Prisma).
+
+**Verification (this Windows machine):**
+- `prisma generate` OK; backend `tsc --noEmit` clean.
+- Backend tests excluding DB-backed `auth.routes.test.ts`: **171 passed, 19 files** (includes 21 new tests). Full suite/E2E not re-run — need PostgreSQL/Redis/Docker stack + seeded DB.
+- `npm audit` on full workspace tree reports advisories (pre-existing); tracked as backlog P0-4, no forced fixes applied.
+
+**Not changed:** money ledger migration (P0-1), trust/appeals, dispatch traces — designed and sequenced, not yet built. See backlog.
+
+---
+
 ## 2026-08-25 — Comprehensive service verification: 132/132 E2E tests pass across all 12 verticals
 
 **Context:** User expressed uncertainty about completeness of ride-sharing, deliveries, car assistance, shared rides, negotiation, and dynamic pricing. Ran full `all-in-one-e2e.ts` suite + targeted API probes.

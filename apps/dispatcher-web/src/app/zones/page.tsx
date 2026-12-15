@@ -65,7 +65,7 @@ export default function ZonesPage() {
           <h1 className="text-2xl font-bold">Surge Zone Editor</h1>
           <p className="text-sm text-text-tertiary mt-1">Configure demand-based pricing zones</p>
         </div>
-        <button onClick={() => setShowForm(!showForm)} className="px-4 py-2 bg-blue-600 text-white rounded-lg text-sm font-medium hover:bg-blue-700 transition-colors">
+        <button onClick={() => setShowForm(!showForm)} className="px-4 py-2 bg-primary text-primary-foreground rounded-lg text-sm font-medium hover:bg-primary transition-colors">
           {showForm ? 'Cancel' : '+ New Zone'}
         </button>
       </div>
@@ -76,7 +76,7 @@ export default function ZonesPage() {
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             <div>
               <label className="block text-xs text-text-tertiary mb-1">Zone name</label>
-              <input className="w-full bg-surface-input border border-border rounded-lg px-3 py-2 text-sm text-text-primary placeholder-text-tertiary focus:border-blue-500 focus:outline-none" placeholder="e.g. Downtown Core" value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} />
+              <input className="w-full bg-surface-input border border-border rounded-lg px-3 py-2 text-sm text-text-primary placeholder-text-tertiary focus:border-primary focus:outline-none" placeholder="e.g. Downtown Core" value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} />
             </div>
             <div>
               <label className="block text-xs text-text-tertiary mb-1">Multiplier: {form.multiplier.toFixed(1)}x</label>
@@ -84,10 +84,10 @@ export default function ZonesPage() {
             </div>
             <div>
               <label className="block text-xs text-text-tertiary mb-1">GeoJSON polygon</label>
-              <input className="w-full bg-surface-input border border-border rounded-lg px-3 py-2 text-xs text-text-primary font-mono placeholder-text-tertiary focus:border-blue-500 focus:outline-none" value={form.zoneGeo} onChange={e => setForm({ ...form, zoneGeo: e.target.value })} />
+              <input className="w-full bg-surface-input border border-border rounded-lg px-3 py-2 text-xs text-text-primary font-mono placeholder-text-tertiary focus:border-primary focus:outline-none" value={form.zoneGeo} onChange={e => setForm({ ...form, zoneGeo: e.target.value })} />
             </div>
           </div>
-          <button onClick={create} disabled={saving} className="mt-4 px-6 py-2 bg-emerald-600 text-white rounded-lg text-sm font-medium hover:bg-emerald-700 disabled:opacity-50 transition-colors">
+          <button onClick={create} disabled={saving} className="mt-4 px-6 py-2 bg-secondary text-secondary-foreground rounded-lg text-sm font-medium hover:bg-secondary disabled:opacity-50 transition-colors">
             {saving ? 'Saving...' : 'Save Zone'}
           </button>
         </div>
@@ -95,13 +95,13 @@ export default function ZonesPage() {
 
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
         {zones.map(z => (
-          <div key={z.id} className={`rounded-xl border p-5 transition-colors ${z.isActive ? 'bg-surface-card border-orange-500/50' : 'bg-surface-card/50 border-border'}`}>
+          <div key={z.id} className={`rounded-xl border p-5 transition-colors ${z.isActive ? 'bg-surface-card border-accent/50' : 'bg-surface-card/50 border-border'}`}>
             <div className="flex justify-between items-start mb-3">
               <div>
                 <p className="font-semibold text-text-primary">{z.name}</p>
                 <p className="text-xs text-text-tertiary mt-0.5">Created {new Date(z.createdAt).toLocaleDateString()}</p>
               </div>
-              <button onClick={() => toggle(z)} className={`px-2.5 py-1 rounded-full text-xs font-medium transition-colors ${z.isActive ? 'bg-orange-500/20 text-orange-500 dark:text-orange-400 border border-orange-500/30' : 'bg-surface-input text-text-tertiary'}`}>
+              <button onClick={() => toggle(z)} className={`px-2.5 py-1 rounded-full text-xs font-medium transition-colors ${z.isActive ? 'bg-accent/20 text-accent dark:text-accent border border-accent/30' : 'bg-surface-input text-text-tertiary'}`}>
                 {z.isActive ? 'Active' : 'Inactive'}
               </button>
             </div>
@@ -114,9 +114,9 @@ export default function ZonesPage() {
                 step="0.1"
                 value={z.multiplier}
                 onChange={e => updateMultiplier(z, +e.target.value)}
-                className="w-20 bg-surface-input border border-border rounded px-2 py-1 text-sm text-orange-500 dark:text-orange-400 font-bold text-center focus:border-orange-500 focus:outline-none"
+                className="w-20 bg-surface-input border border-border rounded px-2 py-1 text-sm text-accent dark:text-accent font-bold text-center focus:border-accent focus:outline-none"
               />
-              <span className="text-orange-500 dark:text-orange-400 font-bold text-sm">x</span>
+              <span className="text-accent dark:text-accent font-bold text-sm">x</span>
             </div>
           </div>
         ))}

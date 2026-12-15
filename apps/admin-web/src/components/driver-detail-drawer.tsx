@@ -46,8 +46,8 @@ interface DriverPerformance {
 function Row({ label, value }: { label: string; value: React.ReactNode }) {
   return (
     <div className="flex items-start justify-between gap-4 py-2 text-sm">
-      <span className="shrink-0 text-slate-500 dark:text-slate-400">{label}</span>
-      <span className="min-w-0 text-right font-medium text-slate-900 dark:text-slate-100">{value}</span>
+      <span className="shrink-0 text-muted-foreground dark:text-muted-foreground">{label}</span>
+      <span className="min-w-0 text-right font-medium text-foreground dark:text-foreground">{value}</span>
     </div>
   );
 }
@@ -122,40 +122,40 @@ export function DriverDetailDrawer({ driverId, onClose }: { driverId: string | n
         }
       >
         {isLoading || !d ? (
-          <div className="flex justify-center py-16 text-slate-400">
+          <div className="flex justify-center py-16 text-muted-foreground">
             <Loader2 className="animate-spin" size={22} />
           </div>
         ) : (
           <div className="space-y-5">
             {/* Identity */}
             <div className="flex items-center gap-3">
-              <div className="flex h-12 w-12 items-center justify-center rounded-full bg-emerald-100 text-lg font-bold text-emerald-600 dark:bg-emerald-900/40 dark:text-emerald-400">
+              <div className="flex h-12 w-12 items-center justify-center rounded-full bg-secondary/10 text-lg font-bold text-secondary dark:bg-secondary/40 dark:text-secondary">
                 {d.user.fullName.charAt(0)}
               </div>
               <div className="min-w-0 flex-1">
                 <p className="truncate font-semibold">{d.user.fullName}</p>
-                <p className="truncate text-sm text-slate-500">{d.user.email} · {d.user.phone}</p>
+                <p className="truncate text-sm text-muted-foreground">{d.user.email} · {d.user.phone}</p>
               </div>
               <Badge variant={driverStatusVariant(d.status)}>{d.status.replace(/_/g, ' ')}</Badge>
             </div>
 
             {/* Stats */}
             <div className="grid grid-cols-3 gap-2">
-              <div className="rounded-lg border border-slate-200 p-3 text-center dark:border-slate-700">
-                <p className="flex items-center justify-center gap-1 text-lg font-bold">{d.ratingAvg.toFixed(1)} <Star size={14} className="text-amber-400" /></p>
-                <p className="text-xs text-slate-500">Rating</p>
+              <div className="rounded-lg border border-border p-3 text-center dark:border-border">
+                <p className="flex items-center justify-center gap-1 text-lg font-bold">{d.ratingAvg.toFixed(1)} <Star size={14} className="text-accent" /></p>
+                <p className="text-xs text-muted-foreground">Rating</p>
               </div>
-              <div className="rounded-lg border border-slate-200 p-3 text-center dark:border-slate-700">
+              <div className="rounded-lg border border-border p-3 text-center dark:border-border">
                 <p className="text-lg font-bold">{d.totalTrips}</p>
-                <p className="text-xs text-slate-500">Trips</p>
+                <p className="text-xs text-muted-foreground">Trips</p>
               </div>
-              <div className="rounded-lg border border-slate-200 p-3 text-center dark:border-slate-700">
+              <div className="rounded-lg border border-border p-3 text-center dark:border-border">
                 <p className="text-lg font-bold">${Number(d.totalEarnings ?? 0).toFixed(0)}</p>
-                <p className="text-xs text-slate-500">Earned</p>
+                <p className="text-xs text-muted-foreground">Earned</p>
               </div>
             </div>
 
-            <div className="rounded-lg border border-slate-200 px-4 py-2 dark:border-slate-700">
+            <div className="rounded-lg border border-border px-4 py-2 dark:border-border">
               <Row label="Acceptance rate" value={`${Math.round(d.acceptanceRate)}%`} />
               <Row label="Cancellation rate" value={`${Math.round(d.cancellationRate)}%`} />
               <Row label="Active vehicle" value={d.activeVehicle ? <code className="text-xs">{d.activeVehicle.plateNumber}</code> : '—'} />
@@ -164,24 +164,24 @@ export function DriverDetailDrawer({ driverId, onClose }: { driverId: string | n
 
             {/* Performance scorecard (GapAnalysis row 4 — rich endpoint now consumed) */}
             {perf && (
-              <div className="rounded-lg border border-slate-200 p-4 dark:border-slate-700">
-                <h4 className="mb-3 text-xs font-semibold uppercase tracking-wide text-slate-500">Performance Scorecard</h4>
+              <div className="rounded-lg border border-border p-4 dark:border-border">
+                <h4 className="mb-3 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Performance Scorecard</h4>
                 <div className="grid grid-cols-2 gap-3">
-                  <div className="rounded-md bg-slate-50 p-3 dark:bg-slate-800">
-                    <p className="text-lg font-bold text-emerald-600">${Number(perf.earnings?.driverEarningsTotal ?? 0).toFixed(2)}</p>
-                    <p className="text-xs text-slate-500">Driver earnings</p>
+                  <div className="rounded-md bg-background p-3 dark:bg-card">
+                    <p className="text-lg font-bold text-secondary">${Number(perf.earnings?.driverEarningsTotal ?? 0).toFixed(2)}</p>
+                    <p className="text-xs text-muted-foreground">Driver earnings</p>
                   </div>
-                  <div className="rounded-md bg-slate-50 p-3 dark:bg-slate-800">
-                    <p className="text-lg font-bold">{perf.tripStats?.completedCount ?? 0}<span className="text-sm text-slate-400">/{perf.tripStats?.tripCount ?? 0}</span></p>
-                    <p className="text-xs text-slate-500">Completed / total trips</p>
+                  <div className="rounded-md bg-background p-3 dark:bg-card">
+                    <p className="text-lg font-bold">{perf.tripStats?.completedCount ?? 0}<span className="text-sm text-muted-foreground">/{perf.tripStats?.tripCount ?? 0}</span></p>
+                    <p className="text-xs text-muted-foreground">Completed / total trips</p>
                   </div>
                 </div>
                 {perf.recentTrips && perf.recentTrips.length > 0 && (
                   <div className="mt-3 space-y-1.5">
-                    <p className="text-xs font-medium text-slate-500">Recent trips</p>
+                    <p className="text-xs font-medium text-muted-foreground">Recent trips</p>
                     {perf.recentTrips.slice(0, 4).map((t) => (
                       <div key={t.id} className="flex items-center justify-between gap-2 text-xs">
-                        <span className="truncate text-slate-600 dark:text-slate-300">
+                        <span className="truncate text-muted-foreground dark:text-muted-foreground">
                           {t.pickupAddress} → {t.destinationAddress}
                         </span>
                         <Badge variant={t.status === 'COMPLETED' ? 'success' : t.status === 'CANCELLED' ? 'danger' : 'info'}>
@@ -196,13 +196,13 @@ export function DriverDetailDrawer({ driverId, onClose }: { driverId: string | n
 
             {/* Vehicles */}
             <div>
-              <h4 className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">Vehicles ({d.vehicles.length})</h4>
+              <h4 className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Vehicles ({d.vehicles.length})</h4>
               {d.vehicles.length === 0 ? (
-                <p className="text-sm text-slate-400">No vehicles registered</p>
+                <p className="text-sm text-muted-foreground">No vehicles registered</p>
               ) : (
                 <ul className="space-y-2">
                   {d.vehicles.map((v) => (
-                    <li key={v.id} className="flex items-center justify-between rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-slate-700">
+                    <li key={v.id} className="flex items-center justify-between rounded-lg border border-border px-3 py-2 text-sm dark:border-border">
                       <span>{v.year} {v.make} {v.model} · <code className="text-xs">{v.plateNumber}</code></span>
                       <Badge variant={v.status === 'ACTIVE' ? 'success' : 'neutral'}>{v.type}</Badge>
                     </li>
@@ -213,14 +213,14 @@ export function DriverDetailDrawer({ driverId, onClose }: { driverId: string | n
 
             {/* Documents */}
             <div>
-              <h4 className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">Documents ({d.documents.length})</h4>
+              <h4 className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Documents ({d.documents.length})</h4>
               {d.documents.length === 0 ? (
-                <p className="text-sm text-slate-400">No documents uploaded</p>
+                <p className="text-sm text-muted-foreground">No documents uploaded</p>
               ) : (
                 <ul className="space-y-2">
                   {d.documents.map((doc) => (
-                    <li key={doc.id} className="flex items-center justify-between rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-slate-700">
-                      <a href={doc.fileUrl} target="_blank" rel="noreferrer" className="text-sky-600 hover:underline dark:text-sky-400">{doc.type}</a>
+                    <li key={doc.id} className="flex items-center justify-between rounded-lg border border-border px-3 py-2 text-sm dark:border-border">
+                      <a href={doc.fileUrl} target="_blank" rel="noreferrer" className="text-primary hover:underline dark:text-primary">{doc.type}</a>
                       <Badge variant={doc.status === 'APPROVED' ? 'success' : doc.status === 'PENDING' ? 'warning' : 'danger'}>{doc.status}</Badge>
                     </li>
                   ))}
@@ -231,16 +231,16 @@ export function DriverDetailDrawer({ driverId, onClose }: { driverId: string | n
             {/* Suspension history */}
             {d.suspensions.length > 0 && (
               <div>
-                <h4 className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">Suspensions</h4>
+                <h4 className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Suspensions</h4>
                 <ul className="space-y-2">
                   {d.suspensions.map((s) => (
-                    <li key={s.id} className="rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-slate-700">
+                    <li key={s.id} className="rounded-lg border border-border px-3 py-2 text-sm dark:border-border">
                       <div className="flex items-center justify-between">
                         <Badge variant={s.liftedAt ? 'neutral' : 'danger'}>{s.type}</Badge>
-                        <span className="text-xs text-slate-400">{new Date(s.startedAt).toLocaleDateString()}</span>
+                        <span className="text-xs text-muted-foreground">{new Date(s.startedAt).toLocaleDateString()}</span>
                       </div>
-                      <p className="mt-1 text-xs text-slate-500">{s.reason}</p>
-                      {s.liftedAt && <p className="text-xs text-emerald-600">Lifted {new Date(s.liftedAt).toLocaleDateString()}</p>}
+                      <p className="mt-1 text-xs text-muted-foreground">{s.reason}</p>
+                      {s.liftedAt && <p className="text-xs text-secondary">Lifted {new Date(s.liftedAt).toLocaleDateString()}</p>}
                     </li>
                   ))}
                 </ul>
@@ -268,7 +268,7 @@ export function DriverDetailDrawer({ driverId, onClose }: { driverId: string | n
           <div>
             <label className="mb-1 block text-sm font-medium">Type</label>
             <select
-              className="h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm dark:border-slate-600 dark:bg-slate-800"
+              className="h-10 w-full rounded-md border border-border bg-white px-3 text-sm dark:border-border dark:bg-card"
               value={suspendType}
               onChange={(e) => setSuspendType(e.target.value as 'TEMPORARY' | 'PERMANENT')}
             >

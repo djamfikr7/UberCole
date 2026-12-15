@@ -77,13 +77,13 @@ export default function FeatureFlagsPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold">Feature Flags</h1>
-          <p className="mt-1 text-sm text-slate-500">Gradual rollout toggles, applied in real time</p>
+          <p className="mt-1 text-sm text-muted-foreground">Gradual rollout toggles, applied in real time</p>
         </div>
         <Badge variant="info">{enabledCount} of {keys.length} enabled</Badge>
       </div>
 
       {error ? (
-        <ErrorState title="Failed to load feature flags" onRetry={() => refetch()} className="rounded-lg border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-800" />
+        <ErrorState title="Failed to load feature flags" onRetry={() => refetch()} className="rounded-lg border border-border bg-white dark:border-border dark:bg-card" />
       ) : isLoading ? (
         <div className="grid gap-3 md:grid-cols-2"><CardSkeleton /><CardSkeleton /><CardSkeleton /><CardSkeleton /></div>
       ) : keys.length === 0 ? (
@@ -95,7 +95,7 @@ export default function FeatureFlagsPage() {
             if (groupKeys.length === 0) return null;
             return (
               <div key={group}>
-                <h2 className="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-400">{group}</h2>
+                <h2 className="mb-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">{group}</h2>
                 <div className="grid gap-3 md:grid-cols-2">
                   {groupKeys.map((key) => (
                     <FlagCard key={key} flagKey={key} enabled={flags[key]} onToggle={(enabled) => toggle.mutate({ flag: key, enabled })} />
@@ -113,20 +113,20 @@ export default function FeatureFlagsPage() {
 function FlagCard({ flagKey, enabled, onToggle }: { flagKey: string; enabled: boolean; onToggle: (enabled: boolean) => void }) {
   const meta = metaFor(flagKey);
   return (
-    <div className="flex items-center justify-between gap-4 rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-700 dark:bg-slate-800/60">
+    <div className="flex items-center justify-between gap-4 rounded-lg border border-border bg-white p-4 dark:border-border dark:bg-card/60">
       <div className="min-w-0">
         <div className="flex items-center gap-2">
-          <h3 className="font-semibold text-slate-900 dark:text-slate-100">{meta.name}</h3>
-          <code className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-500 dark:bg-slate-900 dark:text-slate-400">{flagKey}</code>
+          <h3 className="font-semibold text-foreground dark:text-foreground">{meta.name}</h3>
+          <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground dark:bg-background dark:text-muted-foreground">{flagKey}</code>
         </div>
-        <p className="mt-1 truncate text-sm text-slate-500 dark:text-slate-400">{meta.description}</p>
+        <p className="mt-1 truncate text-sm text-muted-foreground dark:text-muted-foreground">{meta.description}</p>
       </div>
       <button
         role="switch"
         aria-checked={enabled}
         aria-label={`Toggle ${meta.name}`}
         onClick={() => onToggle(!enabled)}
-        className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${enabled ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-slate-600'}`}
+        className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${enabled ? 'bg-secondary' : 'bg-elevated dark:bg-elevated'}`}
       >
         <span className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-all ${enabled ? 'left-[22px]' : 'left-0.5'}`} />
       </button>

@@ -5,6 +5,7 @@
 
 import { FastifyInstance, FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
+import { LedgerAccountKind, LedgerDirection, postWalletMovement } from '../services/ledger.service.js';
 
 const topUpSchema = z.object({
   amount: z.number().positive().max(500),
@@ -85,7 +86,16 @@ export const walletRoutes: FastifyPluginAsync = async (fastify: FastifyInstance)
     // Atomic: deduct balance + create transaction in a single DB transaction
     const updatedWallet = await prisma.$transaction(async (tx: any) => {
       const w = await tx.wallet.update({ where: { id: wallet.id }, data: { balance: newBalance } });
-      await tx.walletTransaction.create({ data: { walletId: wallet.id, type: 'WITHDRAWAL', amount, balanceAfter: newBalance, description: 'Driver withdrawal' } });
+      const walletTx = await tx.walletTransaction.create({ data: { walletId: wallet.id, type: 'WITHDRAWAL', amount, balanceAfter: newBalance, description: 'Driver withdrawal' } });
+      await postWalletMovement(tx, {
+        walletTxId: walletTx.id,
+        userId: (request.user as any).userId,
+        amount,
+        type: 'WITHDRAWAL',
+        direction: LedgerDirection.DEBIT,
+        // Drivers earn into DRIVER_PAYABLE; debit that account, not USER_WALLET.
+        ownerKind: LedgerAccountKind.DRIVER_PAYABLE,
+      });
       return w;
     });
 

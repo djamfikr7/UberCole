@@ -44,6 +44,10 @@ const refreshSchema = z.object({
   refreshToken: z.string(),
 });
 
+const revokeOthersSchema = z.object({
+  refreshToken: z.string().min(1),
+});
+
 // --- Route Plugin ---
 
 export const authRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) => {
@@ -311,6 +315,66 @@ export const authRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
     }
 
     return reply.send({ message: 'Logged out successfully' });
+  });
+
+  // GET /auth/sessions — list active refresh sessions without exposing tokens.
+  // Access tokens are stateless and expire naturally within 15 minutes; this
+  // surface lets a user recognize and revoke a lost/stolen device's session.
+  fastify.get('/sessions', { preHandler: [(fastify as any).authenticate] }, async (request, reply) => {
+    const userId = (request.user as any).userId;
+    const sessions = await prisma.refreshToken.findMany({
+      where: { userId, revoked: false, expiresAt: { gt: new Date() } },
+      select: { id: true, createdAt: true, expiresAt: true },
+      orderBy: { createdAt: 'desc' },
+    });
+    return reply.send({ sessions });
+  });
+
+  // DELETE /auth/sessions/:id — revoke one of the caller's own sessions.
+  fastify.delete('/sessions/:id', { preHandler: [(fastify as any).authenticate] }, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const result = await prisma.refreshToken.updateMany({
+      where: { id, userId: (request.user as any).userId, revoked: false },
+      data: { revoked: true },
+    });
+    if (result.count === 0) {
+      return reply.status(404).send({ error: 'NOT_FOUND', message: 'Active session not found' });
+    }
+    return reply.send({ revoked: true, sessionId: id });
+  });
+
+  // POST /auth/sessions/revoke-others — keep this device, sign out the rest.
+  fastify.post('/sessions/revoke-others', { preHandler: [(fastify as any).authenticate] }, async (request, reply) => {
+    const parsed = revokeOthersSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.status(400).send({ error: 'VALIDATION_ERROR', message: 'refreshToken is required' });
+    }
+    const userId = (request.user as any).userId;
+    const current = await prisma.refreshToken.findUnique({
+      where: { token: parsed.data.refreshToken },
+      select: { userId: true, revoked: true, expiresAt: true },
+    });
+    if (!current || current.userId !== userId || current.revoked || current.expiresAt < new Date()) {
+      return reply.status(401).send({
+        error: 'INVALID_REFRESH_TOKEN',
+        message: 'Refresh token is invalid or expired',
+      });
+    }
+
+    const result = await prisma.refreshToken.updateMany({
+      where: { userId, revoked: false, token: { not: parsed.data.refreshToken } },
+      data: { revoked: true },
+    });
+    return reply.send({ revoked: true, revokedCount: result.count });
+  });
+
+  // POST /auth/sessions/revoke-all — emergency sign-out on every device.
+  fastify.post('/sessions/revoke-all', { preHandler: [(fastify as any).authenticate] }, async (request, reply) => {
+    const result = await prisma.refreshToken.updateMany({
+      where: { userId: (request.user as any).userId, revoked: false },
+      data: { revoked: true },
+    });
+    return reply.send({ revoked: true, revokedCount: result.count });
   });
 
   // GET /auth/me

@@ -82,7 +82,7 @@ export function DriverPicker({ tripId, pickupLat, pickupLng, vehicleType, mode, 
         {loading && <p className="text-sm text-text-tertiary py-4 text-center">Searching nearby drivers…</p>}
 
         {error && (
-          <p className="text-xs text-red-400 bg-red-400/10 rounded px-2 py-1 mb-2">{error}</p>
+          <p className="text-xs text-danger bg-danger/10 rounded px-2 py-1 mb-2">{error}</p>
         )}
 
         {!loading && drivers.length === 0 && !error && (
@@ -107,7 +107,7 @@ export function DriverPicker({ tripId, pickupLat, pickupLng, vehicleType, mode, 
               <button
                 onClick={() => handleAssign(d.id)}
                 disabled={submitting !== null}
-                className="ml-2 shrink-0 px-3 py-1.5 text-xs font-medium rounded-md bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white transition-colors"
+                className="ml-2 shrink-0 px-3 py-1.5 text-xs font-medium rounded-md bg-primary hover:bg-primary disabled:opacity-50 text-primary-foreground transition-colors"
               >
                 {submitting === d.id ? '…' : mode === 'assign' ? 'Assign' : 'Reassign'}
               </button>

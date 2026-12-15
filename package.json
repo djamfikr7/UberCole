@@ -27,7 +27,10 @@
     "db:migrate": "echo \"Run db:migrate from apps/backend\" && exit 0",
     "db:seed": "echo \"Run db:seed from apps/backend\" && exit 0",
     "docker:up": "docker compose -f infrastructure/docker-compose.yml up -d",
-    "docker:down": "docker compose -f infrastructure/docker-compose.yml down"
+    "docker:down": "docker compose -f infrastructure/docker-compose.yml down",
+    "tokens:sync": "node scripts/sync-aurora-tokens.mjs",
+    "tokens:check": "node scripts/sync-aurora-tokens.mjs --check",
+    "theme:codemod": "node scripts/aurora-codemod.mjs"
   },
   "devDependencies": {
     "@playwright/test": "^1.62.0",

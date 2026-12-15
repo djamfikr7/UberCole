@@ -22,6 +22,7 @@
 import type { FastifyInstance, FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
 import { creditWalletTx, computeMerchantNet } from '../services/settlement.service.js';
+import { LedgerAccountKind, LedgerDirection, postWalletMovement } from '../services/ledger.service.js';
 
 const payoutSchema = z.object({
   amount: z.number().min(1).max(10_000_000),
@@ -116,7 +117,7 @@ export const settlementRoutes: FastifyPluginAsync = async (fastify: FastifyInsta
     await prisma.$transaction(async (tx) => {
       const newBalance = round2(Number(wallet.balance) - Number(payout.amount));
       await tx.wallet.update({ where: { id: wallet.id }, data: { balance: newBalance } });
-      await tx.walletTransaction.create({
+      const walletTx = await tx.walletTransaction.create({
         data: {
           walletId: wallet.id,
           type: 'WITHDRAWAL',
@@ -125,6 +126,22 @@ export const settlementRoutes: FastifyPluginAsync = async (fastify: FastifyInsta
           description: `${payout.role} payout (${payout.method})`,
           reference: payout.id,
         },
+      });
+      await postWalletMovement(tx, {
+        walletTxId: walletTx.id,
+        userId: payout.userId,
+        amount: Number(payout.amount),
+        type: 'WITHDRAWAL',
+        direction: LedgerDirection.DEBIT,
+        // Debit the account the money was actually earned into.
+        ownerKind:
+          payout.role === 'MERCHANT'
+            ? LedgerAccountKind.MERCHANT_PAYABLE
+            : payout.role === 'DRIVER'
+              ? LedgerAccountKind.DRIVER_PAYABLE
+              : LedgerAccountKind.USER_WALLET,
+        refType: 'PayoutRequest',
+        refId: payout.id,
       });
       await tx.payoutRequest.update({
         where: { id },

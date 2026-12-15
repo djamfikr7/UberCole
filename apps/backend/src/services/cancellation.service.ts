@@ -12,6 +12,11 @@
  */
 
 import { PrismaClient } from '@prisma/client';
+import {
+  LedgerAccountKind,
+  LedgerDirection,
+  postWalletMovement,
+} from './ledger.service.js';
 
 // ─── Configuration ───────────────────────────────────────────
 const GRACE_PERIOD_MINUTES = parseInt(process.env.CANCEL_GRACE_PERIOD_MIN || '3', 10);
@@ -91,33 +96,57 @@ export async function applyCancellationFinancials(
   const trip = await prisma.trip.findUnique({ where: { id: tripId }, include: { rider: true, driver: true } });
   if (!trip) return;
 
-  // Charge rider (deduct from wallet if available)
-  if (cancelledBy === 'RIDER' && trip.rider) {
-    const wallet = await prisma.wallet.findUnique({ where: { userId: trip.rider.id } });
-    if (wallet && parseFloat(wallet.balance.toString()) >= result.feeAmount) {
-      const newBalance = parseFloat(wallet.balance.toString()) - result.feeAmount;
-      await prisma.wallet.update({
-        where: { id: wallet.id },
-        data: { balance: { decrement: result.feeAmount } },
-      });
-      await prisma.walletTransaction.create({
-        data: { walletId: wallet.id, type: 'DEBIT', amount: result.feeAmount, balanceAfter: newBalance, description: `Cancellation fee for trip ${tripId}` },
-      });
+  await prisma.$transaction(async (tx) => {
+    // Charge rider (deduct from wallet if available)
+    if (cancelledBy === 'RIDER' && trip.rider) {
+      const wallet = await tx.wallet.findUnique({ where: { userId: trip.rider.id } });
+      if (wallet && parseFloat(wallet.balance.toString()) >= result.feeAmount) {
+        const newBalance = parseFloat(wallet.balance.toString()) - result.feeAmount;
+        await tx.wallet.update({
+          where: { id: wallet.id },
+          data: { balance: { decrement: result.feeAmount } },
+        });
+        const walletTx = await tx.walletTransaction.create({
+          data: { walletId: wallet.id, type: 'DEBIT', amount: result.feeAmount, balanceAfter: newBalance, description: `Cancellation fee for trip ${tripId}` },
+        });
+        await postWalletMovement(tx, {
+          walletTxId: walletTx.id,
+          userId: trip.rider.id,
+          amount: result.feeAmount,
+          type: 'CANCELLATION_FEE',
+          direction: LedgerDirection.DEBIT,
+          ownerKind: LedgerAccountKind.USER_WALLET,
+          counterKind: LedgerAccountKind.PLATFORM_REVENUE,
+          refType: 'Trip',
+          refId: tripId,
+        });
+      }
     }
-  }
 
-  // Compensate driver
-  if (trip.driver && result.driverCompensation > 0) {
-    const driverWallet = await prisma.wallet.findUnique({ where: { userId: trip.driver.userId } });
-    if (driverWallet) {
-      const newBalance = parseFloat(driverWallet.balance.toString()) + result.driverCompensation;
-      await prisma.wallet.update({
-        where: { id: driverWallet.id },
-        data: { balance: { increment: result.driverCompensation } },
-      });
-      await prisma.walletTransaction.create({
-        data: { walletId: driverWallet.id, type: 'CREDIT', amount: result.driverCompensation, balanceAfter: newBalance, description: `Driver compensation for cancelled trip ${tripId}` },
-      });
+    // Compensate driver
+    if (trip.driver && result.driverCompensation > 0) {
+      const driverWallet = await tx.wallet.findUnique({ where: { userId: trip.driver.userId } });
+      if (driverWallet) {
+        const newBalance = parseFloat(driverWallet.balance.toString()) + result.driverCompensation;
+        await tx.wallet.update({
+          where: { id: driverWallet.id },
+          data: { balance: { increment: result.driverCompensation } },
+        });
+        const walletTx = await tx.walletTransaction.create({
+          data: { walletId: driverWallet.id, type: 'CREDIT', amount: result.driverCompensation, balanceAfter: newBalance, description: `Driver compensation for cancelled trip ${tripId}` },
+        });
+        await postWalletMovement(tx, {
+          walletTxId: walletTx.id,
+          userId: trip.driver.userId,
+          amount: result.driverCompensation,
+          type: 'CANCELLATION_COMPENSATION',
+          direction: LedgerDirection.CREDIT,
+          ownerKind: LedgerAccountKind.DRIVER_PAYABLE,
+          counterKind: LedgerAccountKind.PLATFORM_FLOAT,
+          refType: 'Trip',
+          refId: tripId,
+        });
+      }
     }
-  }
+  });
 }

@@ -57,7 +57,9 @@ import { loyaltyRoutes } from './routes/loyalty.routes.js';
 import { settlementRoutes } from './routes/settlement.routes.js';
 import { analyticsRoutes } from './routes/analytics.routes.js';
 import { questRoutes } from './routes/quest.routes.js';
+import { trustRoutes } from './routes/trust.routes.js';
 import { registerIdempotencyHook } from './utils/idempotency.js';
+import { observabilityPlugin } from './plugins/observability.js';
 import { AppError } from './utils/app-error.js';
 import { setupSocketHandlers } from './realtime/socket.handlers.js';
 import { startMatchingWorker } from './workers/matching.worker.js';
@@ -188,6 +190,9 @@ async function startServer() {
     };
   });
 
+  // --- Observability (correlation id + /metrics), before all app routes ---
+  await fastify.register(observabilityPlugin);
+
   // --- Routes ---
   await fastify.register(healthRoutes, { prefix: '/health' });
   await fastify.register(authRoutes, { prefix: '/api/v1/auth' });
@@ -224,6 +229,7 @@ async function startServer() {
   await fastify.register(settlementRoutes, { prefix: '/api/v1' });
   await fastify.register(analyticsRoutes, { prefix: '/api/v1' });
   await fastify.register(questRoutes, { prefix: '/api/v1' });
+  await fastify.register(trustRoutes, { prefix: '/api/v1/admin' });
 
   // --- Idempotency hook (Redis-backed, spec §26.3) ---
   registerIdempotencyHook(fastify, redis);

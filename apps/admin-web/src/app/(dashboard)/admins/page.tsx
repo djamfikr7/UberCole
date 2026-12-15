@@ -56,9 +56,9 @@ const CAPABILITIES: Capability[] = [
 ];
 
 function AccessIcon({ access }: { access: Access }) {
-  if (access === 'yes') return <Check size={16} className="text-emerald-500" aria-label="Allowed" />;
-  if (access === 'partial') return <Minus size={16} className="text-amber-500" aria-label="Partial" />;
-  return <X size={16} className="text-slate-300 dark:text-slate-600" aria-label="Denied" />;
+  if (access === 'yes') return <Check size={16} className="text-secondary" aria-label="Allowed" />;
+  if (access === 'partial') return <Minus size={16} className="text-accent" aria-label="Partial" />;
+  return <X size={16} className="text-muted-foreground dark:text-muted-foreground" aria-label="Denied" />;
 }
 
 export default function AdminsPage() {
@@ -76,13 +76,13 @@ export default function AdminsPage() {
     <div className="space-y-6 p-6">
       <div>
         <h1 className="text-2xl font-bold">Admins & Roles</h1>
-        <p className="mt-1 text-sm text-slate-500">Staff accounts and what each role can do</p>
+        <p className="mt-1 text-sm text-muted-foreground">Staff accounts and what each role can do</p>
       </div>
 
       {/* Staff accounts */}
-      <section className="rounded-lg border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-800/40">
-        <div className="flex items-center gap-2 border-b border-slate-200 px-4 py-3 dark:border-slate-700">
-          <UserCog size={16} className="text-slate-400" />
+      <section className="rounded-lg border border-border bg-white dark:border-border dark:bg-card/40">
+        <div className="flex items-center gap-2 border-b border-border px-4 py-3 dark:border-border">
+          <UserCog size={16} className="text-muted-foreground" />
           <h2 className="text-sm font-semibold">Staff accounts</h2>
           <Badge variant="neutral">{staff.length}</Badge>
         </div>
@@ -101,10 +101,10 @@ export default function AdminsPage() {
               {staff.map((u) => (
                 <TR key={u.id}>
                   <TD className="font-medium">{u.fullName}</TD>
-                  <TD className="text-slate-500">{u.email ?? u.phone ?? '—'}</TD>
+                  <TD className="text-muted-foreground">{u.email ?? u.phone ?? '—'}</TD>
                   <TD><Badge variant={ROLE_VARIANT[u.role] ?? 'neutral'}>{u.role}</Badge></TD>
                   <TD><Badge variant={u.status === 'ACTIVE' ? 'success' : 'neutral'}>{u.status}</Badge></TD>
-                  <TD className="text-xs text-slate-500">{new Date(u.createdAt).toLocaleDateString()}</TD>
+                  <TD className="text-xs text-muted-foreground">{new Date(u.createdAt).toLocaleDateString()}</TD>
                 </TR>
               ))}
             </TBody>
@@ -113,9 +113,9 @@ export default function AdminsPage() {
       </section>
 
       {/* Roles & permissions matrix */}
-      <section className="rounded-lg border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-800/40">
-        <div className="flex items-center gap-2 border-b border-slate-200 px-4 py-3 dark:border-slate-700">
-          <ShieldCheck size={16} className="text-slate-400" />
+      <section className="rounded-lg border border-border bg-white dark:border-border dark:bg-card/40">
+        <div className="flex items-center gap-2 border-b border-border px-4 py-3 dark:border-border">
+          <ShieldCheck size={16} className="text-muted-foreground" />
           <h2 className="text-sm font-semibold">Roles & permissions</h2>
         </div>
         <Table>
@@ -131,7 +131,7 @@ export default function AdminsPage() {
               <TR key={c.label}>
                 <TD>
                   <span className="font-medium">{c.label}</span>
-                  {c.note && <p className="text-xs text-slate-400">{c.note}</p>}
+                  {c.note && <p className="text-xs text-muted-foreground">{c.note}</p>}
                 </TD>
                 <TD className="text-center"><AccessIcon access={c.admin} /></TD>
                 <TD className="text-center"><AccessIcon access={c.dispatcher} /></TD>
@@ -139,10 +139,10 @@ export default function AdminsPage() {
             ))}
           </TBody>
         </Table>
-        <div className="flex items-center gap-4 border-t border-slate-200 px-4 py-3 text-xs text-slate-400 dark:border-slate-700">
-          <span className="flex items-center gap-1"><Check size={14} className="text-emerald-500" /> Full access</span>
-          <span className="flex items-center gap-1"><Minus size={14} className="text-amber-500" /> Limited</span>
-          <span className="flex items-center gap-1"><X size={14} className="text-slate-300" /> No access</span>
+        <div className="flex items-center gap-4 border-t border-border px-4 py-3 text-xs text-muted-foreground dark:border-border">
+          <span className="flex items-center gap-1"><Check size={14} className="text-secondary" /> Full access</span>
+          <span className="flex items-center gap-1"><Minus size={14} className="text-accent" /> Limited</span>
+          <span className="flex items-center gap-1"><X size={14} className="text-muted-foreground" /> No access</span>
         </div>
       </section>
     </div>

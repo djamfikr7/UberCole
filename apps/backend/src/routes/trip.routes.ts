@@ -21,6 +21,7 @@ import { canAttemptPin, generateStartPin, isPinFormat, redactStartPin } from '..
 import { validateScheduledFor, computeMatchDelayMs } from '../services/scheduled-ride.js';
 import { ACTIVE_TRIP_STATUSES } from '../services/trip-status.js';
 import { checkAndApplyAutoSuspension } from '../services/driver-suspension.service.js';
+import { summarizeRatings } from '../services/rating.service.js';
 import { trackEvent } from '../services/analytics.service.js';
 import { advanceQuestProgress } from '../services/quest.service.js';
 import { notifyUser } from '../services/notification.service.js';
@@ -670,9 +671,18 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       await prisma.trip.update({ where: { id }, data: { driverRating: score } });
     }
 
-    // Use Prisma aggregate for efficient average calculation
-    const agg = await prisma.rating.aggregate({ where: { toUserId }, _avg: { score: true } });
-    const avg = agg._avg.score ?? 5.0;
+    // Recency-weighted average (90-day half-life): recent safety/quality signals
+    // carry more weight than stale history. The stored profile field remains
+    // `ratingAvg`, now carrying the stronger signal, while the API also returns
+    // the raw arithmetic average for transparency.
+    const recentRatings = await prisma.rating.findMany({
+      where: { toUserId },
+      select: { score: true, createdAt: true },
+      orderBy: { createdAt: 'desc' },
+      take: 500,
+    });
+    const summary = summarizeRatings(recentRatings);
+    const avg = summary.totalRatings > 0 ? summary.weightedRating : 5.0;
     if (role === 'RIDER') {
       await prisma.driverProfile.updateMany({ where: { userId: toUserId }, data: { ratingAvg: avg } });
       // A new rating can drop a driver below the suspension threshold. Re-evaluate
@@ -686,7 +696,7 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       await prisma.riderProfile.updateMany({ where: { userId: toUserId }, data: { ratingAvg: avg } });
     }
 
-    return reply.send({ rating });
+    return reply.send({ rating, newAverage: avg, ratingSummary: summary });
   });
 
   // POST /trips/:id/tip — wallet-funded rider→driver tip (100% to driver)

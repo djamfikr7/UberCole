@@ -16,6 +16,7 @@
 import type { FastifyInstance, FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
 import { FeatureFlagService } from '../services/feature-flags.service.js';
+import { LedgerDirection, postWalletMovement } from '../services/ledger.service.js';
 import { ConflictError } from '../utils/app-error.js';
 import { isPointInZone } from '../utils/geo.js';
 
@@ -138,7 +139,7 @@ export const fleetRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
         where: { userId },
         data: { balance: { decrement: UNLOCK_FEE_DZD } },
       });
-      await tx.walletTransaction.create({
+      const walletTx = await tx.walletTransaction.create({
         data: {
           walletId: updatedWallet.id,
           type: 'FLEET_UNLOCK',
@@ -146,6 +147,15 @@ export const fleetRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
           balanceAfter: Number(updatedWallet.balance),
           description: `Fleet unlock ${vehicle.qrCode}`,
         },
+      });
+      await postWalletMovement(tx, {
+        walletTxId: walletTx.id,
+        userId,
+        amount: UNLOCK_FEE_DZD,
+        type: 'FLEET_UNLOCK',
+        direction: LedgerDirection.DEBIT,
+        refType: 'FleetVehicle',
+        refId: id,
       });
       return tx.fleetRide.create({
         data: { vehicleId: id, userId, status: 'ACTIVE' },
@@ -241,7 +251,7 @@ export const fleetRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
         where: { userId },
         data: { balance: { decrement: fare } },
       });
-      await tx.walletTransaction.create({
+      const walletTx = await tx.walletTransaction.create({
         data: {
           walletId: updatedWallet.id,
           type: 'FLEET_RIDE',
@@ -250,6 +260,15 @@ export const fleetRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
           description: `Fleet ride ${ride.vehicle.qrCode} (${minutes} min)`,
           reference: ride.id,
         },
+      });
+      await postWalletMovement(tx, {
+        walletTxId: walletTx.id,
+        userId,
+        amount: fare,
+        type: 'FLEET_RIDE',
+        direction: LedgerDirection.DEBIT,
+        refType: 'FleetRide',
+        refId: ride.id,
       });
       await tx.fleetVehicle.update({ where: { id: ride.vehicleId }, data: { status: 'AVAILABLE' } });
       return tx.fleetRide.update({

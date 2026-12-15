@@ -19,12 +19,12 @@ interface DriverInfo {
 }
 
 const STATUS_STYLES: Record<string, string> = {
-  ONLINE: 'bg-green-100 text-green-700 border-green-200',
+  ONLINE: 'bg-secondary/10 text-secondary border-secondary',
   BUSY: 'bg-yellow-100 text-yellow-700 border-yellow-200',
-  ON_TRIP: 'bg-blue-100 text-blue-700 border-blue-200',
-  SUSPENDED_TEMPORARY: 'bg-orange-100 text-orange-700 border-orange-200',
-  SUSPENDED_PERMANENT: 'bg-red-100 text-red-700 border-red-200',
-  OFFLINE: 'bg-gray-100 text-gray-500 border-gray-200',
+  ON_TRIP: 'bg-primary/10 text-primary border-primary',
+  SUSPENDED_TEMPORARY: 'bg-accent/15 text-accent border-accent',
+  SUSPENDED_PERMANENT: 'bg-danger/10 text-danger border-danger',
+  OFFLINE: 'bg-muted text-muted-foreground border-border',
 };
 
 export default function DriversPage() {
@@ -82,7 +82,7 @@ export default function DriversPage() {
       <header className="mb-6">
         <h1 className="text-2xl font-bold">Driver Fleet</h1>
         <div className="flex gap-4 mt-2 text-sm">
-          <span className="text-green-600 dark:text-green-400">{counts.online} Online</span>
+          <span className="text-secondary dark:text-secondary">{counts.online} Online</span>
           <span className="text-yellow-600 dark:text-yellow-400">{counts.busy} Busy</span>
           <span className="text-text-tertiary">{counts.offline} Offline</span>
         </div>
@@ -97,7 +97,7 @@ export default function DriversPage() {
         />
         {(['all', 'ONLINE', 'BUSY', 'OFFLINE'] as const).map(f => (
           <button key={f} onClick={() => setFilter(f)}
-            className={`px-3 py-2 rounded text-sm ${filter === f ? 'bg-blue-600 text-white' : 'bg-surface-card text-text-secondary'}`}>
+            className={`px-3 py-2 rounded text-sm ${filter === f ? 'bg-primary text-primary-foreground' : 'bg-surface-card text-text-secondary'}`}>
             {f === 'all' ? 'All' : f.charAt(0) + f.slice(1).toLowerCase()}
           </button>
         ))}
@@ -108,12 +108,12 @@ export default function DriversPage() {
           <div key={d.id} className={`rounded-lg border p-4 ${STATUS_STYLES[d.status]}`}>
             <div className="flex justify-between items-start">
               <div>
-                <p className="font-semibold text-slate-900">{d.user.fullName}</p>
-                <p className="text-xs text-slate-600">{d.vehicle ? `${d.vehicle.make} ${d.vehicle.model} · ${d.vehicle.plate}` : 'No vehicle'}</p>
+                <p className="font-semibold text-foreground">{d.user.fullName}</p>
+                <p className="text-xs text-muted-foreground">{d.vehicle ? `${d.vehicle.make} ${d.vehicle.model} · ${d.vehicle.plate}` : 'No vehicle'}</p>
               </div>
               <span className="text-xs font-bold uppercase">{d.status}</span>
             </div>
-            <div className="flex gap-4 mt-3 text-xs text-slate-600">
+            <div className="flex gap-4 mt-3 text-xs text-muted-foreground">
               <span>Rating: {d.rating?.toFixed(1) ?? '—'}★</span>
               <span>Trips (30d): {d.tripsToday ?? 0}</span>
               {d.user.phone && <span>{d.user.phone}</span>}

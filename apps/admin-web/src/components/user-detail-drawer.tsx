@@ -36,8 +36,8 @@ interface UserDetailResponse {
 function Row({ label, value }: { label: string; value: React.ReactNode }) {
   return (
     <div className="flex items-start justify-between gap-4 py-2 text-sm">
-      <span className="shrink-0 text-slate-500 dark:text-slate-400">{label}</span>
-      <span className="min-w-0 text-right font-medium text-slate-900 dark:text-slate-100">{value}</span>
+      <span className="shrink-0 text-muted-foreground dark:text-muted-foreground">{label}</span>
+      <span className="min-w-0 text-right font-medium text-foreground dark:text-foreground">{value}</span>
     </div>
   );
 }
@@ -141,23 +141,23 @@ export function UserDetailDrawer({ userId, onClose }: { userId: string | null; o
         }
       >
         {isLoading || !u ? (
-          <div className="flex justify-center py-16 text-slate-400">
+          <div className="flex justify-center py-16 text-muted-foreground">
             <Loader2 className="animate-spin" size={22} />
           </div>
         ) : (
           <div className="space-y-5">
             {/* Identity */}
             <div className="flex items-center gap-3">
-              <div className="flex h-12 w-12 items-center justify-center rounded-full bg-sky-100 text-lg font-bold text-sky-600 dark:bg-sky-900/40 dark:text-sky-400">
+              <div className="flex h-12 w-12 items-center justify-center rounded-full bg-primary/10 text-lg font-bold text-primary dark:bg-primary/40 dark:text-primary">
                 {u.fullName.charAt(0)}
               </div>
               <div className="min-w-0">
                 <p className="truncate font-semibold">{u.fullName}</p>
-                <p className="truncate text-sm text-slate-500">{u.email}</p>
+                <p className="truncate text-sm text-muted-foreground">{u.email}</p>
               </div>
             </div>
 
-            <div className="rounded-lg border border-slate-200 px-4 py-2 dark:border-slate-700">
+            <div className="rounded-lg border border-border px-4 py-2 dark:border-border">
               <Row label="Role" value={<Badge variant="info">{u.role}</Badge>} />
               <Row
                 label="Status"
@@ -172,15 +172,15 @@ export function UserDetailDrawer({ userId, onClose }: { userId: string | null; o
 
             {/* Recent trips */}
             <div>
-              <h4 className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">Recent Trips</h4>
+              <h4 className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Recent Trips</h4>
               {data?.recentTrips.length === 0 ? (
-                <p className="text-sm text-slate-400">No trips yet</p>
+                <p className="text-sm text-muted-foreground">No trips yet</p>
               ) : (
                 <ul className="space-y-2">
                   {data?.recentTrips.slice(0, 6).map((t) => (
-                    <li key={t.id} className="rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-slate-700">
+                    <li key={t.id} className="rounded-lg border border-border px-3 py-2 text-sm dark:border-border">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="truncate text-slate-600 dark:text-slate-300">
+                        <span className="truncate text-muted-foreground dark:text-muted-foreground">
                           {t.pickupAddress} → {t.destinationAddress}
                         </span>
                         <Badge
@@ -189,7 +189,7 @@ export function UserDetailDrawer({ userId, onClose }: { userId: string | null; o
                           {t.status.replace(/_/g, ' ')}
                         </Badge>
                       </div>
-                      <p className="mt-1 text-xs text-slate-400">
+                      <p className="mt-1 text-xs text-muted-foreground">
                         {new Date(t.requestedAt).toLocaleString()} · ${Number(t.fareEstimate ?? 0).toFixed(2)}
                       </p>
                     </li>
@@ -263,8 +263,8 @@ export function UserDetailDrawer({ userId, onClose }: { userId: string | null; o
                   onClick={() => setSuspendForm((s) => ({ ...s, type: t }))}
                   className={`flex-1 rounded-md border px-3 py-2 text-sm font-medium transition-colors ${
                     suspendForm.type === t
-                      ? 'border-red-500 bg-red-500 text-white'
-                      : 'border-slate-300 text-slate-600 hover:bg-slate-50 dark:border-slate-600 dark:text-slate-300'
+                      ? 'border-danger bg-danger text-danger-foreground'
+                      : 'border-border text-muted-foreground hover:bg-background dark:border-border dark:text-muted-foreground'
                   }`}
                 >
                   {t === 'TEMPORARY' ? 'Temporary' : 'Permanent'}

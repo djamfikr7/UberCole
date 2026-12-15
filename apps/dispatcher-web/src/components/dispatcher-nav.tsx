@@ -27,13 +27,13 @@ export function DispatcherNav() {
           <Link
             key={item.href}
             href={item.href}
-            className={`px-3 py-1.5 rounded text-sm transition-colors ${active ? 'bg-blue-600 text-white' : 'text-text-secondary hover:text-text-primary hover:bg-surface-input'}`}
+            className={`px-3 py-1.5 rounded text-sm transition-colors ${active ? 'bg-primary text-primary-foreground' : 'text-text-secondary hover:text-text-primary hover:bg-surface-input'}`}
           >
             {item.label}
           </Link>
         );
       })}
-      <ThemeToggle className="ml-auto border-slate-300 text-slate-600 hover:bg-slate-100 dark:border-slate-600 dark:text-slate-300 dark:hover:bg-slate-700" />
+      <ThemeToggle className="ml-auto border-border text-muted-foreground hover:bg-muted dark:border-border dark:text-muted-foreground dark:hover:bg-elevated" />
     </nav>
   );
 }

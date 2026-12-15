@@ -69,11 +69,11 @@ export default function WalletTopUpsPage() {
       <header className="flex items-center justify-between mb-4">
         <div>
           <h1 className="text-2xl font-bold">Wallet Top-Ups</h1>
-          <p className="text-sm text-slate-500 mt-1">
+          <p className="text-sm text-muted-foreground mt-1">
             Cash top-up requests. Confirm only after cash is received — confirmation credits the rider wallet.
           </p>
         </div>
-        <div className="text-sm text-slate-500">{data?.pagination?.total ?? 0} requests</div>
+        <div className="text-sm text-muted-foreground">{data?.pagination?.total ?? 0} requests</div>
       </header>
 
       {/* Status filter */}
@@ -88,14 +88,14 @@ export default function WalletTopUpsPage() {
       {isLoading && <p>Loading…</p>}
 
       {!isLoading && topUps.length === 0 && (
-        <div className="rounded-lg border border-dashed border-slate-300 p-12 text-center text-slate-500">
+        <div className="rounded-lg border border-dashed border-border p-12 text-center text-muted-foreground">
           No {status === 'ALL' ? '' : `${status.toLowerCase()} `}top-up requests.
         </div>
       )}
 
-      <div className="bg-white dark:bg-slate-800 rounded-lg border border-slate-200 dark:border-slate-700 overflow-hidden">
+      <div className="bg-white dark:bg-card rounded-lg border border-border dark:border-border overflow-hidden">
         <table className="w-full text-sm">
-          <thead className="bg-slate-50 dark:bg-slate-900/40 text-slate-500 text-left">
+          <thead className="bg-background dark:bg-background/40 text-muted-foreground text-left">
             <tr>
               <th className="px-4 py-2 font-medium">User</th>
               <th className="px-4 py-2 font-medium">Amount</th>
@@ -107,23 +107,23 @@ export default function WalletTopUpsPage() {
           </thead>
           <tbody>
             {topUps.map((t) => (
-              <tr key={t.id} className="border-t border-slate-200 dark:border-slate-700">
+              <tr key={t.id} className="border-t border-border dark:border-border">
                 <td className="px-4 py-3">
                   <div className="font-medium">{t.user.fullName}</div>
-                  <div className="text-xs text-slate-500">{t.user.email ?? t.user.phone ?? '—'}</div>
+                  <div className="text-xs text-muted-foreground">{t.user.email ?? t.user.phone ?? '—'}</div>
                 </td>
                 <td className="px-4 py-3 font-semibold">${Number(t.amount).toFixed(2)}</td>
                 <td className="px-4 py-3">
                   <code className="text-xs">{t.reference ?? '—'}</code>
-                  {t.note && <div className="text-xs text-slate-500 mt-1">{t.note}</div>}
+                  {t.note && <div className="text-xs text-muted-foreground mt-1">{t.note}</div>}
                 </td>
                 <td className="px-4 py-3">
                   <Badge variant={STATUS_VARIANT[t.status]}>{t.status}</Badge>
                   {t.status === 'REJECTED' && t.rejectionReason && (
-                    <div className="text-xs text-red-500 mt-1">{t.rejectionReason}</div>
+                    <div className="text-xs text-danger mt-1">{t.rejectionReason}</div>
                   )}
                 </td>
-                <td className="px-4 py-3 text-slate-500">{new Date(t.createdAt).toLocaleString()}</td>
+                <td className="px-4 py-3 text-muted-foreground">{new Date(t.createdAt).toLocaleString()}</td>
                 <td className="px-4 py-3">
                   {t.status === 'PENDING' ? (
                     <div className="flex gap-2 justify-end">
@@ -145,7 +145,7 @@ export default function WalletTopUpsPage() {
                       </Button>
                     </div>
                   ) : (
-                    <div className="text-right text-xs text-slate-400">
+                    <div className="text-right text-xs text-muted-foreground">
                       {t.confirmedAt ? new Date(t.confirmedAt).toLocaleString() : '—'}
                     </div>
                   )}

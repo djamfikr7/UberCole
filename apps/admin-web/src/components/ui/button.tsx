@@ -6,15 +6,15 @@ import { cva, type VariantProps } from 'class-variance-authority';
 import { cn } from '@/lib/cn';
 
 const buttonVariants = cva(
-  'inline-flex items-center justify-center gap-2 rounded-md text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 disabled:opacity-50 disabled:cursor-not-allowed',
+  'inline-flex items-center justify-center gap-2 rounded-md text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 disabled:cursor-not-allowed',
   {
     variants: {
       variant: {
-        primary: 'bg-sky-500 text-white hover:bg-sky-600',
-        secondary: 'bg-slate-200 text-slate-900 hover:bg-slate-300 dark:bg-slate-700 dark:text-slate-100',
-        outline: 'border border-slate-300 bg-transparent hover:bg-slate-100 dark:border-slate-600',
-        ghost: 'bg-transparent hover:bg-slate-100 dark:hover:bg-slate-800',
-        danger: 'bg-red-500 text-white hover:bg-red-600',
+        primary: 'bg-primary text-primary-foreground hover:bg-primary-dark',
+        secondary: 'bg-muted text-foreground hover:bg-elevated dark:bg-elevated dark:text-foreground',
+        outline: 'border border-border bg-transparent hover:bg-muted dark:border-border',
+        ghost: 'bg-transparent hover:bg-muted dark:hover:bg-card',
+        danger: 'bg-danger text-danger-foreground hover:bg-danger',
       },
       size: {
         sm: 'h-8 px-3 text-xs',

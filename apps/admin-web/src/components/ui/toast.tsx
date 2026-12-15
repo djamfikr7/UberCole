@@ -51,8 +51,8 @@ export function ToastProvider({ children }: { children: ReactNode }) {
             className={cn(
               'pointer-events-auto flex items-center gap-2 rounded-lg border px-4 py-3 text-sm shadow-lg animate-in slide-in-from-bottom-2 duration-200',
               t.kind === 'success'
-                ? 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-200'
-                : 'border-red-200 bg-red-50 text-red-800 dark:border-red-800 dark:bg-red-900/40 dark:text-red-200'
+                ? 'border-secondary bg-secondary/5 text-secondary dark:border-secondary dark:bg-secondary/40 dark:text-secondary'
+                : 'border-danger bg-danger/5 text-danger dark:border-danger dark:bg-danger/40 dark:text-danger'
             )}
           >
             {t.kind === 'success' ? <CheckCircle2 size={16} className="shrink-0" /> : <AlertCircle size={16} className="shrink-0" />}

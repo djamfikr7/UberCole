@@ -97,13 +97,13 @@ export default function TripsPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold">Trips</h1>
-          <p className="mt-1 text-sm text-slate-500">{data?.pagination.total ?? '—'} total trips</p>
+          <p className="mt-1 text-sm text-muted-foreground">{data?.pagination.total ?? '—'} total trips</p>
         </div>
         <div className="flex items-center gap-2">
-          <label htmlFor="status-filter" className="text-sm text-slate-500">Status:</label>
+          <label htmlFor="status-filter" className="text-sm text-muted-foreground">Status:</label>
           <select
             id="status-filter"
-            className="h-10 rounded-md border border-slate-300 bg-white px-3 text-sm dark:border-slate-600 dark:bg-slate-800"
+            className="h-10 rounded-md border border-border bg-white px-3 text-sm dark:border-border dark:bg-card"
             value={status}
             onChange={(e) => { setStatus(e.target.value); setPage(1); }}
           >
@@ -125,9 +125,9 @@ export default function TripsPage() {
       </div>
 
       {error ? (
-        <ErrorState title="Failed to load trips" onRetry={() => refetch()} className="rounded-lg border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-800" />
+        <ErrorState title="Failed to load trips" onRetry={() => refetch()} className="rounded-lg border border-border bg-white dark:border-border dark:bg-card" />
       ) : (
-        <div className="rounded-lg border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-800/40">
+        <div className="rounded-lg border border-border bg-white dark:border-border dark:bg-card/40">
           {isLoading ? (
             <TableSkeleton rows={8} cols={6} />
           ) : trips.length === 0 ? (
@@ -150,25 +150,25 @@ export default function TripsPage() {
                 <TBody>
                   {trips.map((trip) => (
                     <TR key={trip.id} className="cursor-pointer" onClick={() => setSelected(trip)}>
-                      <TD className="font-mono text-xs text-slate-500">{trip.id.slice(0, 8)}</TD>
+                      <TD className="font-mono text-xs text-muted-foreground">{trip.id.slice(0, 8)}</TD>
                       <TD>{trip.rider?.fullName ?? '—'}</TD>
                       <TD>{trip.driver?.user?.fullName ?? '—'}</TD>
-                      <TD className="max-w-xs truncate text-xs text-slate-500">
+                      <TD className="max-w-xs truncate text-xs text-muted-foreground">
                         {trip.pickupAddress} → {trip.destinationAddress}
                       </TD>
                       <TD><Badge variant={statusVariant(trip.status)}>{trip.status.replace(/_/g, ' ')}</Badge></TD>
                       {/* Prisma Decimal serializes to string — wrap in Number() before formatting */}
                       <TD className="font-medium">{Number(trip.fareFinal ?? trip.fareEstimate ?? 0).toFixed(2)} DZD</TD>
-                      <TD className="text-xs text-slate-500">{new Date(trip.requestedAt).toLocaleString()}</TD>
+                      <TD className="text-xs text-muted-foreground">{new Date(trip.requestedAt).toLocaleString()}</TD>
                       <TD>
                         <div className="flex gap-2" onClick={(e) => e.stopPropagation()}>
                           {ASSIGNABLE.includes(trip.status) && (
-                            <button onClick={() => setAssigning(trip)} className="text-sky-600 text-xs underline">Assign</button>
+                            <button onClick={() => setAssigning(trip)} className="text-primary text-xs underline">Assign</button>
                           )}
                           {CANCELLABLE.includes(trip.status) && (
                             <button
                               onClick={() => { if (confirm('Force-cancel this trip?')) cancelTrip.mutate(trip.id); }}
-                              className="text-red-600 text-xs underline"
+                              className="text-danger text-xs underline"
                             >
                               Cancel
                             </button>
@@ -205,15 +205,15 @@ export default function TripsPage() {
         }
       >
         {onlineDrivers.length === 0 ? (
-          <p className="py-6 text-center text-sm text-slate-400">No online drivers available right now.</p>
+          <p className="py-6 text-center text-sm text-muted-foreground">No online drivers available right now.</p>
         ) : (
           <div className="space-y-3">
-            <p className="text-sm text-slate-500">
+            <p className="text-sm text-muted-foreground">
               Pick an online driver to force-match this {assigning?.status.replace(/_/g, ' ').toLowerCase()} trip.
             </p>
             <select
               id="dispatch-driver-select"
-              className="h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm dark:border-slate-600 dark:bg-slate-800"
+              className="h-10 w-full rounded-md border border-border bg-white px-3 text-sm dark:border-border dark:bg-card"
               defaultValue={onlineDrivers[0]?.id}
             >
               {onlineDrivers.map((d) => (

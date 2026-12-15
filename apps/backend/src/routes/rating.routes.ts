@@ -1,9 +1,15 @@
 /**
- * UberCole Rating Routes (excerpt — main rating logic is in trip.routes.ts)
- * Also provides aggregated rating endpoints
+ * UberCole Rating Routes
+ *
+ * Aggregate endpoints expose both the legacy arithmetic average and a
+ * recency-weighted average (exponential 90-day half-life). Trip-level rating
+ * writes remain in trip.routes.ts.
  */
 
 import { FastifyInstance, FastifyPluginAsync } from 'fastify';
+import { summarizeRatings } from '../services/rating.service.js';
+
+const AGGREGATE_SAMPLE_LIMIT = 500;
 
 export const ratingRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) => {
   const { prisma } = fastify as any;
@@ -11,31 +17,42 @@ export const ratingRoutes: FastifyPluginAsync = async (fastify: FastifyInstance)
   // GET /ratings/user/:userId — get aggregate ratings for a user
   fastify.get('/user/:userId', { preHandler: [(fastify as any).authenticate] }, async (request, reply) => {
     const { userId } = request.params as { userId: string };
-    const ratings = await prisma.rating.findMany({
-      where: { toUserId: userId },
-      select: { score: true, comment: true, createdAt: true },
-      orderBy: { createdAt: 'desc' },
-      take: 100,
+    const [ratings, totalRatings] = await Promise.all([
+      prisma.rating.findMany({
+        where: { toUserId: userId },
+        select: { score: true, comment: true, createdAt: true },
+        orderBy: { createdAt: 'desc' },
+        take: AGGREGATE_SAMPLE_LIMIT,
+      }),
+      prisma.rating.count({ where: { toUserId: userId } }),
+    ]);
+
+    const summary = summarizeRatings(ratings);
+    return reply.send({
+      ...summary,
+      totalRatings,
+      recent: ratings.slice(0, 10),
     });
-
-    if (ratings.length === 0) return reply.send({ avgRating: 0, totalRatings: 0, recent: [] });
-
-    const avg = ratings.reduce((sum: number, r: any) => sum + r.score, 0) / ratings.length;
-    return reply.send({ avgRating: Math.round(avg * 10) / 10, totalRatings: ratings.length, recent: ratings.slice(0, 10) });
   });
 
   // GET /ratings/me — get ratings about me
   fastify.get('/me', { preHandler: [(fastify as any).authenticate] }, async (request, reply) => {
-    const ratings = await prisma.rating.findMany({
-      where: { toUserId: (request.user as any).userId },
-      orderBy: { createdAt: 'desc' },
-      take: 50,
-      include: { trip: { select: { id: true, pickupAddress: true, destinationAddress: true, completedAt: true } } },
+    const userId = (request.user as any).userId;
+    const [ratings, totalRatings] = await Promise.all([
+      prisma.rating.findMany({
+        where: { toUserId: userId },
+        orderBy: { createdAt: 'desc' },
+        take: AGGREGATE_SAMPLE_LIMIT,
+        include: { trip: { select: { id: true, pickupAddress: true, destinationAddress: true, completedAt: true } } },
+      }),
+      prisma.rating.count({ where: { toUserId: userId } }),
+    ]);
+
+    const summary = summarizeRatings(ratings);
+    return reply.send({
+      ...summary,
+      totalRatings,
+      ratings,
     });
-
-    if (ratings.length === 0) return reply.send({ avgRating: 0, totalRatings: 0, ratings: [] });
-
-    const avg = ratings.reduce((sum: number, r: any) => sum + r.score, 0) / ratings.length;
-    return reply.send({ avgRating: Math.round(avg * 10) / 10, totalRatings: ratings.length, ratings });
   });
 };

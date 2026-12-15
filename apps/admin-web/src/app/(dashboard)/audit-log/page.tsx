@@ -86,13 +86,13 @@ export default function AuditLogPage() {
     <div className="space-y-4 p-6">
       <div>
         <h1 className="text-2xl font-bold">Audit Log</h1>
-        <p className="mt-1 text-sm text-slate-500">Immutable trail of every administrative action</p>
+        <p className="mt-1 text-sm text-muted-foreground">Immutable trail of every administrative action</p>
       </div>
 
       {/* Filters */}
       <div className="flex flex-wrap items-center gap-3">
         <div className="relative">
-          <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+          <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
           <Input
             placeholder="Search action, admin, changes…"
             className="w-72 pl-8"
@@ -101,7 +101,7 @@ export default function AuditLogPage() {
           />
         </div>
         <select
-          className="h-10 rounded-md border border-slate-300 bg-white px-3 text-sm dark:border-slate-600 dark:bg-slate-800"
+          className="h-10 rounded-md border border-border bg-white px-3 text-sm dark:border-border dark:bg-card"
           value={resource}
           onChange={(e) => { setResource(e.target.value); setPage(1); }}
         >
@@ -122,13 +122,13 @@ export default function AuditLogPage() {
           value={dateTo}
           onChange={(e) => { setDateTo(e.target.value); setPage(1); }}
         />
-        <span className="text-xs text-slate-400">{total} events</span>
+        <span className="text-xs text-muted-foreground">{total} events</span>
       </div>
 
       {error ? (
-        <ErrorState title="Failed to load audit log" onRetry={() => refetch()} className="rounded-lg border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-800" />
+        <ErrorState title="Failed to load audit log" onRetry={() => refetch()} className="rounded-lg border border-border bg-white dark:border-border dark:bg-card" />
       ) : (
-        <div className="rounded-lg border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-800/40">
+        <div className="rounded-lg border border-border bg-white dark:border-border dark:bg-card/40">
           {isLoading ? (
             <TableSkeleton rows={8} cols={6} />
           ) : logs.length === 0 ? (
@@ -147,7 +147,7 @@ export default function AuditLogPage() {
                   ))}
                 </TBody>
               </Table>
-              <div className="border-t border-slate-200 px-4 py-3 dark:border-slate-700">
+              <div className="border-t border-border px-4 py-3 dark:border-border">
                 <Pagination page={page} pages={pages} onPageChange={setPage} />
               </div>
             </>
@@ -165,24 +165,24 @@ function LogRow({ entry: l, expanded, onToggle }: { entry: AuditEntry; expanded:
       <TR className={hasChanges ? 'cursor-pointer' : undefined}>
         <TD>
           {hasChanges && (
-            <button onClick={onToggle} aria-label="Toggle details" className="text-slate-400 hover:text-slate-600">
+            <button onClick={onToggle} aria-label="Toggle details" className="text-muted-foreground hover:text-muted-foreground">
               {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
             </button>
           )}
         </TD>
-        <TD className="whitespace-nowrap text-xs text-slate-500">{new Date(l.createdAt).toLocaleString()}</TD>
-        <TD className="font-mono text-xs text-slate-500">{shortId(l.adminId)}</TD>
+        <TD className="whitespace-nowrap text-xs text-muted-foreground">{new Date(l.createdAt).toLocaleString()}</TD>
+        <TD className="font-mono text-xs text-muted-foreground">{shortId(l.adminId)}</TD>
         <TD><Badge variant={actionVariant(l.action)}>{l.action}</Badge></TD>
         <TD>
           <span className="font-medium">{l.resource}</span>{' '}
-          <span className="font-mono text-xs text-slate-400">({shortId(l.resourceId)})</span>
+          <span className="font-mono text-xs text-muted-foreground">({shortId(l.resourceId)})</span>
         </TD>
-        <TD className="font-mono text-xs text-slate-400">{l.ipAddress ?? '—'}</TD>
+        <TD className="font-mono text-xs text-muted-foreground">{l.ipAddress ?? '—'}</TD>
       </TR>
       {expanded && hasChanges && (
         <TR>
-          <TD colSpan={6} className="bg-slate-50 dark:bg-slate-900/50">
-            <pre className="whitespace-pre-wrap font-mono text-xs text-slate-600 dark:text-slate-300">{JSON.stringify(l.changes, null, 2)}</pre>
+          <TD colSpan={6} className="bg-background dark:bg-background/50">
+            <pre className="whitespace-pre-wrap font-mono text-xs text-muted-foreground dark:text-muted-foreground">{JSON.stringify(l.changes, null, 2)}</pre>
           </TD>
         </TR>
       )}

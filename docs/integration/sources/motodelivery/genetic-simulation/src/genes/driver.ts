@@ -1,0 +1,90 @@
+import type { GeneDefinition } from '../types/index.js';
+
+export const driverGenes: GeneDefinition[] = [
+  {
+    action: 'login',
+    actor: 'driver',
+    parameterSchema: { valid: 'boolean', phone: 'string', password: 'string', already_on_duty: 'boolean' },
+    defaultParameters: { valid: true, phone: '+9991777731450', password: 'Test123!', already_on_duty: false },
+    validValues: { valid: [true, false], already_on_duty: [true, false] },
+  },
+  {
+    action: 'go_online',
+    actor: 'driver',
+    parameterSchema: { lat: 'number', lng: 'number' },
+    defaultParameters: { lat: 36.7538, lng: 3.0588 },
+  },
+  {
+    action: 'go_offline',
+    actor: 'driver',
+    parameterSchema: {},
+    defaultParameters: {},
+  },
+  {
+    action: 'accept_dispatch',
+    actor: 'driver',
+    parameterSchema: { response_time_ms: 'number' },
+    defaultParameters: { response_time_ms: 2000 },
+  },
+  {
+    action: 'reject_dispatch',
+    actor: 'driver',
+    parameterSchema: { reason: 'string' },
+    defaultParameters: { reason: 'too_far' },
+    validValues: { reason: ['too_far', 'unavailable', 'low_price', 'other'] },
+  },
+  {
+    action: 'navigate_to_pickup',
+    actor: 'driver',
+    parameterSchema: { speed: 'string', wrong_turn: 'boolean', traffic: 'boolean' },
+    defaultParameters: { speed: 'normal', wrong_turn: false, traffic: false },
+    validValues: { speed: ['slow', 'normal', 'fast'] },
+  },
+  {
+    action: 'confirm_pickup',
+    actor: 'driver',
+    parameterSchema: { delay_ms: 'number' },
+    defaultParameters: { delay_ms: 0 },
+  },
+  {
+    action: 'simulate_ride',
+    actor: 'driver',
+    parameterSchema: { speed: 'string', gps_drift: 'boolean', signal_loss: 'boolean' },
+    defaultParameters: { speed: 'normal', gps_drift: false, signal_loss: false },
+    validValues: { speed: ['slow', 'normal', 'fast'] },
+  },
+  {
+    action: 'confirm_delivery',
+    actor: 'driver',
+    parameterSchema: { delay_ms: 'number', photo_proof: 'boolean' },
+    defaultParameters: { delay_ms: 0, photo_proof: true },
+  },
+  {
+    action: 'cancel_after_pickup',
+    actor: 'driver',
+    parameterSchema: { reason: 'string' },
+    defaultParameters: { reason: 'emergency' },
+    validValues: { reason: ['emergency', 'vehicle_issue', 'customer_unavailable', 'other'] },
+  },
+  {
+    action: 'view_earnings',
+    actor: 'driver',
+    parameterSchema: { period: 'string' },
+    defaultParameters: { period: 'today' },
+    validValues: { period: ['today', 'week', 'month'] },
+  },
+  {
+    action: 'report_issue',
+    actor: 'driver',
+    parameterSchema: { issue_type: 'string', description: 'string' },
+    defaultParameters: { issue_type: 'customer_unavailable', description: 'Customer not at location' },
+    validValues: { issue_type: ['customer_unavailable', 'wrong_address', 'unsafe_area', 'other'] },
+  },
+  {
+    action: 'invalid_api_call',
+    actor: 'driver',
+    parameterSchema: { type: 'string' },
+    defaultParameters: { type: 'random' },
+    validValues: { type: ['random', 'bad_auth', 'missing_field', 'wrong_method'] },
+  },
+];

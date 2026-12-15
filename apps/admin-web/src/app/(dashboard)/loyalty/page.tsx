@@ -45,10 +45,10 @@ interface SosEvent {
 
 const TIER_ORDER = ['BRONZE', 'SILVER', 'GOLD', 'PLATINUM'];
 const TIER_BADGE: Record<string, string> = {
-  BRONZE: 'bg-amber-100 text-amber-800',
-  SILVER: 'bg-slate-200 text-slate-700',
+  BRONZE: 'bg-accent/15 text-accent',
+  SILVER: 'bg-muted text-foreground',
   GOLD: 'bg-yellow-100 text-yellow-800',
-  PLATINUM: 'bg-violet-100 text-violet-800',
+  PLATINUM: 'bg-purple/10 text-purple',
 };
 
 export default function LoyaltyPage() {
@@ -112,7 +112,7 @@ export default function LoyaltyPage() {
       {/* ── Loyalty tiers ─────────────────────────────────────── */}
       <section>
         <div className="flex items-center gap-2 mb-4">
-          <Trophy size={18} className="text-amber-500" />
+          <Trophy size={18} className="text-accent" />
           <h2 className="text-lg font-semibold">Loyalty Tiers (P04)</h2>
         </div>
 
@@ -123,10 +123,10 @@ export default function LoyaltyPage() {
         ) : sorted.length === 0 ? (
           <EmptyState title="No tiers configured yet" />
         ) : (
-          <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-700">
+          <div className="overflow-x-auto rounded-lg border border-border dark:border-border">
             <table className="w-full text-sm">
-              <thead className="bg-slate-50 dark:bg-slate-800 text-left">
-                <tr className="text-slate-500 text-xs uppercase tracking-wider">
+              <thead className="bg-background dark:bg-card text-left">
+                <tr className="text-muted-foreground text-xs uppercase tracking-wider">
                   <th className="px-4 py-2">Role</th>
                   <th className="px-4 py-2">Tier</th>
                   <th className="px-4 py-2">Min rating</th>
@@ -140,7 +140,7 @@ export default function LoyaltyPage() {
               </thead>
               <tbody>
                 {sorted.map((t) => (
-                  <tr key={t.id} className="border-t border-slate-100 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/50">
+                  <tr key={t.id} className="border-t border-border dark:border-border hover:bg-background dark:hover:bg-card/50">
                     <td className="px-4 py-2 font-medium">{t.role}</td>
                     <td className="px-4 py-2">
                       <span className={`px-2 py-0.5 rounded-full text-xs font-semibold ${TIER_BADGE[t.tier] ?? ''}`}>{t.tier}</span>
@@ -149,7 +149,7 @@ export default function LoyaltyPage() {
                       <input
                         type="number" step="0.1" min={0} max={5}
                         defaultValue={t.minRating}
-                        className="w-16 bg-transparent border-b border-slate-200 dark:border-slate-700 focus:outline-none focus:border-sky-500"
+                        className="w-16 bg-transparent border-b border-border dark:border-border focus:outline-none focus:border-primary"
                         onBlur={(e) => { const v = parseFloat(e.target.value); if (!Number.isNaN(v) && v !== t.minRating) patch(t, 'minRating', v); }}
                       />
                     </td>
@@ -157,7 +157,7 @@ export default function LoyaltyPage() {
                       <input
                         type="number" step={1} min={0}
                         defaultValue={t.minTrips30d}
-                        className="w-16 bg-transparent border-b border-slate-200 dark:border-slate-700 focus:outline-none focus:border-sky-500"
+                        className="w-16 bg-transparent border-b border-border dark:border-border focus:outline-none focus:border-primary"
                         onBlur={(e) => { const v = parseInt(e.target.value, 10); if (!Number.isNaN(v) && v !== t.minTrips30d) patch(t, 'minTrips30d', v); }}
                       />
                     </td>
@@ -165,7 +165,7 @@ export default function LoyaltyPage() {
                       <input
                         type="number" step={500} min={0}
                         defaultValue={Number(t.minSpend30d)}
-                        className="w-20 bg-transparent border-b border-slate-200 dark:border-slate-700 focus:outline-none focus:border-sky-500"
+                        className="w-20 bg-transparent border-b border-border dark:border-border focus:outline-none focus:border-primary"
                         onBlur={(e) => { const v = parseFloat(e.target.value); if (!Number.isNaN(v) && v !== Number(t.minSpend30d)) patch(t, 'minSpend30d', v); }}
                       />
                     </td>
@@ -173,7 +173,7 @@ export default function LoyaltyPage() {
                       <input
                         type="number" step={1} min={0} max={50}
                         defaultValue={t.feeReductionPct}
-                        className="w-14 bg-transparent border-b border-slate-200 dark:border-slate-700 focus:outline-none focus:border-sky-500"
+                        className="w-14 bg-transparent border-b border-border dark:border-border focus:outline-none focus:border-primary"
                         onBlur={(e) => { const v = parseFloat(e.target.value); if (!Number.isNaN(v) && v !== t.feeReductionPct) patch(t, 'feeReductionPct', v); }}
                       />
                     </td>
@@ -181,14 +181,14 @@ export default function LoyaltyPage() {
                       <input
                         type="number" step={10} min={10} max={500}
                         defaultValue={t.maxTripDistanceKm}
-                        className="w-16 bg-transparent border-b border-slate-200 dark:border-slate-700 focus:outline-none focus:border-sky-500"
+                        className="w-16 bg-transparent border-b border-border dark:border-border focus:outline-none focus:border-primary"
                         onBlur={(e) => { const v = parseInt(e.target.value, 10); if (!Number.isNaN(v) && v !== t.maxTripDistanceKm) patch(t, 'maxTripDistanceKm', v); }}
                       />
                     </td>
                     <td className="px-4 py-2">
                       <button
                         onClick={() => patch(t, 'heatmapAccess', !t.heatmapAccess)}
-                        className={`px-2 py-0.5 rounded-full text-xs font-semibold ${t.heatmapAccess ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-500'}`}
+                        className={`px-2 py-0.5 rounded-full text-xs font-semibold ${t.heatmapAccess ? 'bg-secondary/10 text-secondary' : 'bg-muted text-muted-foreground'}`}
                       >
                         {t.heatmapAccess ? 'Yes' : 'No'}
                       </button>
@@ -197,7 +197,7 @@ export default function LoyaltyPage() {
                       <input
                         type="number" step={1} min={0} max={20}
                         defaultValue={t.rewardPct}
-                        className="w-14 bg-transparent border-b border-slate-200 dark:border-slate-700 focus:outline-none focus:border-sky-500"
+                        className="w-14 bg-transparent border-b border-border dark:border-border focus:outline-none focus:border-primary"
                         onBlur={(e) => { const v = parseFloat(e.target.value); if (!Number.isNaN(v) && v !== t.rewardPct) patch(t, 'rewardPct', v); }}
                       />
                     </td>
@@ -207,7 +207,7 @@ export default function LoyaltyPage() {
             </table>
           </div>
         )}
-        <p className="text-xs text-slate-500 mt-2">
+        <p className="text-xs text-muted-foreground mt-2">
           Edits upsert instantly (blur to save). Fee ↓ reduces the rider booking fee; Reward % is the driver payout bonus funded from the platform fee.
         </p>
       </section>
@@ -215,7 +215,7 @@ export default function LoyaltyPage() {
       {/* ── SOS queue ─────────────────────────────────────────── */}
       <section>
         <div className="flex items-center gap-2 mb-4">
-          <Siren size={18} className="text-red-500" />
+          <Siren size={18} className="text-danger" />
           <h2 className="text-lg font-semibold">SOS Queue (P02)</h2>
         </div>
 
@@ -226,14 +226,14 @@ export default function LoyaltyPage() {
         ) : (
           <div className="space-y-2">
             {sosData.map((s) => (
-              <div key={s.id} className="rounded-lg border border-slate-200 dark:border-slate-700 p-4 flex items-center justify-between">
+              <div key={s.id} className="rounded-lg border border-border dark:border-border p-4 flex items-center justify-between">
                 <div>
                   <div className="flex items-center gap-2">
                     <Badge variant={s.status === 'OPEN' ? 'danger' : 'warning'}>{s.status}</Badge>
                     <span className="font-medium">{s.type}</span>
-                    <span className="text-xs text-slate-500">{new Date(s.createdAt).toLocaleString()}</span>
+                    <span className="text-xs text-muted-foreground">{new Date(s.createdAt).toLocaleString()}</span>
                   </div>
-                  <p className="text-xs text-slate-500 mt-1">
+                  <p className="text-xs text-muted-foreground mt-1">
                     User {s.userId.slice(-6)} · {s.lat.toFixed(4)}, {s.lng.toFixed(4)}
                     {s.tripId ? ` · trip ${s.tripId.slice(-6)}` : ''}
                     {s.note ? ` · ${s.note}` : ''}
@@ -242,7 +242,7 @@ export default function LoyaltyPage() {
                 {s.status === 'OPEN' && (
                   <button
                     onClick={() => void acknowledgeSos.mutate(s.id)}
-                    className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                    className="inline-flex items-center gap-1 rounded-md bg-secondary px-3 py-1.5 text-xs font-semibold text-secondary-foreground hover:bg-secondary"
                   >
                     <CheckCircle2 size={14} />
                     Acknowledge

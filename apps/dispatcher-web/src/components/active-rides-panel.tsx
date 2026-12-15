@@ -45,13 +45,13 @@ export function ActiveRidesPanel({ trips, isLoading, selectedTripId, onSelectTri
             }}
             className={`p-3 mb-2 rounded-lg border transition-colors cursor-pointer ${
               selected
-                ? 'bg-surface-card border-sky-500 ring-1 ring-sky-500/50'
+                ? 'bg-surface-card border-primary ring-1 ring-ring/50'
                 : 'bg-surface-background border-border hover:border-text-tertiary'
             }`}
           >
             <div className="flex items-center justify-between mb-2">
               <span
-                className="rounded px-1.5 py-0.5 text-[10px] font-semibold text-slate-900"
+                className="rounded px-1.5 py-0.5 text-[10px] font-semibold text-foreground"
                 style={{ backgroundColor: color }}
               >
                 {r.status.replace(/_/g, ' ')}
@@ -62,7 +62,7 @@ export function ActiveRidesPanel({ trips, isLoading, selectedTripId, onSelectTri
             <p className="text-sm truncate text-text-secondary">▼ {r.destinationAddress}</p>
             <div className="mt-2 pt-2 border-t border-border text-xs">
               <div className="flex items-center justify-between">
-                <span className={driverName ? 'text-text-secondary' : 'text-amber-400'}>
+                <span className={driverName ? 'text-text-secondary' : 'text-accent'}>
                   {driverName ? `🚗 ${driverName}` : 'Awaiting driver…'}
                 </span>
                 <span className="text-text-tertiary">{formatFare(r.fareEstimate)}</span>
@@ -72,7 +72,7 @@ export function ActiveRidesPanel({ trips, isLoading, selectedTripId, onSelectTri
                 {ASSIGNABLE.includes(r.status) && (
                   <button
                     onClick={(e) => { e.stopPropagation(); setPicker({ trip: r, mode: 'assign' }); }}
-                    className="px-2 py-0.5 rounded bg-sky-600 hover:bg-sky-500 text-white text-[10px] font-semibold transition-colors"
+                    className="px-2 py-0.5 rounded bg-primary hover:bg-primary text-primary-foreground text-[10px] font-semibold transition-colors"
                   >
                     Assign
                   </button>
@@ -80,7 +80,7 @@ export function ActiveRidesPanel({ trips, isLoading, selectedTripId, onSelectTri
                 {REASSIGNABLE.includes(r.status) && (
                   <button
                     onClick={(e) => { e.stopPropagation(); setPicker({ trip: r, mode: 'reassign' }); }}
-                    className="px-2 py-0.5 rounded bg-amber-600 hover:bg-amber-500 text-white text-[10px] font-semibold transition-colors"
+                    className="px-2 py-0.5 rounded bg-accent hover:bg-accent text-accent-foreground text-[10px] font-semibold transition-colors"
                   >
                     Reassign
                   </button>

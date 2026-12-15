@@ -3,22 +3,22 @@ import { cn } from '@/lib/cn';
 
 export function Table({ children }: { children: ReactNode }) {
   return (
-    <div className="rounded-lg border border-slate-200 dark:border-slate-700 overflow-hidden">
+    <div className="rounded-lg border border-border dark:border-border overflow-hidden">
       <table className="w-full text-sm">{children}</table>
     </div>
   );
 }
 
 export function THead({ children }: { children: ReactNode }) {
-  return <thead className="bg-slate-50 dark:bg-slate-800 text-left text-xs uppercase tracking-wide text-slate-500">{children}</thead>;
+  return <thead className="bg-background dark:bg-card text-left text-xs uppercase tracking-wide text-muted-foreground">{children}</thead>;
 }
 
 export function TBody({ children }: { children: ReactNode }) {
-  return <tbody className="divide-y divide-slate-200 dark:divide-slate-700 bg-white dark:bg-slate-900">{children}</tbody>;
+  return <tbody className="divide-y divide-border dark:divide-border bg-white dark:bg-background">{children}</tbody>;
 }
 
 export function TR({ children, ...rest }: HTMLAttributes<HTMLTableRowElement> & { children: ReactNode }) {
-  return <tr className="hover:bg-slate-50 dark:hover:bg-slate-800/40" {...rest}>{children}</tr>;
+  return <tr className="hover:bg-background dark:hover:bg-card/40" {...rest}>{children}</tr>;
 }
 
 export function TH({ children, className, ...rest }: ThHTMLAttributes<HTMLTableCellElement> & { children?: ReactNode }) {

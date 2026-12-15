@@ -16,8 +16,17 @@
  */
 
 import type { PrismaClient, PaymentMethod, PaymentStatus } from '@prisma/client';
+import {
+  LedgerAccountKind,
+  LedgerDirection,
+  LedgerOwnerType,
+  postLedgerTx,
+  postWalletMovement,
+} from './ledger.service.js';
 
 // ─── Types ────────────────────────────────────────────────────
+
+const round2 = (n: number): number => Math.round(n * 100) / 100;
 
 export interface ChargeResult {
   paymentId: string;
@@ -166,7 +175,7 @@ export async function tipTrip(
 
   await prisma.$transaction(async (tx) => {
     await tx.wallet.update({ where: { id: riderWallet.id }, data: { balance: riderAfter } });
-    await tx.walletTransaction.create({
+    const riderTx = await tx.walletTransaction.create({
       data: {
         walletId: riderWallet.id,
         type: 'TIP_SENT',
@@ -176,8 +185,17 @@ export async function tipTrip(
         tripId: input.tripId,
       },
     });
+    await postWalletMovement(tx, {
+      walletTxId: riderTx.id,
+      userId: input.riderId,
+      amount: input.amount,
+      type: 'TIP_SENT',
+      direction: LedgerDirection.DEBIT,
+      refType: 'Trip',
+      refId: input.tripId,
+    });
     await tx.wallet.update({ where: { id: driverWallet!.id }, data: { balance: driverAfter } });
-    await tx.walletTransaction.create({
+    const driverTx = await tx.walletTransaction.create({
       data: {
         walletId: driverWallet!.id,
         type: 'TIP_RECEIVED',
@@ -186,6 +204,15 @@ export async function tipTrip(
         description: `Tip from rider for trip ${input.tripId}`,
         tripId: input.tripId,
       },
+    });
+    await postWalletMovement(tx, {
+      walletTxId: driverTx.id,
+      userId: driverProfile.userId,
+      amount: input.amount,
+      type: 'TIP_RECEIVED',
+      direction: LedgerDirection.CREDIT,
+      refType: 'Trip',
+      refId: input.tripId,
     });
     await tx.driverProfile.update({
       where: { id: driverProfile.id },
@@ -261,7 +288,7 @@ export async function chargeTrip(
     await prisma.$transaction(async (tx) => {
       const newBalance = Number(wallet.balance) - input.amount;
       await tx.wallet.update({ where: { id: wallet.id }, data: { balance: newBalance } });
-      await tx.walletTransaction.create({
+      const walletTx = await tx.walletTransaction.create({
         data: {
           walletId: wallet.id,
           type: 'TRIP_PAYMENT',
@@ -270,6 +297,15 @@ export async function chargeTrip(
           description: `Trip payment for ${input.tripId}`,
           tripId: input.tripId,
         },
+      });
+      await postWalletMovement(tx, {
+        walletTxId: walletTx.id,
+        userId: trip.riderId,
+        amount: input.amount,
+        type: 'TRIP_PAYMENT',
+        direction: LedgerDirection.DEBIT,
+        refType: 'Trip',
+        refId: input.tripId,
       });
     });
 
@@ -387,6 +423,27 @@ export async function confirmCashPayment(
     // Credit driver wallet
     await creditDriverWalletTx(tx, driverProfileId, driverEarning, tripId);
 
+    // Cash facet: the driver holds the fare in cash; the platform's share is
+    // revenue and the driver's share is a payable (already credited above).
+    const fare = round2(Number(payment.amount));
+    const revenue = round2(Math.max(0, fare - driverEarning));
+    const floatCredit = round2(fare - revenue);
+    await postLedgerTx(tx, {
+      type: 'CASH_SETTLEMENT',
+      idempotencyKey: `payment:${payment.id}:cash`,
+      refType: 'Payment',
+      refId: payment.id,
+      postings: [
+        { ownerType: LedgerOwnerType.PLATFORM, ownerId: 'platform', kind: LedgerAccountKind.CASH_CLEARING, direction: LedgerDirection.DEBIT, amount: fare },
+        ...(floatCredit > 0
+          ? [{ ownerType: LedgerOwnerType.PLATFORM, ownerId: 'platform' as const, kind: LedgerAccountKind.PLATFORM_FLOAT, direction: LedgerDirection.CREDIT, amount: floatCredit }]
+          : []),
+        ...(revenue > 0
+          ? [{ ownerType: LedgerOwnerType.PLATFORM, ownerId: 'platform' as const, kind: LedgerAccountKind.PLATFORM_REVENUE, direction: LedgerDirection.CREDIT, amount: revenue }]
+          : []),
+      ],
+    });
+
     // Update driver metrics: decrement unconfirmed, track late
     const metricUpdate: Record<string, unknown> = {
       unconfirmedPayments: { decrement: 1 },
@@ -428,7 +485,7 @@ async function creditDriverWallet(
   const newBalance = Number(wallet.balance) + amount;
   await prisma.$transaction(async (tx) => {
     await tx.wallet.update({ where: { id: wallet!.id }, data: { balance: newBalance } });
-    await tx.walletTransaction.create({
+    const walletTx = await tx.walletTransaction.create({
       data: {
         walletId: wallet!.id,
         type: 'TRIP_EARNING',
@@ -437,6 +494,15 @@ async function creditDriverWallet(
         description: `Earning from trip ${tripId} (75% share)`,
         tripId,
       },
+    });
+    await postWalletMovement(tx, {
+      walletTxId: walletTx.id,
+      userId: driver.userId,
+      amount,
+      type: 'TRIP_EARNING',
+      direction: LedgerDirection.CREDIT,
+      refType: 'Trip',
+      refId: tripId,
     });
     // Update driver total earnings stat
     await tx.driverProfile.update({
@@ -468,7 +534,7 @@ async function creditDriverWalletTx(
 
   const newBalance = Number(wallet.balance) + amount;
   await tx.wallet.update({ where: { id: wallet.id }, data: { balance: newBalance } });
-  await tx.walletTransaction.create({
+  const walletTx = await tx.walletTransaction.create({
     data: {
       walletId: wallet.id,
       type: 'TRIP_EARNING',
@@ -477,6 +543,15 @@ async function creditDriverWalletTx(
       description: `Earning from trip ${tripId} (75% share)`,
       tripId,
     },
+  });
+  await postWalletMovement(tx, {
+    walletTxId: walletTx.id,
+    userId: driver.userId,
+    amount,
+    type: 'TRIP_EARNING',
+    direction: LedgerDirection.CREDIT,
+    refType: 'Trip',
+    refId: tripId,
   });
   await tx.driverProfile.update({
     where: { id: driverProfileId },
@@ -527,7 +602,7 @@ export async function refundTrip(
       if (riderWallet) {
         const newBalance = Number(riderWallet.balance) + refundAmount;
         await tx.wallet.update({ where: { id: riderWallet.id }, data: { balance: newBalance } });
-        await tx.walletTransaction.create({
+        const walletTx = await tx.walletTransaction.create({
           data: {
             walletId: riderWallet.id,
             type: 'REFUND',
@@ -536,6 +611,15 @@ export async function refundTrip(
             description: `Refund for trip ${tripId}`,
             tripId,
           },
+        });
+        await postWalletMovement(tx, {
+          walletTxId: walletTx.id,
+          userId: payment.trip.riderId,
+          amount: refundAmount,
+          type: 'REFUND',
+          direction: LedgerDirection.CREDIT,
+          refType: 'Trip',
+          refId: tripId,
         });
       }
     }
@@ -552,7 +636,7 @@ export async function refundTrip(
           const deduction = Number(payment.driverEarning);
           const newBalance = Math.max(0, Number(driverWallet.balance) - deduction);
           await tx.wallet.update({ where: { id: driverWallet.id }, data: { balance: newBalance } });
-          await tx.walletTransaction.create({
+          const walletTx = await tx.walletTransaction.create({
             data: {
               walletId: driverWallet.id,
               type: 'REFUND',
@@ -561,6 +645,15 @@ export async function refundTrip(
               description: `Earning reversal for refunded trip ${tripId}`,
               tripId,
             },
+          });
+          await postWalletMovement(tx, {
+            walletTxId: walletTx.id,
+            userId: driver.userId,
+            amount: deduction,
+            type: 'REFUND',
+            direction: LedgerDirection.DEBIT,
+            refType: 'Trip',
+            refId: tripId,
           });
         }
       }

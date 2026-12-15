@@ -20,9 +20,9 @@ interface Alert {
 }
 
 const SEVERITY_STYLES: Record<string, string> = {
-  critical: 'border-red-500 bg-red-100 dark:bg-red-950/50 dark:border-red-500',
+  critical: 'border-danger bg-danger/10 dark:bg-danger/50 dark:border-danger',
   warning: 'border-yellow-500 bg-yellow-100 dark:bg-yellow-950/50 dark:border-yellow-500',
-  info: 'border-blue-500 bg-blue-100 dark:bg-blue-950/50 dark:border-blue-500',
+  info: 'border-primary bg-primary/10 dark:bg-primary/50 dark:border-primary',
 };
 
 const TYPE_ICONS: Record<string, string> = {
@@ -114,13 +114,13 @@ export default function AlertsPage() {
       {/* Live SOS queue (P02) */}
       {sosEvents.length > 0 && (
         <section className="mb-8">
-          <h2 className="text-lg font-semibold text-red-400 mb-3">🆘 Live SOS ({sosEvents.filter((s) => s.status === 'OPEN').length})</h2>
+          <h2 className="text-lg font-semibold text-danger mb-3">🆘 Live SOS ({sosEvents.filter((s) => s.status === 'OPEN').length})</h2>
           <div className="space-y-2">
             {sosEvents.map((s) => (
-              <div key={s.id} className="rounded-lg border border-red-700/60 bg-red-100/60 dark:bg-red-950/40 dark:border-red-700/60 p-4 flex items-center justify-between">
+              <div key={s.id} className="rounded-lg border border-danger/60 bg-danger/60 dark:bg-danger/40 dark:border-danger/60 p-4 flex items-center justify-between">
                 <div>
                   <div className="flex items-center gap-2">
-                    <span className={`px-2 py-0.5 rounded text-xs font-semibold ${s.status === 'OPEN' ? 'bg-red-600 text-white' : 'bg-surface-input text-text-secondary'}`}>{s.status}</span>
+                    <span className={`px-2 py-0.5 rounded text-xs font-semibold ${s.status === 'OPEN' ? 'bg-danger text-danger-foreground' : 'bg-surface-input text-text-secondary'}`}>{s.status}</span>
                     <span className="font-semibold">{s.type}</span>
                     <span className="text-xs text-text-tertiary">{new Date(s.createdAt).toLocaleString()}</span>
                   </div>
@@ -129,7 +129,7 @@ export default function AlertsPage() {
                   </p>
                 </div>
                 {s.status === 'OPEN' && (
-                  <button onClick={() => void acknowledgeSos(s.id)} className="px-3 py-1.5 bg-emerald-700 text-white rounded text-sm hover:bg-emerald-600">
+                  <button onClick={() => void acknowledgeSos(s.id)} className="px-3 py-1.5 bg-secondary text-secondary-foreground rounded text-sm hover:bg-secondary">
                     Acknowledge
                   </button>
                 )}

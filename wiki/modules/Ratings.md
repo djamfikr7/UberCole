@@ -1,13 +1,13 @@
 ---
 title: Ratings
 status: implemented
-last_updated: 2026-08-25
+last_updated: 2026-12-14
 parent_module: Ratings
 ---
 
 # Ratings
 
-Post-trip 1–5 star ratings with optional comments, profile average recalculation, and driver suspension evaluation.
+Post-trip 1–5 star ratings with optional comments, recency-weighted profile averages (90-day half-life), and driver suspension evaluation.
 
 ---
 
@@ -30,7 +30,7 @@ Specific rules this module enforces:
 - All entities validate input via Zod schemas
 - Ratings are 1–5 stars (integer); submitted via `POST /trips/:id/rate`
 - Each user can rate only once per trip (duplicate check before creation)
-- Rating updates the receiver's `ratingAvg` via aggregate recalculation (not incremental)
+- Rating updates the receiver's `ratingAvg` via recalculation (not incremental). Since 2026-12-14 the stored value is the **recency-weighted** average (exponential 90-day half-life, `src/services/rating.service.ts`); aggregate endpoints also return the raw arithmetic `avgRating` for transparency
 - Driver ratings trigger suspension evaluation (low rating average threshold)
 - Rating records are immutable once created (no edit or delete)
 - Trip must be in `COMPLETED` status to be rated
@@ -86,7 +86,7 @@ REST endpoints (versioned `/api/v1/ratings/...`):
 }
 ```
 
-**Response:** `{ rating, newAverage }`
+**Response:** `{ rating, newAverage, ratingSummary }` — `newAverage` is the recency-weighted value now stored on the profile
 
 **Flow:**
 1. Verify trip is COMPLETED
@@ -98,7 +98,7 @@ REST endpoints (versioned `/api/v1/ratings/...`):
 
 ### GET /ratings/user/:userId
 
-**Response:** `{ average, total, recent: [{ score, comment, trip, createdAt }] }`
+**Response:** `{ avgRating, weightedRating, totalRatings, halfLifeDays, recent: [...] }` (see `rating.routes.ts`; `totalRatings` is the true count, aggregates sample up to 500 most recent ratings)
 
 ### GET /ratings/me
 

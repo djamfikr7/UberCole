@@ -76,7 +76,7 @@ export default function TripDetailPage() {
   return (
     <div className="min-h-screen bg-surface-background text-text-primary p-6">
       <header className="mb-6">
-        <a href="/" className="text-blue-600 dark:text-blue-400 text-sm hover:underline">← Back to dashboard</a>
+        <a href="/" className="text-primary dark:text-primary text-sm hover:underline">← Back to dashboard</a>
         <h1 className="text-2xl font-bold mt-2">Trip {trip.id.slice(0, 8)}</h1>
         <span className="inline-block mt-1 px-2 py-0.5 rounded text-xs font-bold" style={{ backgroundColor: statusColor(trip.status) + '33', color: statusColor(trip.status) }}>
           {trip.status}
@@ -95,8 +95,8 @@ export default function TripDetailPage() {
             <div><dt className="text-text-tertiary">Vehicle Type</dt><dd>{trip.vehicleType}</dd></div>
             <div><dt className="text-text-tertiary">Fare Estimate</dt><dd>{formatFare(trip.fareEstimate)}</dd></div>
           </dl>
-          <button onClick={cancelTrip} className="mt-6 px-4 py-2 bg-red-600 text-white rounded text-sm hover:bg-red-700">Cancel Trip</button>
-          {actionError && <p className="mt-2 text-sm text-red-600 dark:text-red-400">{actionError}</p>}
+          <button onClick={cancelTrip} className="mt-6 px-4 py-2 bg-danger text-danger-foreground rounded text-sm hover:bg-danger">Cancel Trip</button>
+          {actionError && <p className="mt-2 text-sm text-danger dark:text-danger">{actionError}</p>}
         </div>
 
         {/* Manual assignment — only when the backend can accept it (audit D8:
@@ -104,7 +104,7 @@ export default function TripDetailPage() {
         <div className="bg-surface-card rounded-lg border border-border p-6">
           <h2 className="font-semibold mb-4">Assign Driver</h2>
           {trip.driverId ? (
-            <p className="text-green-600 dark:text-green-400 text-sm">Driver already assigned: {trip.driver?.user?.fullName}</p>
+            <p className="text-secondary dark:text-secondary text-sm">Driver already assigned: {trip.driver?.user?.fullName}</p>
           ) : !['REQUESTED', 'MATCHING', 'NO_DRIVER_FOUND'].includes(trip.status) ? (
             <p className="text-text-tertiary text-sm">Assignment is only available for unassigned trips (status {trip.status} cannot be manually assigned).</p>
           ) : (
@@ -116,7 +116,7 @@ export default function TripDetailPage() {
                     {d.distanceKm !== undefined && <p className="text-xs text-text-tertiary">{d.distanceKm.toFixed(1)} km away</p>}
                   </div>
                   <button onClick={() => assign(d.id)} disabled={assigning}
-                    className="px-3 py-1.5 bg-blue-600 text-white rounded text-xs hover:bg-blue-700 disabled:opacity-50">
+                    className="px-3 py-1.5 bg-primary text-primary-foreground rounded text-xs hover:bg-primary disabled:opacity-50">
                     Assign
                   </button>
                 </div>

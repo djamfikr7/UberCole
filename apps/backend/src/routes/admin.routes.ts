@@ -8,6 +8,7 @@ import { z } from 'zod';
 import { applySuspension, liftSuspension, getDriverPerformance } from '../services/driver-suspension.service.js';
 import { notifyUser } from '../services/notification.service.js';
 import { ACTIVE_TRIP_STATUSES, activeSince } from '../services/trip-status.js';
+import { LedgerDirection, postWalletMovement } from '../services/ledger.service.js';
 import { AppError } from '../utils/app-error.js';
 
 const approveDriverSchema = z.object({
@@ -553,7 +554,7 @@ export const adminRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
 
       const newBalance = Number(wallet.balance) + amount;
       await tx.wallet.update({ where: { id: wallet.id }, data: { balance: newBalance } });
-      await tx.walletTransaction.create({
+      const walletTx = await tx.walletTransaction.create({
         data: {
           walletId: wallet.id,
           type: 'TOP_UP',
@@ -562,6 +563,15 @@ export const adminRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
           description: `Cash top-up confirmed (ref ${topUp.reference ?? topUp.id})`,
           reference: topUp.reference ?? topUp.id,
         },
+      });
+      await postWalletMovement(tx, {
+        walletTxId: walletTx.id,
+        userId: topUp.userId,
+        amount,
+        type: 'TOP_UP',
+        direction: LedgerDirection.CREDIT,
+        refType: 'WalletTopUp',
+        refId: id,
       });
       return tx.walletTopUp.update({
         where: { id },

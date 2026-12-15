@@ -18,6 +18,7 @@
  */
 
 import type { PrismaClient } from '@prisma/client';
+import { LedgerDirection, postWalletMovement } from './ledger.service.js';
 
 const round2 = (n: number): number => Math.round(n * 100) / 100;
 
@@ -45,7 +46,7 @@ export async function creditWalletTx(
   if (!wallet) wallet = await tx.wallet.create({ data: { userId, balance: 0 } });
   const newBalance = round2(Number(wallet.balance) + amount);
   await tx.wallet.update({ where: { id: wallet.id }, data: { balance: newBalance } });
-  await tx.walletTransaction.create({
+  const walletTx = await tx.walletTransaction.create({
     data: {
       walletId: wallet.id,
       type,
@@ -54,6 +55,17 @@ export async function creditWalletTx(
       description,
       ...(reference ? { reference } : {}),
     },
+  });
+  // Dual-write: mirror the wallet movement into the double-entry ledger.
+  await postWalletMovement(tx, {
+    walletTxId: walletTx.id,
+    userId,
+    amount: round2(amount),
+    type,
+    direction: LedgerDirection.CREDIT,
+    refType: reference ? 'Reference' : undefined,
+    refId: reference,
+    description,
   });
   return newBalance;
 }

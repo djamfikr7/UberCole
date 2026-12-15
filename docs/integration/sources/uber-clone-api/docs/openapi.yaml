@@ -1,0 +1,626 @@
+openapi: 3.0.3
+info:
+  title: Uber Clone API
+  description: |
+    Complete ride-sharing platform API with user, driver, trip, pricing, payment, notification, and map services.
+  version: 1.0.0
+  contact:
+    name: API Support
+
+servers:
+  - url: http://localhost:8000/api/v1
+    description: Local development server
+  - url: https://api.uber-clone.example.com/api/v1
+    description: Production server
+
+tags:
+  - name: Authentication
+    description: OTP-based authentication endpoints
+  - name: Users
+    description: User profile and address management
+  - name: Drivers
+    description: Driver registration and management
+  - name: Trips
+    description: Trip lifecycle management
+  - name: Pricing
+    description: Fare calculation and estimates
+  - name: Payments
+    description: Payment processing
+  - name: Notifications
+    description: SMS, Email, Push notifications
+  - name: Maps
+    description: Geocoding and routing
+
+paths:
+  /auth/otp/send:
+    post:
+      tags: [Authentication]
+      summary: Send OTP code
+      description: Send a one-time password to the user's phone number
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - phone_number
+              properties:
+                phone_number:
+                  type: string
+                  example: "+1234567890"
+      responses:
+        '200':
+          description: OTP sent successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                  expires_in:
+                    type: integer
+
+  /auth/otp/verify:
+    post:
+      tags: [Authentication]
+      summary: Verify OTP code
+      description: Verify the OTP and get access/refresh tokens
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - phone_number
+                - code
+              properties:
+                phone_number:
+                  type: string
+                code:
+                  type: string
+      responses:
+        '200':
+          description: Authentication successful
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  access_token:
+                    type: string
+                  refresh_token:
+                    type: string
+                  expires_in:
+                    type: integer
+                  token_type:
+                    type: string
+
+  /auth/refresh:
+    post:
+      tags: [Authentication]
+      summary: Refresh access token
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - refresh_token
+              properties:
+                refresh_token:
+                  type: string
+      responses:
+        '200':
+          description: New tokens issued
+
+  /users:
+    post:
+      tags: [Users]
+      summary: Create user
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - phone_number
+                - full_name
+              properties:
+                phone_number:
+                  type: string
+                full_name:
+                  type: string
+                email:
+                  type: string
+      responses:
+        '201':
+          description: User created
+
+  /users/{userId}:
+    get:
+      tags: [Users]
+      summary: Get user profile
+      parameters:
+        - name: userId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: User profile
+    put:
+      tags: [Users]
+      summary: Update user profile
+      parameters:
+        - name: userId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                full_name:
+                  type: string
+                email:
+                  type: string
+                preferred_language:
+                  type: string
+                preferred_currency:
+                  type: string
+      responses:
+        '200':
+          description: Profile updated
+    delete:
+      tags: [Users]
+      summary: Delete user account
+      parameters:
+        - name: userId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Account deleted
+
+  /users/{userId}/addresses:
+    get:
+      tags: [Users]
+      summary: Get user addresses
+      parameters:
+        - name: userId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: List of addresses
+    post:
+      tags: [Users]
+      summary: Create address
+      parameters:
+        - name: userId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                label:
+                  type: string
+                street:
+                  type: string
+                city:
+                  type: string
+                state:
+                  type: string
+                postal_code:
+                  type: string
+                country:
+                  type: string
+                latitude:
+                  type: number
+                longitude:
+                  type: number
+      responses:
+        '201':
+          description: Address created
+
+  /drivers:
+    post:
+      tags: [Drivers]
+      summary: Register as driver
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - user_id
+                - license_number
+              properties:
+                user_id:
+                  type: string
+                email:
+                  type: string
+                full_name:
+                  type: string
+                phone_number:
+                  type: string
+                license_number:
+                  type: string
+      responses:
+        '201':
+          description: Driver registered
+
+  /drivers/{driverId}/online:
+    post:
+      tags: [Drivers]
+      summary: Go online
+      parameters:
+        - name: driverId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                latitude:
+                  type: number
+                longitude:
+                  type: number
+      responses:
+        '200':
+          description: Driver is online
+
+  /drivers/{driverId}/offline:
+    post:
+      tags: [Drivers]
+      summary: Go offline
+      parameters:
+        - name: driverId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Driver is offline
+
+  /drivers/nearby:
+    get:
+      tags: [Drivers]
+      summary: Get nearby drivers
+      parameters:
+        - name: latitude
+          in: query
+          required: true
+          schema:
+            type: number
+        - name: longitude
+          in: query
+          required: true
+          schema:
+            type: number
+        - name: radius_km
+          in: query
+          schema:
+            type: number
+            default: 5
+        - name: vehicle_type
+          in: query
+          schema:
+            type: string
+      responses:
+        '200':
+          description: List of nearby drivers
+
+  /trips:
+    post:
+      tags: [Trips]
+      summary: Create trip request
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - user_id
+                - pickup_address
+                - dropoff_address
+              properties:
+                user_id:
+                  type: string
+                pickup_address:
+                  type: string
+                pickup_lat:
+                  type: number
+                pickup_lng:
+                  type: number
+                dropoff_address:
+                  type: string
+                dropoff_lat:
+                  type: number
+                dropoff_lng:
+                  type: number
+                vehicle_type:
+                  type: string
+                  enum: [economy, comfort, premium, xl]
+                estimated_fare:
+                  type: number
+      responses:
+        '201':
+          description: Trip created
+
+  /trips/{tripId}/confirm:
+    post:
+      tags: [Trips]
+      summary: Confirm trip with driver
+      parameters:
+        - name: tripId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                driver_id:
+                  type: string
+                vehicle_id:
+                  type: string
+      responses:
+        '200':
+          description: Trip confirmed
+
+  /trips/{tripId}/start:
+    post:
+      tags: [Trips]
+      summary: Start trip (requires OTP)
+      parameters:
+        - name: tripId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                otp:
+                  type: string
+      responses:
+        '200':
+          description: Trip started
+
+  /trips/{tripId}/complete:
+    post:
+      tags: [Trips]
+      summary: Complete trip
+      parameters:
+        - name: tripId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                final_fare:
+                  type: number
+                distance_km:
+                  type: number
+                duration_minutes:
+                  type: integer
+      responses:
+        '200':
+          description: Trip completed
+
+  /pricing/calculate:
+    post:
+      tags: [Pricing]
+      summary: Calculate fare
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                vehicle_type:
+                  type: string
+                distance_km:
+                  type: number
+                duration_minutes:
+                  type: integer
+                surge_multiplier:
+                  type: number
+      responses:
+        '200':
+          description: Fare calculated
+
+  /pricing/estimate:
+    post:
+      tags: [Pricing]
+      summary: Get fare estimate with route
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                vehicle_type:
+                  type: string
+                pickup_lat:
+                  type: number
+                pickup_lng:
+                  type: number
+                dropoff_lat:
+                  type: number
+                dropoff_lng:
+                  type: number
+      responses:
+        '200':
+          description: Fare estimate with distance/duration
+
+  /payments/charge:
+    post:
+      tags: [Payments]
+      summary: Charge for trip
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                user_id:
+                  type: string
+                trip_id:
+                  type: string
+                amount:
+                  type: number
+                currency:
+                  type: string
+                payment_method:
+                  type: string
+      responses:
+        '200':
+          description: Charge processed
+
+  /notifications/otp:
+    post:
+      tags: [Notifications]
+      summary: Send OTP notification
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                phone_number:
+                  type: string
+                code:
+                  type: string
+      responses:
+        '200':
+          description: OTP sent
+
+  /maps/geocode:
+    post:
+      tags: [Maps]
+      summary: Geocode address
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                address:
+                  type: string
+      responses:
+        '200':
+          description: Geocoded result
+
+  /maps/route:
+    post:
+      tags: [Maps]
+      summary: Calculate route
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                origin_lat:
+                  type: number
+                origin_lng:
+                  type: number
+                destination_lat:
+                  type: number
+                destination_lng:
+                  type: number
+      responses:
+        '200':
+          description: Route calculated
+
+components:
+  schemas:
+    Error:
+      type: object
+      properties:
+        error:
+          type: string
+    User:
+      type: object
+      properties:
+        id:
+          type: string
+        phone_number:
+          type: string
+        email:
+          type: string
+        full_name:
+          type: string
+        status:
+          type: string
+    Driver:
+      type: object
+      properties:
+        id:
+          type: string
+        status:
+          type: string
+          enum: [pending, approved, rejected, suspended, offline, online]
+        rating:
+          type: number
+    Trip:
+      type: object
+      properties:
+        id:
+          type: string
+        status:
+          type: string
+          enum: [requested, confirmed, arrived, started, completed, cancelled]
+        estimated_fare:
+          type: number
+        final_fare:
+          type: number

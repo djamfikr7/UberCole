@@ -5,6 +5,7 @@
 
 import { PrismaClient } from '@prisma/client';
 import argon2 from 'argon2';
+import { postLedgerTx } from '../src/services/ledger.service.js';
 
 const prisma = new PrismaClient();
 
@@ -150,16 +151,30 @@ async function main() {
   }
 
   // ─── Wallets for test users ───
+  // Funded through the double-entry ledger as well, so the Wallet cache and the
+  // books agree from the first run (idempotent: one opening txn per wallet).
   const riderWallet = await prisma.wallet.findUnique({ where: { userId: rider.id } });
   if (!riderWallet) {
-    await prisma.wallet.create({ data: { userId: rider.id, balance: 50.0 } });
-    console.log('  ✓ Rider wallet: $50.00');
+    const wallet = await prisma.wallet.create({ data: { userId: rider.id, balance: 50.0 } });
+    await prisma.$transaction(async (tx) => {
+      await postLedgerTx(tx, {
+        type: 'OPENING_BALANCE',
+        idempotencyKey: `seed:opening:wallet:${wallet.id}`,
+        refType: 'Wallet',
+        refId: wallet.id,
+        postings: [
+          { ownerType: 'PLATFORM', ownerId: 'platform', kind: 'PLATFORM_FLOAT', direction: 'DEBIT', amount: 50 },
+          { ownerType: 'USER', ownerId: rider.id, kind: 'USER_WALLET', direction: 'CREDIT', amount: 50 },
+        ],
+      });
+    });
+    console.log('  ✓ Rider wallet: 50 DA (ledger-backed)');
   }
 
   const driverWallet = await prisma.wallet.findUnique({ where: { userId: driver.id } });
   if (!driverWallet) {
     await prisma.wallet.create({ data: { userId: driver.id, balance: 0.0 } });
-    console.log('  ✓ Driver wallet: $0.00');
+    console.log('  ✓ Driver wallet: 0 DA');
   }
 
   // ─── Vehicle for test driver (required for matching eligibility) ───
@@ -193,6 +208,41 @@ async function main() {
       });
       console.log('  ✓ Vehicle linked as driver active vehicle');
     }
+  }
+
+  // ─── Merchant User (merchant app + settlement E2E) ───
+  const merchantPassword = await argon2.hash('merchant12345', { type: argon2.argon2id, memoryCost: 65536, timeCost: 3, parallelism: 4 });
+  const merchantUser = await prisma.user.upsert({
+    where: { email: 'merchant@ubercole.test' },
+    // Keep the demo credentials authoritative on re-seeds.
+    update: { passwordHash: merchantPassword },
+    create: {
+      email: 'merchant@ubercole.test',
+      passwordHash: merchantPassword,
+      fullName: 'Test Merchant',
+      role: 'MERCHANT',
+      isVerified: true,
+      emailVerified: true,
+    },
+  });
+  let merchant = await prisma.merchant.findUnique({ where: { userId: merchantUser.id } });
+  if (!merchant) {
+    merchant = await prisma.merchant.create({
+      data: {
+        userId: merchantUser.id,
+        name: 'Test Merchant Kitchen',
+        kind: 'RESTAURANT',
+        status: 'ACTIVE',
+        cityId: city.id,
+        items: { create: [{ name: 'Couscous', price: 350 }] },
+      },
+    });
+    console.log('  ✓ Merchant user + kitchen');
+  }
+  const merchantWallet = await prisma.wallet.findUnique({ where: { userId: merchantUser.id } });
+  if (!merchantWallet) {
+    await prisma.wallet.create({ data: { userId: merchantUser.id, balance: 0 } });
+    console.log('  ✓ Merchant wallet: 0 DA');
   }
 
   // ─── Promotion Code ───

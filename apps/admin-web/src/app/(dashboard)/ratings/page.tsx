@@ -48,7 +48,7 @@ export default function RatingsPage() {
     }
   };
 
-  if (loading) return <div className="p-8 text-gray-500">Loading...</div>;
+  if (loading) return <div className="p-8 text-muted-foreground">Loading...</div>;
 
   return (
     <div className="p-8">
@@ -56,30 +56,30 @@ export default function RatingsPage() {
 
       <div className="flex gap-2 mb-6">
         {(['all', 'low', 'flagged'] as const).map(t => (
-          <button key={t} onClick={() => setTab(t)} className={`px-4 py-2 rounded-md text-sm capitalize ${tab === t ? 'bg-blue-600 text-white' : 'bg-gray-100 text-gray-600'}`}>{t === 'low' ? 'Low (1-2★)' : t}</button>
+          <button key={t} onClick={() => setTab(t)} className={`px-4 py-2 rounded-md text-sm capitalize ${tab === t ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground'}`}>{t === 'low' ? 'Low (1-2★)' : t}</button>
         ))}
       </div>
 
       <div className="space-y-4">
         {reviews.map(r => (
-          <div key={r.id} className={`bg-white rounded-lg border p-4 ${r.flagged ? 'border-red-200 bg-red-50' : ''}`}>
+          <div key={r.id} className={`bg-white rounded-lg border p-4 ${r.flagged ? 'border-danger bg-danger/5' : ''}`}>
             <div className="flex justify-between items-start">
               <div>
                 <div className="flex items-center gap-2">
                   <span className="text-yellow-500">{'★'.repeat(r.stars)}{'☆'.repeat(5 - r.stars)}</span>
-                  <span className="text-xs text-gray-400">{r.fromUser.fullName} ({r.fromUser.role}) → {r.toUser.fullName}</span>
+                  <span className="text-xs text-muted-foreground">{r.fromUser.fullName} ({r.fromUser.role}) → {r.toUser.fullName}</span>
                 </div>
-                <p className="text-sm text-gray-600 mt-1">{r.comment || <em className="text-gray-300">No comment</em>}</p>
-                <p className="text-xs text-gray-400 mt-1">{r.trip.pickupAddress} → {r.trip.destinationAddress} · {new Date(r.createdAt).toLocaleDateString()}</p>
+                <p className="text-sm text-muted-foreground mt-1">{r.comment || <em className="text-muted-foreground">No comment</em>}</p>
+                <p className="text-xs text-muted-foreground mt-1">{r.trip.pickupAddress} → {r.trip.destinationAddress} · {new Date(r.createdAt).toLocaleDateString()}</p>
               </div>
               <div className="flex gap-2">
-                {!r.flagged && <button onClick={() => flag(r.id)} className="px-3 py-1 text-xs bg-orange-100 text-orange-700 rounded">Flag</button>}
-                <button onClick={() => remove(r.id)} className="px-3 py-1 text-xs bg-red-100 text-red-700 rounded">Remove</button>
+                {!r.flagged && <button onClick={() => flag(r.id)} className="px-3 py-1 text-xs bg-accent/15 text-accent rounded">Flag</button>}
+                <button onClick={() => remove(r.id)} className="px-3 py-1 text-xs bg-danger/10 text-danger rounded">Remove</button>
               </div>
             </div>
           </div>
         ))}
-        {reviews.length === 0 && <p className="text-gray-400">No reviews found.</p>}
+        {reviews.length === 0 && <p className="text-muted-foreground">No reviews found.</p>}
       </div>
     </div>
   );

@@ -1,0 +1,351 @@
+# Role & Permission Model (Reconstructed → Proposed)
+# Permission grammar: <domain>:<resource>:<action>
+# See docs/03-identity-auth-and-rbac.md for the narrative and threat model.
+
+version: 1
+principal_types: [user, service, partner_application]
+
+roles:
+  rider:
+    app: rider
+    scope: self
+    description: Consumer who books rides, orders food/groceries and uses the wallet.
+    inherits: [wallet_holder]
+
+  rider_plus:
+    app: rider
+    scope: self_and_dependents
+    description: Rider who can book for saved dependants (family accounts).
+    inherits: [rider]
+
+  driver:
+    app: driver
+    scope: self_and_assigned_work
+    description: Verified ride-hailing partner.
+    inherits: [wallet_holder]
+
+  courier:
+    app: courier
+    scope: self_and_assigned_work
+    description: Verified delivery partner.
+    inherits: [wallet_holder]
+
+  merchant_owner:
+    app: merchant
+    scope: store_tenant
+    description: Business owner operating one or more stores.
+    inherits: [wallet_holder]
+
+  merchant_manager:
+    app: merchant
+    scope: store_tenant
+    description: Store manager; catalog and order operations, no payouts.
+
+  merchant_prep:
+    app: merchant
+    scope: assigned_orders
+    description: Kitchen/prep staff; accept and mark ready only.
+
+  cash_agent:
+    app: agent
+    scope: agent_outlet
+    description: Performs cash-in/cash-out against a float.
+
+  org_admin:
+    app: business_web
+    scope: organization
+    description: Manages members, budgets, policies and invoices.
+
+  fleet_manager:
+    app: business_web
+    scope: organization
+    description: Manages drivers, vehicles and approvals.
+
+  employee:
+    app: business_web
+    scope: self_in_policy
+    description: Books within organizational policy.
+
+  support_agent:
+    app: ops_console
+    scope: ticket_scoped
+    description: Customer support with scoped access and reason codes.
+
+  ops_dispatcher:
+    app: ops_console
+    scope: city
+    description: Live city operations, reassignment and incentives.
+
+  risk_analyst:
+    app: ops_console
+    scope: market
+    description: Fraud review, holds, freezes.
+
+  finance_ops:
+    app: ops_console
+    scope: market
+    description: Payouts, reconciliation, ledger adjustments.
+
+  city_manager:
+    app: ops_console
+    scope: city_time_boxed
+    description: Pricing, zones, promos and supply targets within a grant window.
+
+  platform_admin:
+    app: ops_console
+    scope: global_break_glass
+    description: Role grants and feature flags; break-glass with review.
+
+permissions:
+  # demand
+  ride:quote:create:        {description: Request a fare quote}
+  ride:quote:read:          {description: Read an unexpired quote}
+  ride:trip:create:         {description: Create a ride}
+  ride:trip:read:           {description: Read trip state}
+  ride:trip:cancel:         {description: Cancel a trip}
+  ride:trip:rate:           {description: Rate the counterparty}
+  ride:stops:write:         {description: Add or remove stops}
+  ride:share:create:        {description: Create a live-trip share link}
+  # supply
+  driver:availability:write:{description: Go online or offline}
+  driver:offer:accept:      {description: Accept an offer}
+  driver:offer:decline:     {description: Decline an offer}
+  driver:trip:progress:     {description: Arrive, start, complete, no-show}
+  driver:earnings:read:     {description: Read earnings and statements}
+  driver:location:write:    {description: Publish location pings}
+  # commerce
+  catalog:item:read:        {description: Read a catalog}
+  catalog:item:write:       {description: Create or update catalog items}
+  catalog:catalog:bulk_write:{description: Bulk catalog import}
+  order:cart:write:         {description: Manage a cart}
+  order:order:create:       {description: Place an order}
+  order:order:read:         {description: Read order state}
+  order:order:cancel:       {description: Cancel an order}
+  order:order:accept:       {description: Merchant accepts an order}
+  order:order:ready:        {description: Merchant marks ready}
+  order:substitution:write: {description: Propose or resolve a substitution}
+  delivery:task:progress:   {description: Courier pickup and delivery}
+  delivery:pod:write:       {description: Upload proof of delivery}
+  # money
+  wallet:balance:read:      {description: Read balances and limits}
+  wallet:ledger:read:       {description: Read transaction history}
+  wallet:topup:create:      {description: Create a top-up intent}
+  wallet:transfer:create:   {description: P2P transfer}
+  wallet:debit:             {description: Debit a wallet}
+  wallet:payout:read:       {description: Read payouts}
+  wallet:payout:write:      {description: Execute payouts}
+  wallet:adjustment:write:  {description: Manual ledger adjustment}
+  agent:float:read:         {description: Read agent float}
+  agent:float:topup:        {description: Request float top-up}
+  agent:cash:write:         {description: Cash-in / cash-out}
+  # travel
+  travel:search:            {description: Search flights or hotels}
+  travel:offer:read:        {description: Read fare rules}
+  travel:order:create:      {description: Book travel}
+  travel:order:cancel:      {description: Cancel or change a booking}
+  # business
+  org:member:read:          {description: Read organization members}
+  org:member:write:         {description: Invite or remove members}
+  org:policy:read:          {description: Read policy}
+  org:policy:write:         {description: Update policy and budgets}
+  org:invoice:read:         {description: Read consolidated invoices}
+  org:spend:read:           {description: Read spend analytics}
+  org:approval:write:       {description: Approve out-of-policy requests}
+  # platform / governance
+  support:ticket:write:     {description: Work a support ticket}
+  support:impersonate:      {description: Scoped impersonation, requires reason}
+  risk:subject:write:       {description: Flag, hold or freeze an account}
+  pricing:rule:write:       {description: Change pricing rules}
+  promo:campaign:write:     {description: Create promotions}
+  audit:log:read:           {description: Read audit log}
+  role:grant:write:         {description: Grant or revoke roles}
+  flag:write:               {description: Change feature flags}
+
+role_permissions:
+  rider:
+    - ride:quote:create
+    - ride:quote:read
+    - ride:trip:create
+    - ride:trip:read
+    - ride:trip:cancel
+    - ride:trip:rate
+    - ride:stops:write
+    - ride:share:create
+    - order:cart:write
+    - order:order:create
+    - order:order:read
+    - order:order:cancel
+    - order:substitution:write
+    - travel:search
+    - travel:offer:read
+    - travel:order:create
+    - travel:order:cancel
+    - wallet:balance:read
+    - wallet:ledger:read
+    - wallet:topup:create
+    - wallet:transfer:create
+    - catalog:item:read
+    - support:ticket:write
+
+  driver:
+    - driver:availability:write
+    - driver:offer:accept
+    - driver:offer:decline
+    - driver:trip:progress
+    - driver:earnings:read
+    - driver:location:write
+    - ride:trip:read
+    - ride:trip:rate
+    - wallet:balance:read
+    - wallet:ledger:read
+    - wallet:payout:read
+    - support:ticket:write
+
+  courier:
+    - driver:availability:write
+    - driver:offer:accept
+    - driver:offer:decline
+    - delivery:task:progress
+    - delivery:pod:write
+    - order:order:read
+    - wallet:balance:read
+    - wallet:ledger:read
+    - wallet:payout:read
+    - support:ticket:write
+
+  merchant_owner:
+    - catalog:item:read
+    - catalog:item:write
+    - catalog:catalog:bulk_write
+    - order:order:read
+    - order:order:accept
+    - order:order:ready
+    - order:substitution:write
+    - promo:campaign:write
+    - wallet:balance:read
+    - wallet:ledger:read
+    - wallet:payout:read
+    - org:member:write
+    - support:ticket:write
+
+  merchant_manager:
+    - catalog:item:read
+    - catalog:item:write
+    - catalog:catalog:bulk_write
+    - order:order:read
+    - order:order:accept
+    - order:order:ready
+    - order:substitution:write
+    - support:ticket:write
+
+  merchant_prep:
+    - order:order:read
+    - order:order:ready
+
+  cash_agent:
+    - agent:float:read
+    - agent:float:topup
+    - agent:cash:write
+    - wallet:balance:read
+    - wallet:ledger:read
+    - support:ticket:write
+
+  org_admin:
+    - org:member:read
+    - org:member:write
+    - org:policy:read
+    - org:policy:write
+    - org:invoice:read
+    - org:spend:read
+    - travel:search
+    - travel:order:create
+    - ride:quote:create
+    - ride:trip:create
+    - ride:trip:read
+
+  fleet_manager:
+    - org:member:read
+    - org:spend:read
+    - org:approval:write
+    - ride:trip:read
+
+  employee:
+    - ride:quote:create
+    - ride:trip:create
+    - ride:trip:read
+    - travel:search
+    - travel:order:create
+    - org:policy:read
+
+  support_agent:
+    - support:ticket:write
+    - support:impersonate
+    - ride:trip:read
+    - order:order:read
+    - wallet:ledger:read
+    - wallet:adjustment:write
+
+  ops_dispatcher:
+    - ride:trip:read
+    - ride:trip:cancel
+    - driver:earnings:read
+    - promo:campaign:write
+
+  risk_analyst:
+    - risk:subject:write
+    - wallet:ledger:read
+    - support:ticket:write
+
+  finance_ops:
+    - wallet:payout:read
+    - wallet:payout:write
+    - wallet:adjustment:write
+    - wallet:ledger:read
+    - org:invoice:read
+
+  city_manager:
+    - pricing:rule:write
+    - promo:campaign:write
+    - ride:trip:read
+    - org:spend:read
+
+  platform_admin:
+    - role:grant:write
+    - flag:write
+    - audit:log:read
+    - pricing:rule:write
+
+conditions:
+  # Attribute-based constraints evaluated by the policy decision point.
+  wallet_debit_limit:
+    applies_to: [rider, cash_agent]
+    rule: |
+      amount <= daily_limit(subject.kyc_tier)
+      and subject.market == resource.market
+      and (amount <= step_up_threshold or "otp" in subject.amr)
+
+  support_trip_read:
+    applies_to: [support_agent]
+    rule: |
+      resource.ticket_id in subject.open_tickets
+      and audit_reason_required == true
+
+  city_scoped_write:
+    applies_to: [city_manager, ops_dispatcher]
+    rule: |
+      resource.city_id in subject.city_ids
+      and now() < subject.grant_expires_at
+
+  org_isolation:
+    applies_to: [org_admin, fleet_manager, employee]
+    rule: resource.org_id == subject.org_id
+
+  merchant_store_scope:
+    applies_to: [merchant_owner, merchant_manager, merchant_prep]
+    rule: resource.store_id in subject.store_ids
+
+  agent_float:
+    applies_to: [cash_agent]
+    rule: |
+      transaction_amount <= subject.float_limit - current_float
+      and velocity_24h(subject.id) <= subject.daily_velocity_cap

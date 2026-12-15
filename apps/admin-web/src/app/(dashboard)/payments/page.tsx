@@ -43,11 +43,11 @@ export default function PaymentsPage() {
   };
 
   const statusColor: Record<string, string> = {
-    COMPLETED: 'bg-green-100 text-green-700', PENDING: 'bg-yellow-100 text-yellow-700',
-    REFUNDED: 'bg-blue-100 text-blue-700', FAILED: 'bg-red-100 text-red-700', DISPUTED: 'bg-orange-100 text-orange-700',
+    COMPLETED: 'bg-secondary/10 text-secondary', PENDING: 'bg-yellow-100 text-yellow-700',
+    REFUNDED: 'bg-primary/10 text-primary', FAILED: 'bg-danger/10 text-danger', DISPUTED: 'bg-accent/15 text-accent',
   };
 
-  if (loading) return <div className="p-8 text-gray-500">Loading...</div>;
+  if (loading) return <div className="p-8 text-muted-foreground">Loading...</div>;
 
   return (
     <div className="p-8">
@@ -66,7 +66,7 @@ export default function PaymentsPage() {
       </div>
 
       <table className="w-full bg-white rounded-lg border">
-        <thead className="bg-gray-50 text-left text-sm text-gray-600">
+        <thead className="bg-background text-left text-sm text-muted-foreground">
           <tr>
             <th className="p-3">ID</th><th className="p-3">Rider</th><th className="p-3">Driver</th>
             <th className="p-3">Amount</th><th className="p-3">Method</th><th className="p-3">Status</th>
@@ -75,16 +75,16 @@ export default function PaymentsPage() {
         </thead>
         <tbody>
           {payments.map(p => (
-            <tr key={p.id} className="border-t hover:bg-gray-50">
+            <tr key={p.id} className="border-t hover:bg-background">
               <td className="p-3 font-mono text-xs">{p.id.slice(0, 8)}</td>
               <td className="p-3">{p.riderName}</td>
               <td className="p-3">{p.driverName}</td>
               <td className="p-3 font-medium">{p.amount} DZD</td>
               <td className="p-3">{p.method}</td>
-              <td className="p-3"><span className={`px-2 py-1 rounded-full text-xs ${statusColor[p.status] || 'bg-gray-100'}`}>{p.status}</span></td>
-              <td className="p-3 text-sm text-gray-500">{new Date(p.createdAt).toLocaleDateString()}</td>
+              <td className="p-3"><span className={`px-2 py-1 rounded-full text-xs ${statusColor[p.status] || 'bg-muted'}`}>{p.status}</span></td>
+              <td className="p-3 text-sm text-muted-foreground">{new Date(p.createdAt).toLocaleDateString()}</td>
               <td className="p-3">
-                {p.status === 'COMPLETED' && <button onClick={() => refund(p.id)} className="text-red-600 text-sm underline">Refund</button>}
+                {p.status === 'COMPLETED' && <button onClick={() => refund(p.id)} className="text-danger text-sm underline">Refund</button>}
               </td>
             </tr>
           ))}

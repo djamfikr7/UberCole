@@ -119,7 +119,7 @@ export default function PricingPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold">Pricing & Surge</h1>
-          <p className="mt-1 text-sm text-slate-500">Fare structure per vehicle type</p>
+          <p className="mt-1 text-sm text-muted-foreground">Fare structure per vehicle type</p>
         </div>
         <Button size="sm" onClick={() => setEditing({ id: null, form: EMPTY_FORM })}>
           <Plus size={14} /> New Rule
@@ -127,9 +127,9 @@ export default function PricingPage() {
       </div>
 
       {error ? (
-        <ErrorState title="Failed to load pricing rules" onRetry={() => refetch()} className="rounded-lg border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-800" />
+        <ErrorState title="Failed to load pricing rules" onRetry={() => refetch()} className="rounded-lg border border-border bg-white dark:border-border dark:bg-card" />
       ) : (
-        <div className="rounded-lg border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-800/40">
+        <div className="rounded-lg border border-border bg-white dark:border-border dark:bg-card/40">
           {isLoading ? (
             <TableSkeleton rows={5} cols={7} />
           ) : rules.length === 0 ? (
@@ -169,7 +169,7 @@ export default function PricingPage() {
                           variant="ghost"
                           aria-label={`Delete ${r.vehicleType}`}
                           onClick={() => { if (confirm(`Delete the ${r.vehicleType} pricing rule?`)) remove.mutate(r.id); }}
-                          className="text-red-500 hover:text-red-600"
+                          className="text-danger hover:text-danger"
                         >
                           <Trash2 size={14} />
                         </Button>
@@ -202,7 +202,7 @@ export default function PricingPage() {
             <div>
               <label className="mb-1 block text-sm font-medium">Vehicle type</label>
               <select
-                className="h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm dark:border-slate-600 dark:bg-slate-800"
+                className="h-10 w-full rounded-md border border-border bg-white px-3 text-sm dark:border-border dark:bg-card"
                 value={f.vehicleType}
                 onChange={(e) => setField('vehicleType', e.target.value)}
                 disabled={!!editing?.id}
@@ -221,7 +221,7 @@ export default function PricingPage() {
                 ['cancellationFee', 'Cancellation Fee'],
               ] as [keyof RuleForm, string][]).map(([key, label]) => (
                 <div key={key}>
-                  <label className="mb-1 block text-xs font-medium text-slate-500">{label} (DZD)</label>
+                  <label className="mb-1 block text-xs font-medium text-muted-foreground">{label} (DZD)</label>
                   <Input
                     type="number"
                     step="0.01"
@@ -234,7 +234,7 @@ export default function PricingPage() {
             </div>
 
             {/* Surge cap slider — updates in real time */}
-            <div className="rounded-lg border border-slate-200 p-4 dark:border-slate-700">
+            <div className="rounded-lg border border-border p-4 dark:border-border">
               <div className="mb-2 flex items-center justify-between">
                 <label className="flex items-center gap-2 text-sm font-medium">
                   <input
@@ -245,7 +245,7 @@ export default function PricingPage() {
                   />
                   Surge enabled
                 </label>
-                <span className="rounded-md bg-amber-100 px-2 py-0.5 text-sm font-bold text-amber-700 dark:bg-amber-900/40 dark:text-amber-300">
+                <span className="rounded-md bg-accent/15 px-2 py-0.5 text-sm font-bold text-accent dark:bg-accent/40 dark:text-accent">
                   {f.maxSurgeMultiplier.toFixed(1)}×
                 </span>
               </div>
@@ -260,7 +260,7 @@ export default function PricingPage() {
                 className="w-full accent-sky-500 disabled:opacity-40"
                 aria-label="Maximum surge multiplier"
               />
-              <div className="flex justify-between text-xs text-slate-400">
+              <div className="flex justify-between text-xs text-muted-foreground">
                 <span>1.0×</span><span>Max cap</span><span>5.0×</span>
               </div>
             </div>

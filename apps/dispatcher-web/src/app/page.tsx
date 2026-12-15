@@ -111,23 +111,23 @@ export default function DispatchDashboard() {
         {metrics && (
           <div className="flex items-center gap-2">
             <div className="px-3 py-2 bg-surface-card/95 backdrop-blur rounded-lg border border-border text-center">
-              <p className="text-lg font-bold text-emerald-400 leading-none">{metrics.activeTrips}</p>
+              <p className="text-lg font-bold text-secondary leading-none">{metrics.activeTrips}</p>
               <p className="text-[9px] text-text-tertiary mt-0.5">Active Trips</p>
             </div>
             <div className="px-3 py-2 bg-surface-card/95 backdrop-blur rounded-lg border border-border text-center">
-              <p className="text-lg font-bold text-sky-400 leading-none">{fmtWait(metrics.avgWaitSeconds)}</p>
+              <p className="text-lg font-bold text-primary leading-none">{fmtWait(metrics.avgWaitSeconds)}</p>
               <p className="text-[9px] text-text-tertiary mt-0.5">Avg Wait</p>
             </div>
             <div className="px-3 py-2 bg-surface-card/95 backdrop-blur rounded-lg border border-border text-center">
-              <p className="text-lg font-bold text-amber-400 leading-none">{metrics.waitingRequests}</p>
+              <p className="text-lg font-bold text-accent leading-none">{metrics.waitingRequests}</p>
               <p className="text-[9px] text-text-tertiary mt-0.5">Queue</p>
             </div>
             <div className="px-3 py-2 bg-surface-card/95 backdrop-blur rounded-lg border border-border text-center">
-              <p className="text-lg font-bold text-green-400 leading-none">{metrics.onlineDrivers}</p>
+              <p className="text-lg font-bold text-secondary leading-none">{metrics.onlineDrivers}</p>
               <p className="text-[9px] text-text-tertiary mt-0.5">Online</p>
             </div>
             <div className="px-3 py-2 bg-surface-card/95 backdrop-blur rounded-lg border border-border text-center">
-              <p className={`text-lg font-bold leading-none ${metrics.supplyDemandRatio >= 100 ? 'text-green-400' : 'text-red-400'}`}>{metrics.supplyDemandRatio}%</p>
+              <p className={`text-lg font-bold leading-none ${metrics.supplyDemandRatio >= 100 ? 'text-secondary' : 'text-danger'}`}>{metrics.supplyDemandRatio}%</p>
               <p className="text-[9px] text-text-tertiary mt-0.5">Supply/Demand</p>
             </div>
           </div>

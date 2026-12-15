@@ -1,0 +1,100 @@
+import type { GeneDefinition } from '../types/index.js';
+
+export const customerGenes: GeneDefinition[] = [
+  {
+    action: 'login',
+    actor: 'customer',
+    parameterSchema: { valid: 'boolean', phone: 'string', password: 'string' },
+    defaultParameters: { valid: true, phone: '+981000001', password: 'Test123!' },
+    validValues: { valid: [true, false] },
+  },
+  {
+    action: 'search_restaurant',
+    actor: 'customer',
+    parameterSchema: { query: 'string', filters: 'object' },
+    defaultParameters: { query: 'noodle', filters: {} },
+    validValues: { query: ['noodle', 'pizza', 'burger', '', 'xyznonexistent', 'بيتزا'] },
+  },
+  {
+    action: 'browse_menu',
+    actor: 'customer',
+    parameterSchema: { scroll_count: 'number', category: 'string' },
+    defaultParameters: { scroll_count: 2, category: 'all' },
+  },
+  {
+    action: 'add_to_cart',
+    actor: 'customer',
+    parameterSchema: { item_index: 'number', quantity: 'number', random: 'boolean' },
+    defaultParameters: { item_index: 0, quantity: 1, random: false },
+  },
+  {
+    action: 'remove_from_cart',
+    actor: 'customer',
+    parameterSchema: { item_index: 'number' },
+    defaultParameters: { item_index: 0 },
+  },
+  {
+    action: 'apply_coupon',
+    actor: 'customer',
+    parameterSchema: { code: 'string' },
+    defaultParameters: { code: 'WELCOME10' },
+    validValues: { code: ['WELCOME10', 'EXPIRED99', 'FAKECODE', ''] },
+  },
+  {
+    action: 'select_address',
+    actor: 'customer',
+    parameterSchema: { type: 'string', lat: 'number', lng: 'number', address_text: 'string' },
+    defaultParameters: { type: 'saved', lat: 36.7538, lng: 3.0588, address_text: 'Algiers Center' },
+    validValues: { type: ['saved', 'new', 'edge-of-zone', 'invalid'] },
+  },
+  {
+    action: 'place_order',
+    actor: 'customer',
+    parameterSchema: { payment_method: 'string', tip_amount: 'number' },
+    defaultParameters: { payment_method: 'card', tip_amount: 0 },
+    validValues: { payment_method: ['card', 'cash', 'wallet', 'insufficient_funds'] },
+  },
+  {
+    action: 'track_order',
+    actor: 'customer',
+    parameterSchema: { refresh_interval_ms: 'number' },
+    defaultParameters: { refresh_interval_ms: 3000 },
+  },
+  {
+    action: 'cancel_order',
+    actor: 'customer',
+    parameterSchema: { reason: 'string', at_status: 'string' },
+    defaultParameters: { reason: 'changed_mind', at_status: 'any' },
+    validValues: {
+      reason: ['changed_mind', 'too_slow', 'wrong_address', 'other'],
+      at_status: ['any', 'created', 'accepted_by_merchant', 'preparing', 'ready', 'driver_assigned'],
+    },
+  },
+  {
+    action: 'rate_driver',
+    actor: 'customer',
+    parameterSchema: { rating: 'number', text: 'string', timeout: 'boolean' },
+    defaultParameters: { rating: 5, text: 'Great service!', timeout: false },
+    validValues: { rating: [1, 2, 3, 4, 5] },
+  },
+  {
+    action: 'report_issue',
+    actor: 'customer',
+    parameterSchema: { issue_type: 'string', description: 'string' },
+    defaultParameters: { issue_type: 'wrong_item', description: 'Received wrong item' },
+    validValues: { issue_type: ['wrong_item', 'missing_item', 'late_delivery', 'damaged'] },
+  },
+  {
+    action: 'retry_payment',
+    actor: 'customer',
+    parameterSchema: { payment_method: 'string' },
+    defaultParameters: { payment_method: 'card' },
+  },
+  {
+    action: 'invalid_api_call',
+    actor: 'customer',
+    parameterSchema: { type: 'string' },
+    defaultParameters: { type: 'random' },
+    validValues: { type: ['random', 'bad_auth', 'missing_field', 'wrong_method'] },
+  },
+];

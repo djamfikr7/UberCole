@@ -51,19 +51,19 @@ export default function SettingsPage() {
   return (
     <div className="p-8 max-w-3xl">
       <h1 className="text-2xl font-bold mb-6">System Settings</h1>
-      {saved && <div className="bg-green-50 text-green-700 rounded p-3 mb-4 text-sm">Settings saved successfully!</div>}
+      {saved && <div className="bg-secondary/5 text-secondary rounded p-3 mb-4 text-sm">Settings saved successfully!</div>}
 
       <div className="bg-white rounded-lg border p-6 space-y-6">
         {/* Financial */}
         <section>
-          <h2 className="font-semibold text-gray-800 mb-3">Financial</h2>
+          <h2 className="font-semibold text-foreground mb-3">Financial</h2>
           <div className="grid grid-cols-2 gap-4">
             <div>
-              <label className="block text-sm text-gray-600 mb-1">Commission Rate (%)</label>
+              <label className="block text-sm text-muted-foreground mb-1">Commission Rate (%)</label>
               <input className="w-full border rounded px-3 py-2" type="number" value={settings.commissionRate} onChange={e => setSettings({ ...settings, commissionRate: +e.target.value })} />
             </div>
             <div>
-              <label className="block text-sm text-gray-600 mb-1">Driver Payout Day</label>
+              <label className="block text-sm text-muted-foreground mb-1">Driver Payout Day</label>
               <select className="w-full border rounded px-3 py-2" value={settings.driverPayoutDay} onChange={e => setSettings({ ...settings, driverPayoutDay: e.target.value })}>
                 {['MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'SUNDAY'].map(d => <option key={d} value={d}>{d}</option>)}
               </select>
@@ -73,16 +73,16 @@ export default function SettingsPage() {
 
         {/* Operations */}
         <section>
-          <h2 className="font-semibold text-gray-800 mb-3">Operations</h2>
+          <h2 className="font-semibold text-foreground mb-3">Operations</h2>
           <div className="grid grid-cols-2 gap-4">
             <div>
-              <label className="block text-sm text-gray-600 mb-1">Max Cancellations/Day (rider)</label>
+              <label className="block text-sm text-muted-foreground mb-1">Max Cancellations/Day (rider)</label>
               <input className="w-full border rounded px-3 py-2" type="number" value={settings.maxCancellationPerDay} onChange={e => setSettings({ ...settings, maxCancellationPerDay: +e.target.value })} />
             </div>
             <div className="flex items-end">
               <label className="flex items-center gap-3 cursor-pointer">
                 <input type="checkbox" checked={settings.maintenanceMode} onChange={e => setSettings({ ...settings, maintenanceMode: e.target.checked })} className="w-5 h-5" />
-                <span className="text-sm text-gray-700">Maintenance Mode {settings.maintenanceMode && <span className="text-red-600 font-bold">(ON)</span>}</span>
+                <span className="text-sm text-foreground">Maintenance Mode {settings.maintenanceMode && <span className="text-danger font-bold">(ON)</span>}</span>
               </label>
             </div>
           </div>
@@ -90,14 +90,14 @@ export default function SettingsPage() {
 
         {/* Support */}
         <section>
-          <h2 className="font-semibold text-gray-800 mb-3">Support</h2>
+          <h2 className="font-semibold text-foreground mb-3">Support</h2>
           <div className="grid grid-cols-2 gap-4">
             <div>
-              <label className="block text-sm text-gray-600 mb-1">Support Email</label>
+              <label className="block text-sm text-muted-foreground mb-1">Support Email</label>
               <input className="w-full border rounded px-3 py-2" value={settings.supportEmail} onChange={e => setSettings({ ...settings, supportEmail: e.target.value })} />
             </div>
             <div>
-              <label className="block text-sm text-gray-600 mb-1">Support Phone</label>
+              <label className="block text-sm text-muted-foreground mb-1">Support Phone</label>
               <input className="w-full border rounded px-3 py-2" value={settings.supportPhone} onChange={e => setSettings({ ...settings, supportPhone: e.target.value })} />
             </div>
           </div>
@@ -105,20 +105,20 @@ export default function SettingsPage() {
 
         {/* Locale */}
         <section>
-          <h2 className="font-semibold text-gray-800 mb-3">Locale</h2>
+          <h2 className="font-semibold text-foreground mb-3">Locale</h2>
           <div className="grid grid-cols-2 gap-4">
             <div>
-              <label className="block text-sm text-gray-600 mb-1">Currency</label>
+              <label className="block text-sm text-muted-foreground mb-1">Currency</label>
               <input className="w-full border rounded px-3 py-2" value={settings.currency} onChange={e => setSettings({ ...settings, currency: e.target.value })} />
             </div>
             <div>
-              <label className="block text-sm text-gray-600 mb-1">Timezone</label>
+              <label className="block text-sm text-muted-foreground mb-1">Timezone</label>
               <input className="w-full border rounded px-3 py-2" value={settings.timezone} onChange={e => setSettings({ ...settings, timezone: e.target.value })} />
             </div>
           </div>
         </section>
 
-        <button onClick={save} disabled={saving} className={`w-full py-3 rounded-md text-white font-medium ${saving ? 'bg-blue-300' : 'bg-blue-600 hover:bg-blue-700'}`}>
+        <button onClick={save} disabled={saving} className={`w-full py-3 rounded-md text-primary-foreground font-medium ${saving ? 'bg-primary' : 'bg-primary hover:bg-primary-dark'}`}>
           {saving ? 'Saving...' : 'Save Settings'}
         </button>
       </div>

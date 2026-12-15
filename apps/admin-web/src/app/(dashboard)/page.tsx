@@ -107,7 +107,7 @@ export default function DashboardPage() {
     <div className="space-y-6 p-6">
       <header>
         <h1 className="text-2xl font-bold">Dashboard</h1>
-        <p className="mt-1 text-sm text-slate-500">Real-time platform overview</p>
+        <p className="mt-1 text-sm text-muted-foreground">Real-time platform overview</p>
       </header>
 
       {stats.error && (
@@ -115,29 +115,29 @@ export default function DashboardPage() {
           title="Failed to load platform stats"
           description="The backend may be unreachable."
           onRetry={() => stats.refetch()}
-          className="rounded-lg border border-slate-200 bg-white py-8 dark:border-slate-700 dark:bg-slate-800"
+          className="rounded-lg border border-border bg-white py-8 dark:border-border dark:bg-card"
         />
       )}
 
       {/* KPI cards */}
       <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <StatCard label="Active Riders" value={s ? formatNumber(s.totalUsers) : '—'} icon={Users} iconClass="bg-sky-100 text-sky-600 dark:bg-sky-900/40 dark:text-sky-400" loading={stats.isLoading} />
-        <StatCard label="Total Drivers" value={s ? formatNumber(s.totalDrivers) : '—'} icon={Car} iconClass="bg-emerald-100 text-emerald-600 dark:bg-emerald-900/40 dark:text-emerald-400" loading={stats.isLoading} />
+        <StatCard label="Active Riders" value={s ? formatNumber(s.totalUsers) : '—'} icon={Users} iconClass="bg-primary/10 text-primary dark:bg-primary/40 dark:text-primary" loading={stats.isLoading} />
+        <StatCard label="Total Drivers" value={s ? formatNumber(s.totalDrivers) : '—'} icon={Car} iconClass="bg-secondary/10 text-secondary dark:bg-secondary/40 dark:text-secondary" loading={stats.isLoading} />
         <StatCard label="Drivers Online" value={s ? formatNumber(s.driversOnline ?? 0) : '—'} icon={Car} iconClass="bg-teal-100 text-teal-600 dark:bg-teal-900/40 dark:text-teal-400" loading={stats.isLoading} />
-        <StatCard label="Live Trips" value={s ? formatNumber(s.activeTrips) : '—'} icon={TrendingUp} iconClass="bg-amber-100 text-amber-600 dark:bg-amber-900/40 dark:text-amber-400" loading={stats.isLoading} />
-        <StatCard label="Completed Today" value={s ? formatNumber(s.tripsToday) : '—'} icon={TrendingUp} iconClass="bg-amber-100 text-amber-600 dark:bg-amber-900/40 dark:text-amber-400" loading={stats.isLoading} />
-        <StatCard label="Revenue Today" value={s ? formatCurrency(s.revenueToday) : '—'} icon={DollarSign} iconClass="bg-violet-100 text-violet-600 dark:bg-violet-900/40 dark:text-violet-400" loading={stats.isLoading} />
+        <StatCard label="Live Trips" value={s ? formatNumber(s.activeTrips) : '—'} icon={TrendingUp} iconClass="bg-accent/15 text-accent dark:bg-accent/40 dark:text-accent" loading={stats.isLoading} />
+        <StatCard label="Completed Today" value={s ? formatNumber(s.tripsToday) : '—'} icon={TrendingUp} iconClass="bg-accent/15 text-accent dark:bg-accent/40 dark:text-accent" loading={stats.isLoading} />
+        <StatCard label="Revenue Today" value={s ? formatCurrency(s.revenueToday) : '—'} icon={DollarSign} iconClass="bg-purple/10 text-purple dark:bg-purple/40 dark:text-purple" loading={stats.isLoading} />
       </section>
 
       {/* Weekly Trip Trends */}
       <Card className="p-5">
         <div className="mb-4 flex items-center justify-between">
           <h2 className="text-base font-semibold">Weekly Trip Trends</h2>
-          <span className="text-xs text-slate-400">Last 7 days</span>
+          <span className="text-xs text-muted-foreground">Last 7 days</span>
         </div>
         {analytics.isLoading ? (
           <div className="space-y-2 py-6">
-            <div className="h-40 animate-pulse rounded-md bg-slate-100 dark:bg-slate-700/50" />
+            <div className="h-40 animate-pulse rounded-md bg-muted dark:bg-elevated/50" />
           </div>
         ) : series.length === 0 ? (
           <EmptyState title="No trip data yet" description="Trips will appear here once riders start booking." className="py-8" />
@@ -169,7 +169,7 @@ export default function DashboardPage() {
       <Card className="p-5">
         <div className="mb-4 flex items-center justify-between">
           <h2 className="text-base font-semibold">Recent Trips</h2>
-          <span className="text-xs text-slate-400">
+          <span className="text-xs text-muted-foreground">
             {trips.data ? `${trips.data.pagination.total} total` : ''}
           </span>
         </div>
@@ -196,14 +196,14 @@ export default function DashboardPage() {
               <TBody>
                 {trips.data.trips.map((t) => (
                   <TR key={t.id}>
-                    <TD className="font-mono text-xs text-slate-500">{t.id.slice(0, 8)}</TD>
+                    <TD className="font-mono text-xs text-muted-foreground">{t.id.slice(0, 8)}</TD>
                     <TD>{t.rider?.fullName ?? '—'}</TD>
                     <TD>{t.driver?.user?.fullName ?? '—'}</TD>
                     <TD>
                       <Badge variant={statusVariant(t.status)}>{t.status.replace(/_/g, ' ').toLowerCase()}</Badge>
                     </TD>
                     <TD className="font-medium">{fareOf(t)}</TD>
-                    <TD className="text-slate-500">{formatDate(t.requestedAt)}</TD>
+                    <TD className="text-muted-foreground">{formatDate(t.requestedAt)}</TD>
                   </TR>
                 ))}
               </TBody>

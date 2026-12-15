@@ -1,0 +1,191 @@
+/* ==========================================================================
+   Yassir Aurora — design tokens
+   Single source of truth for colour, type, spacing, radius, elevation, motion.
+   Mirrors prototype/styles.css. Do not hard-code values in feature code.
+   ========================================================================== */
+
+:root {
+  /* ---- raw palette ------------------------------------------------------ */
+  --ink-950:#0B0710;
+  --ink-900:#120C1A;
+  --ink-800:#171021;
+  --ink-700:#21172E;
+
+  --paper:#FAF6F3;
+  --paper-2:#F1E9E3;
+
+  --signal:#FB2576;      /* Yassir magenta — action + live state only */
+  --signal-600:#D91A60;
+  --signal-ink:#190610;  /* text on magenta, AA in both themes */
+
+  --plum:#770653;
+  --mint:#37E0AE;        /* money-positive, success */
+  --amber:#FFB020;       /* caution, pending */
+  --danger:#FF5A6E;      /* destructive, SOS */
+  --info:#6BB8FF;        /* informational */
+
+  /* ---- semantic (dark default) ----------------------------------------- */
+  --bg:var(--ink-950);
+  --surface:var(--ink-800);
+  --surface-2:var(--ink-700);
+  --surface-glass:rgb(23 16 33 / 76%);
+  --text:#F7F2F5;
+  --text-muted:#B4A8BF;
+  --line:rgb(255 255 255 / 8%);
+  --line-strong:rgb(255 255 255 / 14%);
+
+  /* ---- typography ------------------------------------------------------- */
+  /* Production faces: Gellix (Latin) + TheSansArab (Arabic).
+     Prototype substitutes Inter + IBM Plex Sans Arabic. */
+  --font-lat:"Gellix","Inter",system-ui,-apple-system,"Segoe UI",sans-serif;
+  --font-ar:"TheSansArab","IBM Plex Sans Arabic","Noto Kufi Arabic",system-ui,sans-serif;
+  --font:var(--font-lat);
+
+  --fs-11:11px;  --lh-11:16px;
+  --fs-12:12px;  --lh-12:18px;
+  --fs-14:14px;  --lh-14:21px;
+  --fs-16:16px;  --lh-16:24px;
+  --fs-18:18px;  --lh-18:26px;
+  --fs-22:22px;  --lh-22:28px;
+  --fs-28:28px;  --lh-28:34px;
+  --fs-36:36px;  --lh-36:40px;
+
+  --fw-regular:400;
+  --fw-medium:500;
+  --fw-semibold:600;
+  --fw-bold:700;
+
+  /* Arabic needs a little more air */
+  --lh-ar-boost:1.04;
+
+  /* ---- spacing (4pt grid) ---------------------------------------------- */
+  --s-1:4px;  --s-2:8px;  --s-3:12px; --s-4:16px;
+  --s-5:20px; --s-6:24px; --s-8:32px; --s-10:40px; --s-12:48px;
+
+  /* ---- radius ----------------------------------------------------------- */
+  --r-sm:10px;
+  --r-md:14px;
+  --r-lg:20px;
+  --r-xl:28px;
+  --r-pill:999px;
+
+  /* ---- elevation (tinted, never pure black) ----------------------------- */
+  --e-1:0 1px 2px rgb(0 0 0 / .30);
+  --e-2:0 10px 30px -14px rgb(0 0 0 / .70);
+  --e-3:0 30px 60px -30px rgb(0 0 0 / .80);
+
+  /* ---- motion ----------------------------------------------------------- */
+  --t-fast:120ms;
+  --t-base:180ms;
+  --t-slow:260ms;
+  --ease:cubic-bezier(.2,0,0,1);
+  --spring:cubic-bezier(.16,1,.3,1);
+
+  /* ---- layout ----------------------------------------------------------- */
+  --tap-min:44px;
+  --tap-safety:48px;
+  --gutter:16px;
+  --sheet-peek:28%;
+  --sheet-half:55%;
+  --sheet-full:92%;
+  --tabbar-h:66px;
+  --statusbar-h:44px;
+}
+
+/* --------------------------------------------------------------------------
+   Light theme — warm paper, never pure white behind long text
+   -------------------------------------------------------------------------- */
+[data-theme="light"] {
+  --bg:var(--paper);
+  --surface:#FFFFFF;
+  --surface-2:var(--paper-2);
+  --surface-glass:rgb(255 255 255 / 82%);
+  --text:#1A1224;
+  --text-muted:#6B5E75;
+  --line:rgb(26 18 36 / 10%);
+  --line-strong:rgb(26 18 36 / 18%);
+  --signal-ink:#190610;
+  --e-1:0 1px 2px rgb(40 20 50 / .08);
+  --e-2:0 12px 30px -18px rgb(40 20 50 / .35);
+  --e-3:0 30px 60px -34px rgb(40 20 50 / .45);
+}
+
+/* --------------------------------------------------------------------------
+   Semantic type roles
+   -------------------------------------------------------------------------- */
+.type-display {
+  font-size:var(--fs-36); line-height:var(--lh-36);
+  font-weight:var(--fw-semibold); letter-spacing:-.02em;
+  font-variant-numeric:tabular-nums;
+}
+.type-h1 { font-size:var(--fs-28); line-height:var(--lh-28); font-weight:var(--fw-semibold); letter-spacing:-.02em; }
+.type-h2 { font-size:var(--fs-22); line-height:var(--lh-22); font-weight:var(--fw-semibold); }
+.type-body { font-size:var(--fs-16); line-height:var(--lh-16); font-weight:var(--fw-regular); }
+.type-meta { font-size:var(--fs-14); line-height:var(--lh-14); color:var(--text-muted); }
+.type-micro { font-size:var(--fs-12); line-height:var(--lh-12); font-weight:var(--fw-medium); letter-spacing:.02em; }
+
+html[lang="ar"] .type-display,
+html[lang="ar"] .type-h1,
+html[lang="ar"] .type-h2,
+html[lang="ar"] .type-body {
+  font-family:var(--font-ar);
+  line-height:calc(1em * var(--lh-ar-boost));
+}
+
+/* --------------------------------------------------------------------------
+   Numerals — money, ETA, IDs must never reflow or reorder
+   -------------------------------------------------------------------------- */
+.numeric,
+.money,
+.eta {
+  font-variant-numeric:tabular-nums lining-nums;
+  direction:ltr;
+  unicode-bidi:isolate;
+}
+[dir="rtl"] .money,
+[dir="rtl"] .eta { text-align:right; }
+
+/* --------------------------------------------------------------------------
+   Accessibility primitives
+   -------------------------------------------------------------------------- */
+:where(button, [role="button"], a, input, select, textarea):focus-visible {
+  outline:2px solid var(--signal);
+  outline-offset:2px;
+  border-radius:var(--r-sm);
+}
+.sr-only {
+  position:absolute; width:1px; height:1px; padding:0; margin:-1px;
+  overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; border:0;
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration:.01ms !important;
+    animation-iteration-count:1 !important;
+    transition-duration:.01ms !important;
+    scroll-behavior:auto !important;
+  }
+}
+@media (prefers-contrast: more) {
+  :root { --line:rgb(255 255 255 / 22%); --text-muted:#D6CCDD; }
+  [data-theme="light"] { --line:rgb(26 18 36 / 26%); --text-muted:#4A3E54; }
+}
+
+/* --------------------------------------------------------------------------
+   Elevation helpers
+   -------------------------------------------------------------------------- */
+.elev-1 { box-shadow:var(--e-1); }
+.elev-2 { box-shadow:var(--e-2); }
+.elev-3 { box-shadow:var(--e-3); }
+
+/* --------------------------------------------------------------------------
+   Do / Don't (enforced in review)
+   --------------------------------------------------------------------------
+   DO    use --signal for the single primary action and live state
+   DO    use --surface / --surface-2 for layering, never pure #000/#fff
+   DO    use tabular numerals for any value that changes
+   DO    use logical properties (margin-inline, inset-inline)
+   DON'T put body text on --signal
+   DON'T use gradients behind text
+   DON'T animate layout properties
+   DON'T hard-code a hex value in a feature file
+   -------------------------------------------------------------------------- */

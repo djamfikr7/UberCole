@@ -160,6 +160,19 @@ RBAC layer (permission tables) would be built fresh per AdminDashboardPatterns r
 - **Recurrence / reschedule for SCHEDULED trips** — out of scope per spec; only cancel
   exists today. Revisit if Reserve-style flows are requested.
 
+## 3. Consolidation follow-ups recorded 2026-12-14
+
+Multi-project harvest (`docs/integration/01-idea-inventory.md`) confirms the gaps above and adds sequencing in
+`docs/integration/03-implementation-backlog.md`. Closed as a side effect of that pass:
+
+- **Observability** — `x-request-id` + Prometheus `/metrics` (was: health-only). See `src/plugins/observability.ts`.
+- **Recency-weighted ratings** — stored `ratingAvg` is now the 90-day-half-life weighted value; raw average still returned.
+- **Session revoke API** — list/revoke endpoints exist; only the client UI remains.
+
+Still open (priority order): double-entry ledger (W2), immutable audit chain, trust score/flags/appeals,
+dispatch decision traces + persistent acks, provider approvals + delivery proof/tracking, OpenAPI contract
+diff, k6/chaos/security suites, per-city feature-flag consumption, Valhalla fallback.
+
 ## Related
 
 - [[Architecture]] · [[DecisionLog]] · [[Roadmap]] · [[TestingStrategy]] · [[MultiServiceUX]]

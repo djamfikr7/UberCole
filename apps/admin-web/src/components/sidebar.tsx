@@ -61,16 +61,16 @@ export function Sidebar() {
   const pathname = usePathname();
   const { user } = useAuth();
   return (
-    <aside className="w-64 bg-slate-900 text-slate-100 flex flex-col h-screen">
-      <header className="p-4 border-b border-slate-700">
+    <aside className="w-64 bg-background text-foreground flex flex-col h-screen">
+      <header className="p-4 border-b border-border">
         <h1 className="font-bold text-lg">UberCole Admin</h1>
-        {user && <p className="text-xs text-slate-400 mt-1">{user.fullName}</p>}
+        {user && <p className="text-xs text-muted-foreground mt-1">{user.fullName}</p>}
       </header>
 
       <nav className="flex-1 overflow-y-auto px-2 py-3 space-y-4">
         {NAV.map((group) => (
           <div key={group.section}>
-            <p className="px-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">{group.section}</p>
+            <p className="px-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">{group.section}</p>
             <div className="space-y-1">
               {group.items.map((item) => {
                 const active = item.href === '/' ? pathname === '/' : pathname.startsWith(item.href);
@@ -80,7 +80,7 @@ export function Sidebar() {
                     href={item.href}
                     className={cn(
                       'flex items-center gap-3 px-3 py-2 rounded text-sm transition-colors',
-                      active ? 'bg-sky-500/15 font-medium text-sky-400' : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                      active ? 'bg-primary/15 font-medium text-primary' : 'text-muted-foreground hover:bg-card hover:text-white'
                     )}
                   >
                     <item.icon size={16} />
@@ -93,9 +93,9 @@ export function Sidebar() {
         ))}
       </nav>
 
-      <footer className="p-3 border-t border-slate-700">
+      <footer className="p-3 border-t border-border">
         <button
-          className="w-full text-left text-sm text-slate-400 hover:text-white px-3 py-2 rounded hover:bg-slate-800"
+          className="w-full text-left text-sm text-muted-foreground hover:text-white px-3 py-2 rounded hover:bg-card"
           onClick={async () => { await logout(); router.push('/login'); }}
         >
           Sign out
@@ -108,11 +108,11 @@ export function Sidebar() {
 export function Topbar({ title }: { title: string }) {
   const { user } = useAuth();
   return (
-    <header className="bg-white dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700 px-6 py-3 flex items-center justify-between">
+    <header className="bg-white dark:bg-card border-b border-border dark:border-border px-6 py-3 flex items-center justify-between">
       <h2 className="text-lg font-semibold">{title}</h2>
       <div className="flex items-center gap-3">
-        <ThemeToggle className="border-slate-300 text-slate-600 hover:bg-slate-100 dark:border-slate-600 dark:text-slate-300 dark:hover:bg-slate-700" />
-        <div className="text-sm text-slate-500">{user?.email ?? 'admin@ubercole.test'}</div>
+        <ThemeToggle className="border-border text-muted-foreground hover:bg-muted dark:border-border dark:text-muted-foreground dark:hover:bg-elevated" />
+        <div className="text-sm text-muted-foreground">{user?.email ?? 'admin@ubercole.test'}</div>
       </div>
     </header>
   );

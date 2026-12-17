@@ -21,12 +21,14 @@
 import React, {
   useCallback,
   useEffect,
+  useImperativeHandle,
   useMemo,
   useRef,
   useState,
 } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
+import type { MapCameraHandle, MapCoordinate, MapEdgePadding, MapRegion } from './maps/types';
 
 // ---------------------------------------------------------------------------
 // Shared types (mirror react-native-maps API surface)
@@ -116,6 +118,10 @@ function initMap(cfg){
     sendMsg('onPress',{latitude:e.lngLat.lat,longitude:e.lngLat.lng});
   });
 
+  map.on('contextmenu',function(e){
+    sendMsg('onLongPress',{latitude:e.lngLat.lat,longitude:e.lngLat.lng});
+  });
+
   map.on('moveend',function(){
     if(!suppressMove){
       var c=map.getCenter();
@@ -159,7 +165,13 @@ function setMarkers(list){
       e.stopPropagation();
       sendMsg('onMarkerPress',{id:mk.id||null,latitude:mk.lat,longitude:mk.lng});
     });
-    var m=new maplibregl.Marker({element:el}).setLngLat([mk.lng,mk.lat]).addTo(map);
+    var m=new maplibregl.Marker({element:el,draggable:!!mk.draggable}).setLngLat([mk.lng,mk.lat]).addTo(map);
+    if(mk.draggable){
+      m.on('dragend',function(){
+        var ll=m.getLngLat();
+        sendMsg('onMarkerDragEnd',{id:mk.id||null,latitude:ll.lat,longitude:ll.lng});
+      });
+    }
     markers.push(m);
   });
 }
@@ -222,6 +234,38 @@ window.__rnMapUpdate=function(json){
   }catch(err){console.error('[MapBridge] parse error',err)}
 };
 
+window.__rnMapCmd=function(json){
+  try{
+    var msg=JSON.parse(json);
+    if(!map)return;
+    var d=msg.data||{};
+    if(msg.type==='animateToRegion'){
+      var r=d.region;
+      if(!r)return;
+      map.fitBounds([
+        [r.longitude-r.longitudeDelta/2,r.latitude-r.latitudeDelta/2],
+        [r.longitude+r.longitudeDelta/2,r.latitude+r.latitudeDelta/2]
+      ],{padding:${CAMERA_PADDING},maxZoom:17,duration:600});
+    }else if(msg.type==='animateCamera'){
+      var c=d.camera||{};
+      var opts={duration:(d.options&&d.options.duration)||500};
+      if(c.center){opts.center=[c.center.longitude,c.center.latitude];}
+      if(c.zoom!==undefined){opts.zoom=c.zoom;}
+      map.easeTo(opts);
+    }else if(msg.type==='fitToCoordinates'){
+      var pts=(d.coordinates||[]).map(function(p){return[p.longitude,p.latitude]});
+      if(pts.length>=2){
+        var lngs=pts.map(function(p){return p[0]});
+        var lats=pts.map(function(p){return p[1]});
+        map.fitBounds([
+          [Math.min.apply(null,lngs),Math.min.apply(null,lats)],
+          [Math.max.apply(null,lngs),Math.max.apply(null,lats)]
+        ],{padding:(d.options&&d.options.edgePadding)||${CAMERA_PADDING},maxZoom:17,duration:600});
+      }
+    }
+  }catch(err){console.error('[MapBridge] command error',err)}
+};
+
 initMap({center:${JSON.stringify(center)},zoom:${zoom}});
 </script>
 </body>
@@ -241,12 +285,31 @@ type MapViewProps = {
   showsUserLocation?: boolean;
   showsMyLocationButton?: boolean;
   onPress?: (event?: any) => void;
+  onLongPress?: (event?: any) => void;
+  onMarkerPress?: (event?: any) => void;
   onRegionChange?: (region: Region) => void;
   onRegionChangeComplete?: (region: Region) => void;
   [key: string]: any;
 };
 
-export function MapView(props: MapViewProps) {
+/** Geodesic ring approximating a circle of `radius` metres. */
+function circleRing(center: LatLng, radius: number, segments = 64): LatLng[] {
+  const earthR = 6371000;
+  const latRad = (center.latitude * Math.PI) / 180;
+  const ring: LatLng[] = [];
+  for (let i = 0; i <= segments; i++) {
+    const bearing = (i / segments) * 2 * Math.PI;
+    const dLat = (radius * Math.cos(bearing)) / earthR;
+    const dLng = (radius * Math.sin(bearing)) / (earthR * Math.cos(latRad));
+    ring.push({
+      latitude: center.latitude + (dLat * 180) / Math.PI,
+      longitude: center.longitude + (dLng * 180) / Math.PI,
+    });
+  }
+  return ring;
+}
+
+export const MapView = React.forwardRef<MapCameraHandle, MapViewProps>(function MapView(props, ref) {
   const {
     children,
     style,
@@ -264,6 +327,54 @@ export function MapView(props: MapViewProps) {
   const [mapReady, setMapReady] = useState(false);
   const [userLocation, setUserLocation] = useState<LatLng | null>(null);
 
+  // Imperative camera commands queued until the WebView map reports ready.
+  const pendingCommandsRef = useRef<Array<{ type: string; data: unknown }>>([]);
+  const lastCameraRef = useRef<{ center: LatLng; zoom: number } | null>(null);
+  const markerHandlersRef = useRef<Record<string, ((event?: any) => void) | undefined>>({});
+  const markerDragHandlersRef = useRef<Record<string, ((event?: any) => void) | undefined>>({});
+
+  const sendCommand = useCallback(
+    (type: string, data: unknown) => {
+      if (!mapReady || !webViewRef.current) {
+        pendingCommandsRef.current.push({ type, data });
+        return;
+      }
+      webViewRef.current.injectJavaScript(
+        `window.__rnMapCmd(${JSON.stringify(JSON.stringify({ type, data }))});true;`,
+      );
+    },
+    [mapReady],
+  );
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      animateToRegion: (target: MapRegion, durationMs?: number) =>
+        sendCommand('animateToRegion', { region: target, durationMs }),
+      animateCamera: (
+        camera: { center?: MapCoordinate; zoom?: number },
+        options?: { duration?: number },
+      ) => sendCommand('animateCamera', { camera, options }),
+      fitToCoordinates: (
+        coordinates: MapCoordinate[],
+        options?: { edgePadding?: MapEdgePadding; animated?: boolean },
+      ) => sendCommand('fitToCoordinates', { coordinates, options }),
+      getCamera: () => lastCameraRef.current,
+    }),
+    [sendCommand],
+  );
+
+  useEffect(() => {
+    if (!mapReady || !webViewRef.current) return;
+    const pending = pendingCommandsRef.current;
+    pendingCommandsRef.current = [];
+    for (const cmd of pending) {
+      webViewRef.current.injectJavaScript(
+        `window.__rnMapCmd(${JSON.stringify(JSON.stringify(cmd))});true;`,
+      );
+    }
+  }, [mapReady]);
+
   // Resolve initial camera
   const init = initialRegion ?? region;
   const center: [number, number] = init
@@ -274,19 +385,22 @@ export function MapView(props: MapViewProps) {
     : DEFAULT_ZOOM;
 
   // ── Collect markers & polylines from children ──────────────────────────
-  const { markers, polylines } = useMemo(() => {
+  const { markers, polylines, handlers, dragHandlers } = useMemo(() => {
     const mkrs: Array<{
       id?: string;
       lat: number;
       lng: number;
       color: string;
       title?: string;
+      draggable?: boolean;
     }> = [];
     const pls: Array<{
       points: LatLng[];
       color: string;
       width: number;
     }> = [];
+    const handlerMap: Record<string, ((event?: any) => void) | undefined> = {};
+    const dragHandlerMap: Record<string, ((event?: any) => void) | undefined> = {};
 
     React.Children.forEach(children, (child) => {
       if (!React.isValidElement(child)) return;
@@ -294,13 +408,17 @@ export function MapView(props: MapViewProps) {
 
       // Marker child
       if (cp.coordinate?.latitude !== undefined) {
+        const id = cp.identifier ?? cp.id ?? `${cp.coordinate.latitude},${cp.coordinate.longitude}`;
         mkrs.push({
-          id: cp.identifier ?? cp.id ?? undefined,
+          id,
           lat: cp.coordinate.latitude,
           lng: cp.coordinate.longitude,
           color: cp.pinColor ?? '#0EA5E9',
           title: cp.title ?? undefined,
+          draggable: !!cp.draggable,
         });
+        handlerMap[id] = cp.onPress ?? cp.event;
+        dragHandlerMap[id] = cp.onDragEnd;
       }
 
       // Polyline child
@@ -311,10 +429,29 @@ export function MapView(props: MapViewProps) {
           width: cp.strokeWidth ?? 5,
         });
       }
+
+      // Circle child → sampled ring polyline (native bridge has no fill layer)
+      if (cp.center?.latitude !== undefined && typeof cp.radius === 'number') {
+        pls.push({
+          points: circleRing(cp.center, cp.radius),
+          color: cp.strokeColor ?? '#FB2576',
+          width: cp.strokeWidth ?? 2,
+        });
+      }
     });
 
-    return { markers: mkrs, polylines: pls };
+    return {
+      markers: mkrs,
+      polylines: pls,
+      handlers: handlerMap,
+      dragHandlers: dragHandlerMap,
+    };
   }, [children]);
+
+  // Marker taps/drags are delivered over the bridge by marker id; keep the
+  // latest React handlers reachable from the message callback.
+  markerHandlersRef.current = handlers;
+  markerDragHandlersRef.current = dragHandlers;
 
   // ── Message handler (WebView → RN) ────────────────────────────────────
   const handleMessage = useCallback((event: WebViewMessageEvent) => {
@@ -329,7 +466,31 @@ export function MapView(props: MapViewProps) {
           });
           break;
 
+        case 'onLongPress':
+          p.onLongPress?.({
+            nativeEvent: { coordinate: msg.data },
+          });
+          break;
+
+        case 'onMarkerPress': {
+          const handler = markerHandlersRef.current[msg.data?.id];
+          handler?.({ nativeEvent: msg.data });
+          p.onMarkerPress?.({ nativeEvent: msg.data });
+          break;
+        }
+
+        case 'onMarkerDragEnd': {
+          const handler = markerDragHandlersRef.current[msg.data?.id];
+          handler?.({ nativeEvent: msg.data });
+          break;
+        }
+
         case 'onRegionChange': {
+          // Track the last settled camera for the imperative getCamera().
+          lastCameraRef.current = {
+            center: { latitude: msg.data.latitude, longitude: msg.data.longitude },
+            zoom: Math.log2(360 / Math.max(msg.data.latitudeDelta, 0.0001)),
+          };
           // Debounce: batch rapid-fire moveend events
           if (regionChangeTimer.current) clearTimeout(regionChangeTimer.current);
           regionChangeTimer.current = setTimeout(() => {
@@ -414,7 +575,7 @@ export function MapView(props: MapViewProps) {
       />
     </View>
   );
-}
+});
 
 // ---------------------------------------------------------------------------
 // Marker — data carrier on native (props collected by MapView above)

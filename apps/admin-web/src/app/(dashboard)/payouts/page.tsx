@@ -21,7 +21,7 @@ interface Payout {
 
 
 const statusColor: Record<string, string> = {
-  PENDING: 'bg-yellow-100 text-yellow-700',
+  PENDING: 'bg-accent/15 text-accent',
   CONFIRMED: 'bg-secondary/10 text-secondary',
   REJECTED: 'bg-danger/10 text-danger',
 };

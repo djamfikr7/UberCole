@@ -45,6 +45,9 @@ export default function DispatchDashboard() {
   const [isLoading, setIsLoading] = useState(true);
   const [selectedTripId, setSelectedTripId] = useState<string | null>(null);
   const [metrics, setMetrics] = useState<Metrics | null>(null);
+  // Live driver positions from the socket, keyed by driver profile id. Shared
+  // with the active-rides panel to show a real ETA to pickup.
+  const [driverPositions, setDriverPositions] = useState<Record<string, { lat: number; lng: number }>>({});
 
   const fetchActiveTrips = useCallback(async (): Promise<boolean> => {
     try {
@@ -92,9 +95,19 @@ export default function DispatchDashboard() {
       });
     });
 
+    const onDriverLocation = (data: { driverId?: string; lat?: number; lng?: number }) => {
+      if (!data?.driverId || typeof data.lat !== 'number' || typeof data.lng !== 'number') return;
+      const driverId = data.driverId;
+      const lat = data.lat;
+      const lng = data.lng;
+      setDriverPositions((prev) => ({ ...prev, [driverId]: { lat, lng } }));
+    };
+    socket.on('driver:location', onDriverLocation);
+
     return () => {
       if (timer) clearTimeout(timer);
       socket.off('trip:status');
+      socket.off('driver:location', onDriverLocation);
     };
   }, [fetchActiveTrips, fetchMetrics]);
 
@@ -142,6 +155,7 @@ export default function DispatchDashboard() {
           selectedTripId={selectedTripId}
           onSelectTrip={setSelectedTripId}
           onTripsChanged={fetchActiveTrips}
+          driverPositions={driverPositions}
         />
       </aside>
     </main>

@@ -47,7 +47,7 @@ const TIER_ORDER = ['BRONZE', 'SILVER', 'GOLD', 'PLATINUM'];
 const TIER_BADGE: Record<string, string> = {
   BRONZE: 'bg-accent/15 text-accent',
   SILVER: 'bg-muted text-foreground',
-  GOLD: 'bg-yellow-100 text-yellow-800',
+  GOLD: 'bg-accent/15 text-accent',
   PLATINUM: 'bg-purple/10 text-purple',
 };
 

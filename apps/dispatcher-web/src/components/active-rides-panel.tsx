@@ -7,15 +7,29 @@ import { DriverPicker } from './driver-picker';
 const ASSIGNABLE = ['MATCHING', 'REQUESTED', 'NO_DRIVER_FOUND'];
 const REASSIGNABLE = ['MATCHED', 'DRIVER_ARRIVING', 'ARRIVED'];
 
+/** Haversine distance in kilometres. */
+function kmBetween(aLat: number, aLng: number, bLat: number, bLng: number): number {
+  const R = 6371;
+  const rad = (d: number) => (d * Math.PI) / 180;
+  const dLat = rad(bLat - aLat);
+  const dLng = rad(bLng - aLng);
+  const h =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(rad(aLat)) * Math.cos(rad(bLat)) * Math.sin(dLng / 2) ** 2;
+  return R * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
+}
+
 interface ActiveRidesPanelProps {
   trips: ActiveTrip[];
   isLoading: boolean;
   selectedTripId: string | null;
   onSelectTrip: (tripId: string) => void;
   onTripsChanged?: () => void;
+  /** Latest socket driver positions, keyed by driver profile id. */
+  driverPositions?: Record<string, { lat: number; lng: number }>;
 }
 
-export function ActiveRidesPanel({ trips, isLoading, selectedTripId, onSelectTrip, onTripsChanged }: ActiveRidesPanelProps) {
+export function ActiveRidesPanel({ trips, isLoading, selectedTripId, onSelectTrip, onTripsChanged, driverPositions }: ActiveRidesPanelProps) {
   const [picker, setPicker] = useState<{ trip: ActiveTrip; mode: 'assign' | 'reassign' } | null>(null);
   return (
     <div className="p-3 max-h-[80vh] overflow-y-auto">
@@ -34,6 +48,22 @@ export function ActiveRidesPanel({ trips, isLoading, selectedTripId, onSelectTri
         const selected = r.id === selectedTripId;
         const color = statusColor(r.status);
         const driverName = r.driver?.user?.fullName;
+        // Socket positions are keyed by DRIVER USER id (see driver:location
+        // handler), not the driver profile id on the trip.
+        const driverUserId = r.driver?.user?.id;
+        const pos =
+          (driverUserId ? driverPositions?.[driverUserId] : undefined) ??
+          (r.driverId ? driverPositions?.[r.driverId] : undefined);
+        // Fall back to the driver's persisted position: the backend writes it
+        // on every driver:location, so ETA still works if the socket update
+        // arrived before this panel mounted.
+        const lat = pos?.lat ?? r.driver?.currentLat ?? null;
+        const lng = pos?.lng ?? r.driver?.currentLng ?? null;
+        const toPickupKm =
+          lat !== null && lng !== null
+            ? kmBetween(lat, lng, Number(r.pickupLat), Number(r.pickupLng))
+            : null;
+        const etaMin = toPickupKm !== null ? Math.max(1, Math.round((toPickupKm / 25) * 60)) : null;
         return (
           <article
             key={r.id}
@@ -56,7 +86,10 @@ export function ActiveRidesPanel({ trips, isLoading, selectedTripId, onSelectTri
               >
                 {r.status.replace(/_/g, ' ')}
               </span>
-              <span className="text-xs text-text-tertiary">{r.vehicleType}</span>
+              <span className="text-xs text-text-tertiary">
+                {r.vehicleType}
+                {etaMin !== null ? ` · ETA ~${etaMin} min` : ''}
+              </span>
             </div>
             <p className="text-sm truncate text-text-secondary">▲ {r.pickupAddress}</p>
             <p className="text-sm truncate text-text-secondary">▼ {r.destinationAddress}</p>

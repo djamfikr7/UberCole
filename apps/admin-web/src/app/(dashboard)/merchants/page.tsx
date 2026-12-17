@@ -33,7 +33,7 @@ interface Merchant {
 const statusBadge: Record<string, string> = {
   ACTIVE: 'bg-secondary/10 text-secondary',
   SUSPENDED: 'bg-danger/10 text-danger',
-  PENDING: 'bg-yellow-100 text-yellow-700',
+  PENDING: 'bg-accent/15 text-accent',
 };
 
 export default function MerchantsPage() {

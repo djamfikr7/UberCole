@@ -18,6 +18,11 @@ export interface DriverOffer {
   distanceMeters?: number;
   /** Requested vehicle type (ECONOMY / COMFORT / ...). */
   vehicleType?: string;
+  /** Pickup and drop-off coordinates so the offer screen can draw the trip. */
+  pickupLat?: number;
+  pickupLng?: number;
+  destinationLat?: number;
+  destinationLng?: number;
   /** Indexed access lets the consumer read additional fields at runtime. */
   [field: string]: unknown;
 }

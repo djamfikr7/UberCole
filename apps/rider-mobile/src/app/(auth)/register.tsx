@@ -110,7 +110,7 @@ export default function RegisterScreen() {
             <TextInput
               className="bg-surface-input rounded-md px-lg py-md text-body text-text-primary border border-border"
               placeholder="John Doe"
-              placeholderTextColor="#94A3B8"
+              placeholderTextColor="#8C8294"
               value={fullName}
               onChangeText={(t) => {
                 setFullName(t);
@@ -128,7 +128,7 @@ export default function RegisterScreen() {
             <TextInput
               className="bg-surface-input rounded-md px-lg py-md text-body text-text-primary border border-border"
               placeholder="you@example.com or +1234567890"
-              placeholderTextColor="#94A3B8"
+              placeholderTextColor="#8C8294"
               value={identifier}
               onChangeText={(t) => {
                 setIdentifier(t);
@@ -148,7 +148,7 @@ export default function RegisterScreen() {
             <TextInput
               className="bg-surface-input rounded-md px-lg py-md text-body text-text-primary border border-border"
               placeholder="Min 8 characters"
-              placeholderTextColor="#94A3B8"
+              placeholderTextColor="#8C8294"
               value={password}
               onChangeText={(t) => {
                 setPassword(t);
@@ -166,7 +166,7 @@ export default function RegisterScreen() {
             <TextInput
               className="bg-surface-input rounded-md px-lg py-md text-body text-text-primary border border-border"
               placeholder="Re-enter password"
-              placeholderTextColor="#94A3B8"
+              placeholderTextColor="#8C8294"
               value={confirmPassword}
               onChangeText={setConfirmPassword}
               secureTextEntry

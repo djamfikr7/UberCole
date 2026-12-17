@@ -150,7 +150,7 @@ export default function RateDriverScreen() {
   if (loading) {
     return (
       <View className="flex-1 items-center justify-center bg-surface-background">
-        <ActivityIndicator size="large" color="#0EA5E9" />
+        <ActivityIndicator size="large" color="#FB2576" />
       </View>
     );
   }
@@ -165,7 +165,7 @@ export default function RateDriverScreen() {
       {/* Header */}
       <View className="flex-row items-center px-lg pt-14 pb-md bg-surface-card border-b border-border">
         <TouchableOpacity onPress={() => router.back()} className="mr-md">
-          <Ionicons name="arrow-back" size={24} color="#0F172A" />
+          <Ionicons name="arrow-back" size={24} color="#17121C" />
         </TouchableOpacity>
         <Text className="text-heading2 text-text-primary">{t('rate.title')}</Text>
       </View>
@@ -186,7 +186,7 @@ export default function RateDriverScreen() {
 
         {done ? (
           <View className="items-center py-2xl">
-            <Ionicons name="checkmark-circle" size={64} color="#10B981" />
+            <Ionicons name="checkmark-circle" size={64} color="#0E9F7B" />
             <Text className="text-heading3 text-text-primary mt-md">{t('rate.thanks')}</Text>
             <Text className="text-bodySmall text-text-secondary text-center mt-sm mb-lg">
               Your rating helps keep UberCole great for everyone.
@@ -198,7 +198,7 @@ export default function RateDriverScreen() {
               </Text>
               {tipSent !== null ? (
                 <View className="flex-row items-center justify-center">
-                  <Ionicons name="checkmark-circle" size={20} color="#10B981" />
+                  <Ionicons name="checkmark-circle" size={20} color="#0E9F7B" />
                   <Text className="text-bodySmall text-text-primary ml-xs">
                     Tip sent: {tipSent} DZD
                   </Text>
@@ -234,7 +234,7 @@ export default function RateDriverScreen() {
                     <TextInput
                       className="text-body text-text-primary text-center"
                       placeholder="Custom amount (DZD)"
-                      placeholderTextColor="#94A3B8"
+                      placeholderTextColor="#8C8294"
                       value={tipCustom}
                       onChangeText={(v) => {
                         setTipCustom(v);
@@ -293,7 +293,7 @@ export default function RateDriverScreen() {
             <View className="flex-row justify-center mb-lg">
               {[1, 2, 3, 4, 5].map((s) => (
                 <TouchableOpacity key={s} onPress={() => setScore(s)} className="px-xs">
-                  <Ionicons name={s <= score ? 'star' : 'star-outline'} size={40} color="#F59E0B" />
+                  <Ionicons name={s <= score ? 'star' : 'star-outline'} size={40} color="#FFB020" />
                 </TouchableOpacity>
               ))}
             </View>
@@ -328,7 +328,7 @@ export default function RateDriverScreen() {
                 className="text-body text-text-primary"
                 style={{ minHeight: 80, textAlignVertical: 'top' }}
                 placeholder="Share more about your ride…"
-                placeholderTextColor="#94A3B8"
+                placeholderTextColor="#8C8294"
                 value={comment}
                 onChangeText={setComment}
                 multiline

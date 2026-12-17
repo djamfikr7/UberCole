@@ -250,7 +250,7 @@ export default function NegotiateScreen() {
     return (
       <View className="flex-1 bg-brand-primary items-center justify-center p-lg">
         <View className="w-20 h-20 rounded-full bg-brand-secondary/20 items-center justify-center mb-lg">
-          <Ionicons name="checkmark-circle" size={48} color="#10B981" />
+          <Ionicons name="checkmark-circle" size={48} color="#0E9F7B" />
         </View>
         <Text className="text-heading1 text-text-inverse mb-sm">{t('neg.driverBooked')}</Text>
         <Text className="text-body text-text-inverse/80 mb-xl text-center">
@@ -275,10 +275,10 @@ export default function NegotiateScreen() {
         <View className="bg-surface-card rounded-xl p-lg mb-lg border border-border">
           <View className="flex-row items-center justify-between mb-sm">
             <View className="flex-row items-center">
-              <Ionicons name="pricetag" size={18} color="#0EA5E9" />
+              <Ionicons name="pricetag" size={18} color="#FB2576" />
               <Text className="text-heading3 text-text-primary ml-sm">{t('neg.offerLive')}</Text>
             </View>
-            {isFetching ? <ActivityIndicator size="small" color="#0EA5E9" /> : null}
+            {isFetching ? <ActivityIndicator size="small" color="#FB2576" /> : null}
           </View>
           <Text className="text-bodySmall text-text-secondary mb-xs">
             Offered {formatCurrency(Number(amount), locale)} · {vehicleType} · {paymentMethod}
@@ -301,7 +301,7 @@ export default function NegotiateScreen() {
           <View key={r.id} className="bg-surface-card rounded-xl p-lg mb-md border border-border">
             <View className="flex-row items-center mb-sm">
               <View className="w-10 h-10 rounded-full bg-brand-primary/10 items-center justify-center mr-md">
-                <Ionicons name="person" size={20} color="#0EA5E9" />
+                <Ionicons name="person" size={20} color="#FB2576" />
               </View>
               <View className="flex-1">
                 <Text className="text-body text-text-primary">
@@ -340,7 +340,7 @@ export default function NegotiateScreen() {
     return (
       <View className="flex-1 bg-brand-primary items-center justify-center p-lg">
         <View className="w-20 h-20 rounded-full bg-surface-card items-center justify-center mb-lg">
-          <Ionicons name="location-outline" size={40} color="#0EA5E9" />
+          <Ionicons name="location-outline" size={40} color="#FB2576" />
         </View>
         <Text className="text-heading1 text-text-inverse mb-sm text-center">Set your locations first</Text>
         <Text className="text-body text-text-inverse/70 mb-xl text-center">
@@ -375,14 +375,14 @@ export default function NegotiateScreen() {
         <TextInput
           className="bg-surface-input rounded-lg px-md py-lg mb-md text-body text-text-primary"
           placeholder="Pickup address"
-          placeholderTextColor="#94A3B8"
+          placeholderTextColor="#8C8294"
           value={pickupAddress}
           onChangeText={setPickupAddress}
         />
         <TextInput
           className="bg-surface-input rounded-lg px-md py-lg text-body text-text-primary"
           placeholder="Destination address"
-          placeholderTextColor="#94A3B8"
+          placeholderTextColor="#8C8294"
           value={destinationAddress}
           onChangeText={setDestinationAddress}
         />
@@ -435,7 +435,7 @@ export default function NegotiateScreen() {
         <TextInput
           className="bg-surface-input rounded-lg px-md py-lg mb-md text-body text-text-primary"
           placeholder="Amount in USD"
-          placeholderTextColor="#94A3B8"
+          placeholderTextColor="#8C8294"
           keyboardType="decimal-pad"
           value={amount}
           onChangeText={setAmount}
@@ -458,7 +458,7 @@ export default function NegotiateScreen() {
             disabled={checkingFloor}
           >
             {checkingFloor ? (
-              <ActivityIndicator size="small" color="#0EA5E9" />
+              <ActivityIndicator size="small" color="#FB2576" />
             ) : (
               <Text className="text-button text-brand-secondary">{t('neg.checkMin')}</Text>
             )}

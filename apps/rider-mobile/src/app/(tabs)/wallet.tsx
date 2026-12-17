@@ -123,9 +123,9 @@ function txLabel(type: string, description: string | null): string {
 }
 
 const STATUS_COLOR: Record<TopUp['status'], string> = {
-  PENDING: '#F59E0B',
-  CONFIRMED: '#10B981',
-  REJECTED: '#EF4444',
+  PENDING: '#FFB020',
+  CONFIRMED: '#0E9F7B',
+  REJECTED: '#FF5A6E',
 };
 
 // ---------------------------------------------------------------------------
@@ -217,7 +217,7 @@ export default function WalletScreen() {
     <ScrollView
       className="flex-1 bg-surface-background"
       contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 56, paddingBottom: 120 }}
-      refreshControl={<RefreshControl refreshing={loading} onRefresh={() => void load()} tintColor="#0EA5E9" />}
+      refreshControl={<RefreshControl refreshing={loading} onRefresh={() => void load()} tintColor="#FB2576" />}
     >
       <Text className="text-heading2 text-text-primary mb-md">{t('nav.wallet')}</Text>
 
@@ -256,7 +256,7 @@ export default function WalletScreen() {
               onChangeText={setAmount}
               keyboardType="numeric"
               placeholder="0.00"
-              placeholderTextColor="#94A3B8"
+              placeholderTextColor="#8C8294"
             />
             <Text className="text-caption text-text-secondary mb-xs">{t('wallet.ref')}</Text>
             <TextInput
@@ -264,7 +264,7 @@ export default function WalletScreen() {
               value={reference}
               onChangeText={setReference}
               placeholder="e.g. agent name"
-              placeholderTextColor="#94A3B8"
+              placeholderTextColor="#8C8294"
             />
             <TouchableOpacity
               className={`rounded-lg py-md items-center ${submitting ? 'bg-border' : 'bg-brand-primary'}`}
@@ -312,7 +312,7 @@ export default function WalletScreen() {
 
       {filtered.length === 0 ? (
         <View className="items-center py-xl">
-          <Ionicons name="receipt-outline" size={40} color="#94A3B8" />
+          <Ionicons name="receipt-outline" size={40} color="#8C8294" />
           <Text className="text-body text-text-tertiary mt-md">{t('wallet.noTx')}</Text>
         </View>
       ) : (
@@ -327,7 +327,7 @@ export default function WalletScreen() {
                 className="w-10 h-10 rounded-full items-center justify-center mr-md"
                 style={{ backgroundColor: charge ? '#FEE2E2' : '#D1FAE5' }}
               >
-                <Ionicons name={txIcon(tx.type)} size={18} color={charge ? '#EF4444' : '#10B981'} />
+                <Ionicons name={txIcon(tx.type)} size={18} color={charge ? '#FF5A6E' : '#0E9F7B'} />
               </View>
               <View className="flex-1 pr-sm">
                 <Text className="text-body text-text-primary" numberOfLines={1}>

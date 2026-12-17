@@ -3,10 +3,10 @@
 import type { FormEvent } from 'react';
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
+import { Car, ShieldCheck, Wallet } from 'lucide-react';
 import { useAuth } from '@/hooks/use-auth';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Card } from '@/components/ui/card';
 
 export default function LoginPage() {
   const router = useRouter();
@@ -17,44 +17,124 @@ export default function LoginPage() {
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     try {
-      console.log('[LOGIN] attempting login with', { email });
       await login({ email, password });
-      console.log('[LOGIN] success, navigating to /');
       router.push('/');
-    } catch (err) {
-      console.error('[LOGIN] failed:', err);
+    } catch {
+      /* error rendered from the auth hook */
     }
   }
 
   return (
-    <main className="min-h-screen flex items-center justify-center p-6 bg-gradient-to-br from-background to-muted dark:from-background dark:to-card">
-      <Card className="w-full max-w-md p-8">
-        <header className="text-center mb-6">
-          <h1 className="text-2xl font-bold">UberCole Admin</h1>
-          <p className="text-muted-foreground text-sm mt-1">Sign in to your account</p>
-        </header>
+    <main className="grid min-h-screen bg-background lg:grid-cols-2">
+      {/* Brand panel */}
+      <section className="relative hidden flex-col justify-between overflow-hidden bg-[#0A0810] p-10 text-white lg:flex">
+        <div className="absolute -right-24 -top-24 h-72 w-72 rounded-full bg-primary/30 blur-3xl" />
+        <div className="absolute -bottom-24 -left-16 h-72 w-72 rounded-full bg-secondary/20 blur-3xl" />
 
-        <form onSubmit={handleSubmit} className="space-y-4">
+        <div className="relative flex items-center gap-3">
+          <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-primary text-lg font-black text-[#190610]">
+            U
+          </span>
           <div>
-            <label className="text-sm font-medium block mb-1">Email</label>
-            <Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required autoComplete="email" />
+            <p className="text-lg font-bold leading-tight">UberCole</p>
+            <p className="text-xs uppercase tracking-wider text-white/60">Admin console</p>
           </div>
-          <div>
-            <label className="text-sm font-medium block mb-1">Password</label>
-            <Input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required autoComplete="current-password" />
+        </div>
+
+        <div className="relative max-w-md">
+          <h1 className="text-4xl font-bold leading-tight">
+            Run the whole platform from one place.
+          </h1>
+          <p className="mt-4 text-sm leading-relaxed text-white/70">
+            Riders, drivers, trips, trust &amp; safety, settlements and payouts — every
+            operational decision with live data behind it.
+          </p>
+
+          <ul className="mt-8 space-y-4 text-sm">
+            <li className="flex items-center gap-3">
+              <span className="flex h-9 w-9 items-center justify-center rounded-full bg-white/10">
+                <Car size={16} />
+              </span>
+              Live fleet and trip monitoring
+            </li>
+            <li className="flex items-center gap-3">
+              <span className="flex h-9 w-9 items-center justify-center rounded-full bg-white/10">
+                <Wallet size={16} />
+              </span>
+              Cash-first payments, wallet and payouts
+            </li>
+            <li className="flex items-center gap-3">
+              <span className="flex h-9 w-9 items-center justify-center rounded-full bg-white/10">
+                <ShieldCheck size={16} />
+              </span>
+              Explainable trust &amp; safety enforcement
+            </li>
+          </ul>
+        </div>
+
+        <p className="relative text-xs text-white/40">UberCole · Algeria-first ride &amp; delivery platform</p>
+      </section>
+
+      {/* Form panel */}
+      <section className="flex items-center justify-center p-6">
+        <div className="w-full max-w-md">
+          <div className="mb-8 lg:hidden">
+            <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-primary text-xl font-black text-primary-foreground">
+              U
+            </span>
           </div>
 
-          {error && <p className="text-sm text-danger">{error}</p>}
+          <header className="mb-6">
+            <h2 className="text-2xl font-bold text-foreground">Sign in</h2>
+            <p className="mt-1 text-sm text-muted-foreground">Use your admin account to continue.</p>
+          </header>
 
-          <Button type="submit" disabled={isLoading} fullWidth>
-            {isLoading ? 'Signing in…' : 'Sign in'}
-          </Button>
-        </form>
+          <form onSubmit={handleSubmit} className="space-y-4">
+            <div>
+              <label htmlFor="admin-email" className="mb-1 block text-sm font-medium text-foreground">
+                Email
+              </label>
+              <Input
+                id="admin-email"
+                type="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                required
+                autoComplete="email"
+                className="h-11"
+              />
+            </div>
+            <div>
+              <label htmlFor="admin-password" className="mb-1 block text-sm font-medium text-foreground">
+                Password
+              </label>
+              <Input
+                id="admin-password"
+                type="password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                required
+                autoComplete="current-password"
+                className="h-11"
+              />
+            </div>
 
-        <footer className="mt-6 pt-6 border-t border-border dark:border-border text-xs text-muted-foreground">
-          <p>MVP seed credentials prefilled. See wiki/Contributing for real onboarding.</p>
-        </footer>
-      </Card>
+            {error && (
+              <p role="alert" className="rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-sm text-danger">
+                {error}
+              </p>
+            )}
+
+            <Button type="submit" disabled={isLoading} fullWidth className="h-11">
+              {isLoading ? 'Signing in…' : 'Sign in'}
+            </Button>
+          </form>
+
+          <footer className="mt-8 border-t border-border pt-6 text-xs text-muted-foreground">
+            <p>MVP seed credentials are prefilled. See wiki/Contributing for real onboarding.</p>
+          </footer>
+        </div>
+      </section>
     </main>
   );
 }

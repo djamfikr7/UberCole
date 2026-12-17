@@ -116,7 +116,7 @@ export default function CourierScreen() {
               className="bg-surface-input rounded-lg px-md py-lg text-body text-text-primary"
               keyboardType="number-pad"
               placeholder="Optional"
-              placeholderTextColor="#94A3B8"
+              placeholderTextColor="#8C8294"
               value={cod}
               onChangeText={setCod}
             />
@@ -154,7 +154,7 @@ export default function CourierScreen() {
               <Ionicons
                 name={d.status === 'DELIVERED' ? 'checkmark-circle' : 'cube-outline'}
                 size={16}
-                color={d.status === 'DELIVERED' ? '#10B981' : '#0EA5E9'}
+                color={d.status === 'DELIVERED' ? '#0E9F7B' : '#FB2576'}
               />
               <Text className="text-bodySmall text-text-secondary ml-sm">
                 {STATUS_LABEL[d.status] ?? d.status}

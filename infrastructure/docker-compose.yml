@@ -35,6 +35,39 @@ services:
       timeout: 3s
       retries: 5
 
+  # ─── PgBouncer (connection pooler) ─────────────────────────
+  # Hundreds of API/worker connections are multiplexed onto a few PostgreSQL
+  # ones, which is what lets the backend scale horizontally without exhausting
+  # Postgres' connection limit.
+  #
+  # Point the backend at it (keep migrations on the direct port 5432):
+  #   DATABASE_URL=postgresql://ubercole:ubercole@localhost:6432/ubercole?schema=public&pgbouncer=true&connection_limit=10
+  #   DIRECT_URL=postgresql://ubercole:ubercole@localhost:5432/ubercole?schema=public
+  # `pgbouncer=true` makes Prisma disable prepared statements (required in
+  # transaction pooling mode).
+  pgbouncer:
+    image: edoburu/pgbouncer:latest
+    container_name: ubercole-pgbouncer
+    restart: unless-stopped
+    environment:
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_USER: ubercole
+      DB_PASSWORD: ubercole
+      DB_NAME: ubercole
+      LISTEN_PORT: 6432
+      POOL_MODE: transaction
+      MAX_CLIENT_CONN: 500
+      DEFAULT_POOL_SIZE: 20
+      RESERVE_POOL_SIZE: 5
+      AUTH_TYPE: md5
+      IGNORE_STARTUP_PARAMETERS: extra_float_digits
+    ports:
+      - "6432:6432"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   # ─── MinIO (S3-compatible storage) ─────────────────────────
   minio:
     image: minio/minio:latest

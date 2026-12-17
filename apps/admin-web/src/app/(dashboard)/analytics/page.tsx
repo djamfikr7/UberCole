@@ -127,8 +127,8 @@ export default function AnalyticsPage() {
         { label: `Trips (${range})`, value: fmt(kpi.tripsPeriod), icon: TrendingUp, color: 'text-primary' },
         { label: 'Revenue Today', value: fmt$(kpi.revenueToday), icon: DollarSign, color: 'text-purple' },
         { label: `Revenue (${range})`, value: fmt$(kpi.revenuePeriod), icon: DollarSign, color: 'text-purple' },
-        { label: 'Avg Rating', value: kpi.avgRating ? `${kpi.avgRating}★` : '—', icon: Star, color: 'text-yellow-500' },
-        { label: 'Wallet Balance', value: fmt$(kpi.totalWalletBalance), icon: Wallet, color: 'text-teal-500' },
+        { label: 'Avg Rating', value: kpi.avgRating ? `${kpi.avgRating}★` : '—', icon: Star, color: 'text-accent' },
+        { label: 'Wallet Balance', value: fmt$(kpi.totalWalletBalance), icon: Wallet, color: 'text-secondary' },
       ]
     : [];
 

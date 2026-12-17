@@ -138,7 +138,7 @@ export default function EarningsTab() {
     <ScrollView
       className="flex-1 bg-surface-background"
       contentContainerStyle={{ padding: 16, paddingTop: 56, paddingBottom: 40 }}
-      refreshControl={<RefreshControl refreshing={loading} onRefresh={() => void load()} tintColor="#10B981" />}
+      refreshControl={<RefreshControl refreshing={loading} onRefresh={() => void load()} tintColor="#0E9F7B" />}
     >
       <Text className="text-heading1 text-text-primary mb-lg">{t('nav.earnings')}</Text>
 
@@ -178,7 +178,7 @@ export default function EarningsTab() {
             onChangeText={setAmount}
             keyboardType="numeric"
             placeholder="0.00"
-            placeholderTextColor="#94A3B8"
+            placeholderTextColor="#8C8294"
           />
           <Text className="text-caption text-text-secondary mb-xs">{t('driver.destination')}</Text>
           <TextInput
@@ -186,7 +186,7 @@ export default function EarningsTab() {
             value={destination}
             onChangeText={setDestination}
             placeholder="e.g. bank / CCP account"
-            placeholderTextColor="#94A3B8"
+            placeholderTextColor="#8C8294"
           />
           <TouchableOpacity className="bg-brand-secondary rounded-lg py-md items-center" onPress={withdraw} disabled={withdrawing}>
             {withdrawing ? <ActivityIndicator color="#fff" /> : <Text className="text-button text-text-inverse">Withdraw</Text>}
@@ -200,7 +200,7 @@ export default function EarningsTab() {
       <Text className="text-heading3 text-text-primary mb-md">{t('driver.faresEarnings')}</Text>
       <View className="bg-surface-card rounded-xl p-lg mb-lg border border-border">
         {earnings === null ? (
-          <ActivityIndicator color="#10B981" />
+          <ActivityIndicator color="#0E9F7B" />
         ) : (
           <>
             <BreakdownRow label={t('driver.totalEarnings')} value={formatCurrency(Number(earnings.totalEarnings))} bold />
@@ -221,7 +221,7 @@ export default function EarningsTab() {
             <View
               className={`w-9 h-9 rounded-full items-center justify-center mr-md ${isDebit(tx) ? 'bg-status-warning/15' : 'bg-status-success/15'}`}
             >
-              <Ionicons name={isDebit(tx) ? 'arrow-up' : 'arrow-down'} size={16} color={isDebit(tx) ? '#F59E0B' : '#10B981'} />
+              <Ionicons name={isDebit(tx) ? 'arrow-up' : 'arrow-down'} size={16} color={isDebit(tx) ? '#FFB020' : '#0E9F7B'} />
             </View>
             <View className="flex-1">
               <Text className="text-bodySmall text-text-primary">{walletTxLabel(t, tx.type)}</Text>

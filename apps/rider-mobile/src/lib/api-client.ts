@@ -70,7 +70,8 @@ export async function getAccessToken(): Promise<string | null> {
   return secureGet(TOKEN_KEY);
 }
 
-async function getRefreshToken(): Promise<string | null> {
+/** Stored refresh token for the current device (used by session management). */
+export async function getRefreshToken(): Promise<string | null> {
   return secureGet(REFRESH_KEY);
 }
 

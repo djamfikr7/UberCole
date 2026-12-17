@@ -43,7 +43,7 @@ export default function PaymentsPage() {
   };
 
   const statusColor: Record<string, string> = {
-    COMPLETED: 'bg-secondary/10 text-secondary', PENDING: 'bg-yellow-100 text-yellow-700',
+    COMPLETED: 'bg-secondary/10 text-secondary', PENDING: 'bg-accent/15 text-accent',
     REFUNDED: 'bg-primary/10 text-primary', FAILED: 'bg-danger/10 text-danger', DISPUTED: 'bg-accent/15 text-accent',
   };
 

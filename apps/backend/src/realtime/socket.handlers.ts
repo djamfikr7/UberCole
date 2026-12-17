@@ -25,6 +25,15 @@ const JWT_SECRET = process.env.JWT_SECRET || 'ubercole-dev-jwt-secret-change-me'
 export const SOCKET_ALLOWED_TRIP_STATUSES = ['ARRIVED'] as const;
 
 /**
+ * Whether a driver may switch to ONLINE. Suspended drivers may not, and an
+ * active suspension wins over a stale, non-suspended profile status.
+ */
+export function canDriverGoOnline(profileStatus: string, hasActiveSuspension: boolean): boolean {
+  if (hasActiveSuspension) return false;
+  return profileStatus !== 'SUSPENDED_TEMPORARY' && profileStatus !== 'SUSPENDED_PERMANENT';
+}
+
+/**
  * Pending deferred-OFFLINE transitions keyed by userId (audit 2026-09-16 E1).
  * Module-level so it survives across socket objects: a reconnect deletes the
  * entry before the grace timer fires. Never keyed on socket.data.
@@ -175,10 +184,38 @@ export function setupSocketHandlers(io: SocketIOServer, prisma: PrismaClient, re
             : (payload as { status?: string } | null)?.status;
         if (status !== 'ONLINE' && status !== 'OFFLINE') return;
 
-        await prisma.driverProfile.updateMany({
-          where: { userId },
+        if (status === 'ONLINE') {
+          // Same rule as the REST route: a suspended driver cannot go online.
+          const profile = await prisma.driverProfile.findUnique({
+            where: { userId },
+            select: {
+              status: true,
+              suspensions: { where: { liftedAt: null }, take: 1, select: { id: true } },
+            },
+          });
+          if (profile && !canDriverGoOnline(profile.status, profile.suspensions.length > 0)) {
+            socket.emit('driver:status:rejected', { status, reason: 'DRIVER_SUSPENDED' });
+            logger.warn({ userId }, 'Driver tried to go online while suspended');
+            return;
+          }
+        }
+
+        const updated = await prisma.driverProfile.updateMany({
+          // Race-safe guard: the suspension may have been applied between
+          // the check above and this write.
+          where: {
+            userId,
+            ...(status === 'ONLINE'
+              ? { status: { notIn: ['SUSPENDED_TEMPORARY', 'SUSPENDED_PERMANENT'] as any } }
+              : {}),
+          },
           data: { status },
         });
+
+        if (status === 'ONLINE' && updated.count === 0) {
+          socket.emit('driver:status:rejected', { status, reason: 'DRIVER_SUSPENDED' });
+          return;
+        }
 
         if (status === 'OFFLINE') {
           await redis.zrem('drivers:locations', userId);

@@ -35,7 +35,11 @@ const BULLMQ_CONNECTION = {
   ...(redisUrl.password ? { password: redisUrl.password } : {}),
 } as any;
 
-export function startNegotiationWorkers(io: SocketIOServer, prisma: PrismaClient, redis: Redis) {
+/**
+ * Starts only the BullMQ side of negotiation (fan-out + expiry).
+ * Runs in the worker process when the API and the workers are split.
+ */
+export function startNegotiationJobs(prisma: PrismaClient, redis: Redis) {
   const queue = new Queue('negotiation', { connection: BULLMQ_CONNECTION });
 
   // Single worker for both job types. IMPORTANT: two Workers on the same
@@ -67,7 +71,15 @@ export function startNegotiationWorkers(io: SocketIOServer, prisma: PrismaClient
   worker.on('failed', (job, err) =>
     logger.error({ jobId: job?.id, jobName: job?.name, err: (err as Error).message }, 'Negotiation job failed'));
 
-  // ─── Realtime bridge ──────────────────────────────────────
+  logger.info('✓ Negotiation workers started');
+  return { worker, queue };
+}
+
+/**
+ * Translates `negotiation:events` Redis pub/sub payloads into Socket.IO
+ * emits. Runs in the process that owns the Socket.IO server.
+ */
+export function startNegotiationBridge(io: SocketIOServer, redis: Redis) {
   const subscriber = redis.duplicate();
   subscriber.on('message', (_channel: string, message: string) => {
     try {
@@ -117,9 +129,17 @@ export function startNegotiationWorkers(io: SocketIOServer, prisma: PrismaClient
     }
   });
   void subscriber.subscribe(NEGOTIATION_EVENTS_CHANNEL);
+  logger.info('✓ Negotiation realtime bridge started');
+  return { subscriber };
+}
 
-  logger.info('✓ Negotiation workers + realtime bridge started');
-  return { worker, subscriber, queue };
+/**
+ * Backwards-compatible entry point: jobs + bridge in the same process.
+ */
+export function startNegotiationWorkers(io: SocketIOServer, prisma: PrismaClient, redis: Redis) {
+  const jobs = startNegotiationJobs(prisma, redis);
+  const bridge = startNegotiationBridge(io, redis);
+  return { ...jobs, ...bridge };
 }
 
 // ─── Fan-out job handler ────────────────────────────────────

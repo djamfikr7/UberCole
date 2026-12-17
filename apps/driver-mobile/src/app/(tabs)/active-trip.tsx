@@ -23,7 +23,8 @@ import MapView, { PROVIDER_DEFAULT, Marker, Polyline } from 'react-native-maps';
 import type { LatLng, Region } from 'react-native-maps';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
-import { useI18n } from '@ubercole/shared';
+import { useI18n, formatCurrency, getLocale } from '@ubercole/shared';
+import { MapControls } from '@ubercole/ui/maps/controls';
 import { api } from '../../lib/api-client';
 import { emitTripStatusUpdate } from '../../store/driver-store';
 import { decodePolylineToLatLngs } from '../../lib/polyline';
@@ -76,10 +77,10 @@ interface RouteInfo {
   geometry: string;
 }
 
-const GREEN = '#10B981';
+const GREEN = '#0E9F7B';
 
 function money(v: string | number | null | undefined): string {
-  return `$${Number(v ?? 0).toFixed(2)}`;
+  return formatCurrency(Number(v ?? 0), getLocale());
 }
 
 /** Status → template frame. */
@@ -114,6 +115,18 @@ function regionForTrip(trip: Trip): Region {
   };
 }
 
+/** Haversine distance in kilometres between two WGS84 points. */
+function kmBetween(a: LatLng, b: LatLng): number {
+  const R = 6371;
+  const toRad = (d: number) => (d * Math.PI) / 180;
+  const dLat = toRad(b.latitude - a.latitude);
+  const dLng = toRad(b.longitude - a.longitude);
+  const h =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(a.latitude)) * Math.cos(toRad(b.latitude)) * Math.sin(dLng / 2) ** 2;
+  return R * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
+}
+
 export default function ActiveTripScreen() {
   const { t } = useI18n();
   const router = useRouter();
@@ -132,6 +145,8 @@ export default function ActiveTripScreen() {
   const [ratingDone, setRatingDone] = useState(false);
   const [ratingError, setRatingError] = useState<string | null>(null);
   const [waitSec, setWaitSec] = useState(0);
+  const [navPoint, setNavPoint] = useState<LatLng | null>(null);
+  const mapRef = useRef<MapView>(null);
   const completedRef = useRef(false);
 
   // ── Multi-stop progress: first un-arrived stop else destination ─────────
@@ -145,6 +160,26 @@ export default function ActiveTripScreen() {
       : firstPending !== null
         ? { lat: firstPending.lat, lng: firstPending.lng, label: `Stop ${firstPending.sequence}: ${firstPending.address}` }
         : { lat: trip.destinationLat, lng: trip.destinationLng, label: trip.destinationAddress };
+
+  // ── Map tools: recenter on the current leg + tap-to-navigate ───────────
+  const recenterMap = () => {
+    if (!trip) return;
+    const target =
+      phase === 'TO_PICKUP'
+        ? { latitude: Number(trip.pickupLat), longitude: Number(trip.pickupLng) }
+        : currentTarget
+          ? { latitude: Number(currentTarget.lat), longitude: Number(currentTarget.lng) }
+          : { latitude: Number(trip.destinationLat), longitude: Number(trip.destinationLng) };
+    mapRef.current?.animateToRegion(
+      { ...target, latitudeDelta: 0.02, longitudeDelta: 0.02 },
+      500,
+    );
+  };
+
+  const openNavigationTo = (lat: number, lng: number) => {
+    const uri = `geo:${lat},${lng}?q=${encodeURIComponent(`${lat},${lng}(Destination)`)}`;
+    void Linking.openURL(uri).catch(() => setError('No navigation app found on this device'));
+  };
 
   // ── Poll for the driver's active trip ──────────────────────────────────
   const loadTrip = useCallback(async () => {
@@ -453,28 +488,84 @@ export default function ActiveTripScreen() {
     <View className="flex-1 bg-surface-background">
       {/* Map */}
       <View style={StyleSheet.absoluteFill}>
-        <MapView provider={PROVIDER_DEFAULT} initialRegion={regionForTrip(trip)} showsUserLocation>
+        <MapView
+          ref={mapRef}
+          provider={PROVIDER_DEFAULT}
+          initialRegion={regionForTrip(trip)}
+          showsUserLocation
+          onPress={(e: { nativeEvent: { coordinate: LatLng } }) => setNavPoint(e.nativeEvent.coordinate)}
+        >
           <Marker
             coordinate={{ latitude: Number(trip.pickupLat), longitude: Number(trip.pickupLng) }}
             title="Pickup"
-            pinColor="#0EA5E9"
+            pinColor="#FB2576"
           />
+          {navPoint && (
+            <Marker coordinate={navPoint} title="Navigate here" pinColor="#FFB020" />
+          )}
           {orderedStops.map((s) => (
             <Marker
               key={s.id}
               coordinate={{ latitude: Number(s.lat), longitude: Number(s.lng) }}
               title={`Stop ${s.sequence}`}
               description={s.address}
-              pinColor={s.arrivedAt ? GREEN : '#F59E0B'}
+              pinColor={s.arrivedAt ? GREEN : '#FFB020'}
             />
           ))}
           <Marker
             coordinate={{ latitude: Number(trip.destinationLat), longitude: Number(trip.destinationLng) }}
             title="Destination"
-            pinColor="#EF4444"
+            pinColor="#FF5A6E"
           />
           {route ? <Polyline coordinates={route} strokeColor={GREEN} strokeWidth={5} /> : null}
         </MapView>
+
+        {/* Map tools: recenter on the current leg, zoom, and tap-to-navigate. */}
+        <MapControls
+          mapRef={mapRef}
+          onLocate={recenterMap}
+          bottom={navPoint ? 150 : 16}
+          inset={16}
+        />
+        {navPoint && (
+          <View
+            style={{ position: 'absolute', left: 16, right: 16, bottom: 16 }}
+            className="bg-surface-card rounded-xl border border-border p-md shadow-lg"
+          >
+            <View className="flex-row items-center">
+              <View className="flex-1">
+                <Text className="text-caption text-text-tertiary">Navigate to selected point</Text>
+                <Text className="text-bodySmall text-text-primary">
+                  {navPoint.latitude.toFixed(5)}, {navPoint.longitude.toFixed(5)} ·{' '}
+                  {kmBetween(
+                    {
+                      latitude: Number(currentTarget?.lat ?? trip.pickupLat),
+                      longitude: Number(currentTarget?.lng ?? trip.pickupLng),
+                    },
+                    navPoint,
+                  ).toFixed(1)}{' '}
+                  km
+                </Text>
+              </View>
+              <TouchableOpacity
+                onPress={() => setNavPoint(null)}
+                className="p-sm"
+                accessibilityRole="button"
+                accessibilityLabel="Clear selected point"
+              >
+                <Ionicons name="close" size={18} color="#8C8294" />
+              </TouchableOpacity>
+            </View>
+            <TouchableOpacity
+              className="bg-brand-primary rounded-lg py-sm items-center mt-sm"
+              onPress={() => openNavigationTo(navPoint.latitude, navPoint.longitude)}
+              accessibilityRole="button"
+              accessibilityLabel="Navigate to the selected point"
+            >
+              <Text className="text-button text-brand-ink">Navigate here</Text>
+            </TouchableOpacity>
+          </View>
+        )}
       </View>
 
       {/* Top status banner — inline styles (not classNames): the NativeWind
@@ -484,7 +575,7 @@ export default function ActiveTripScreen() {
       <View style={{ position: 'absolute', top: 48, left: 16, right: 16, zIndex: 10, elevation: 10 }}>
         {phase === 'TO_PICKUP' && (
           <View
-            style={{ backgroundColor: '#10B981', borderRadius: 12, paddingHorizontal: 16, paddingVertical: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}
+            style={{ backgroundColor: '#0E9F7B', borderRadius: 12, paddingHorizontal: 16, paddingVertical: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}
           >
             <View className="flex-row items-center">
               <Ionicons name="navigate" size={18} color="#fff" />
@@ -495,7 +586,7 @@ export default function ActiveTripScreen() {
         )}
         {phase === 'ARRIVED' && (
           <View
-            style={{ backgroundColor: '#F59E0B', borderRadius: 12, paddingHorizontal: 16, paddingVertical: 12, alignItems: 'center' }}
+            style={{ backgroundColor: '#FFB020', borderRadius: 12, paddingHorizontal: 16, paddingVertical: 12, alignItems: 'center' }}
           >
             <Text className="text-button text-text-inverse">Waiting for rider · {waitLabel}</Text>
           </View>
@@ -546,7 +637,7 @@ export default function ActiveTripScreen() {
                   <View className="flex-row mb-sm">
                     {[1, 2, 3, 4, 5].map((s) => (
                       <TouchableOpacity key={s} onPress={() => setRating(s)} className="mr-xs">
-                        <Ionicons name={s <= rating ? 'star' : 'star-outline'} size={28} color="#F59E0B" />
+                        <Ionicons name={s <= rating ? 'star' : 'star-outline'} size={28} color="#FFB020" />
                       </TouchableOpacity>
                     ))}
                   </View>
@@ -597,7 +688,7 @@ export default function ActiveTripScreen() {
                 className="w-11 h-11 rounded-full bg-surface-input items-center justify-center ml-sm"
                 onPress={messageRider}
               >
-                <Ionicons name="chatbubble" size={18} color="#475569" />
+                <Ionicons name="chatbubble" size={18} color="#675D6D" />
               </TouchableOpacity>
               <TouchableOpacity
                 className="w-11 h-11 rounded-full bg-brand-danger items-center justify-center ml-sm"
@@ -645,7 +736,7 @@ export default function ActiveTripScreen() {
                     <Ionicons
                       name={s.arrivedAt ? 'checkmark-circle' : 'ellipse-outline'}
                       size={16}
-                      color={s.arrivedAt ? GREEN : '#F59E0B'}
+                      color={s.arrivedAt ? GREEN : '#FFB020'}
                     />
                     <Text
                       className={`flex-1 ml-sm ${s.arrivedAt ? 'text-bodySmall text-text-tertiary' : 'text-bodySmall text-text-primary'}`}
@@ -675,7 +766,7 @@ export default function ActiveTripScreen() {
                 className="bg-surface-input rounded-lg py-md items-center mt-md flex-row justify-center"
                 onPress={navigateExternal}
               >
-                <Ionicons name="navigate-outline" size={18} color="#475569" />
+                <Ionicons name="navigate-outline" size={18} color="#675D6D" />
                 <Text className="text-button text-text-secondary ml-sm">
                   {phase === 'IN_PROGRESS' ? 'Navigate to destination' : 'Navigate to pickup'}
                 </Text>

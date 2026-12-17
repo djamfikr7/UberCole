@@ -87,23 +87,30 @@
   --brand-accent: #ffb020; /* amber — ratings, caution */
   --brand-danger: #ff5a6e;
   --brand-purple: #770653; /* plum — premium class */
+  --brand-ink: #190610; /* accessible foreground on magenta/mint/amber */
 
   /* ── Surfaces: warm paper, never pure white behind long text ── */
-  --surface-background: #faf6f3;
+  --surface-background: #f7f4f2;
   --surface-card: #ffffff;
   --surface-elevated: #ffffff;
-  --surface-input: #f1e9e3;
-  --surface-overlay: rgba(26, 18, 36, 0.5);
+  --surface-subtle: #fcfaf9;
+  --surface-input: #f1ebe7;
+  --surface-overlay: rgba(26, 18, 36, 0.55);
+  --surface-dark-card: #1a1224; /* always-dark card (trip progress, fare hero) */
+  --surface-dark-elevated: #2b2036;
 
   /* ── Text ── */
-  --text-primary: #1a1224;
-  --text-secondary: #6b5e75;
-  --text-tertiary: #8a7c95;
-  --text-inverse: #ffffff;
+  --text-primary: #17121c;
+  --text-secondary: #675d6d;
+  --text-tertiary: #8c8294;
+  /* Foreground for text placed ON brand fills (magenta/mint/amber).
+     Aurora rule: use ink, never white, on a signal colour (AA contrast). */
+  --text-inverse: #190610;
+  --text-on-dark: #ffffff;
   --text-disabled: #c9bfc9;
 
   /* ── Borders ── */
-  --border-default: rgba(26, 18, 36, 0.12);
+  --border-default: rgba(23, 18, 28, 0.12);
   --border-focus: #fb2576;
   --border-error: #ff5a6e;
 
@@ -122,8 +129,8 @@
   --map-destination-pin: #ff5a6e;
 
   /* ── Aurora additions (namespaced to avoid collisions) ── */
-  --aurora-paper: #faf6f3;
-  --aurora-paper-2: #f1e9e3;
+  --aurora-paper: #f7f4f2;
+  --aurora-paper-2: #f1ebe7;
   --aurora-signal-ink: #190610;
   --aurora-font-lat: 'Gellix', 'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif;
   --aurora-font-ar:
@@ -163,20 +170,26 @@
   --brand-accent: #ffb020;
   --brand-danger: #ff5a6e;
   --brand-purple: #b8337f; /* plum lifted for dark surfaces */
+  --brand-ink: #190610;
 
-  --surface-background: #0b0710; /* ink-950 */
-  --surface-card: #171021; /* ink-800 */
-  --surface-elevated: #21172e; /* ink-700 */
-  --surface-input: #21172e;
-  --surface-overlay: rgba(0, 0, 0, 0.7);
+  --surface-background: #0a0810; /* ink-950 */
+  --surface-card: #15101d; /* ink-800 */
+  --surface-elevated: #1f1829; /* ink-700 */
+  --surface-subtle: #100c17;
+  --surface-input: #211a2c;
+  --surface-overlay: rgba(0, 0, 0, 0.74);
+  --surface-dark-card: #0f0b16;
+  --surface-dark-elevated: #1c1526;
 
   --text-primary: #f7f2f5;
-  --text-secondary: #b4a8bf;
-  --text-tertiary: #8c7f98;
-  --text-inverse: #0b0710;
+  --text-secondary: #b9aec2;
+  --text-tertiary: #918397;
+  /* Keep the same signal-foreground rule in dark mode. */
+  --text-inverse: #190610;
+  --text-on-dark: #f7f2f5;
   --text-disabled: #5a4f63;
 
-  --border-default: rgba(255, 255, 255, 0.08);
+  --border-default: rgba(255, 255, 255, 0.09);
   --border-focus: #fb2576;
   --border-error: #ff5a6e;
 
@@ -185,7 +198,7 @@
   --status-info: #6bb8ff;
   --status-danger: #ff5a6e;
 
-  --map-bg: #0b0710;
+  --map-bg: #0a0810;
   --map-route: #fb2576;
   --map-route-completed: #4a3f55;
   --map-driver-pin: #37e0ae;

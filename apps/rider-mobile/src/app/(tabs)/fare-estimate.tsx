@@ -56,6 +56,10 @@ export default function FareEstimateScreen() {
           vehicleType,
         },
       });
+      if (!res.ok) {
+        setError(res.error ?? 'Failed to get estimate');
+        return;
+      }
       setResult(res.data);
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : 'Failed to get estimate');
@@ -125,25 +129,25 @@ export default function FareEstimateScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#0f172a' },
+  container: { flex: 1, backgroundColor: '#17121C' },
   content: { padding: 16 },
-  title: { fontSize: 24, fontWeight: 'bold', color: '#f1f5f9', marginBottom: 16 },
-  label: { fontSize: 12, color: '#94a3b8', marginBottom: 4, marginTop: 8 },
-  input: { backgroundColor: '#1e293b', color: '#f1f5f9', borderRadius: 8, padding: 12, fontSize: 14, marginBottom: 4 },
+  title: { fontSize: 24, fontWeight: 'bold', color: '#F1EBE7', marginBottom: 16 },
+  label: { fontSize: 12, color: '#8C8294', marginBottom: 4, marginTop: 8 },
+  input: { backgroundColor: '#15101D', color: '#F1EBE7', borderRadius: 8, padding: 12, fontSize: 14, marginBottom: 4 },
   pickerRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 16 },
-  pickerBtn: { backgroundColor: '#1e293b', borderRadius: 8, paddingHorizontal: 12, paddingVertical: 8 },
+  pickerBtn: { backgroundColor: '#15101D', borderRadius: 8, paddingHorizontal: 12, paddingVertical: 8 },
   pickerBtnActive: { backgroundColor: '#3b82f6' },
-  pickerText: { color: '#94a3b8', fontSize: 12, fontWeight: '600' },
+  pickerText: { color: '#8C8294', fontSize: 12, fontWeight: '600' },
   pickerTextActive: { color: '#fff' },
   button: { backgroundColor: '#3b82f6', borderRadius: 12, padding: 16, alignItems: 'center', marginTop: 8 },
   buttonText: { color: '#fff', fontSize: 16, fontWeight: '600' },
-  error: { color: '#ef4444', fontSize: 14, marginTop: 12, textAlign: 'center' },
-  resultCard: { backgroundColor: '#1e293b', borderRadius: 12, padding: 16, marginTop: 16 },
-  fareTotal: { fontSize: 32, fontWeight: 'bold', color: '#10b981' },
-  surgeBadge: { color: '#f59e0b', fontSize: 14, fontWeight: '600', marginTop: 4 },
-  meta: { color: '#94a3b8', fontSize: 14, marginTop: 4 },
-  breakdownTitle: { color: '#cbd5e1', fontSize: 14, fontWeight: '600', marginTop: 16, marginBottom: 8 },
+  error: { color: '#FF5A6E', fontSize: 14, marginTop: 12, textAlign: 'center' },
+  resultCard: { backgroundColor: '#15101D', borderRadius: 12, padding: 16, marginTop: 16 },
+  fareTotal: { fontSize: 32, fontWeight: 'bold', color: '#0E9F7B' },
+  surgeBadge: { color: '#FFB020', fontSize: 14, fontWeight: '600', marginTop: 4 },
+  meta: { color: '#8C8294', fontSize: 14, marginTop: 4 },
+  breakdownTitle: { color: '#C9BFC9', fontSize: 14, fontWeight: '600', marginTop: 16, marginBottom: 8 },
   breakdownRow: { flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 4 },
-  breakdownLabel: { color: '#94a3b8', fontSize: 13 },
-  breakdownAmount: { color: '#e2e8f0', fontSize: 13, fontWeight: '500' },
+  breakdownLabel: { color: '#8C8294', fontSize: 13 },
+  breakdownAmount: { color: '#E2D8DD', fontSize: 13, fontWeight: '500' },
 });

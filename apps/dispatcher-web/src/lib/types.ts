@@ -10,6 +10,9 @@ export interface TripDriver {
   id: string;
   status: string;
   user?: TripUser | null;
+  /** Last persisted GPS position (updated by driver:location). */
+  currentLat?: number | null;
+  currentLng?: number | null;
 }
 
 export interface ActiveTrip {

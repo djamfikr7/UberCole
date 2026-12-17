@@ -91,7 +91,7 @@ export default function FoodScreen() {
     return (
       <View className="flex-1 bg-brand-primary items-center justify-center p-lg">
         <View className="w-20 h-20 rounded-full bg-brand-secondary/20 items-center justify-center mb-lg">
-          <Ionicons name="restaurant" size={40} color="#10B981" />
+          <Ionicons name="restaurant" size={40} color="#0E9F7B" />
         </View>
         <Text className="text-heading1 text-text-inverse mb-sm">{t('food.orderPlaced')}</Text>
         <Text className="text-body text-text-inverse/80 mb-md text-center">
@@ -146,7 +146,7 @@ export default function FoodScreen() {
                   </View>
                   <View className="flex-row items-center gap-md">
                     <TouchableOpacity className="bg-surface-input rounded-md w-9 h-9 items-center justify-center" onPress={() => removeFromCart(item.id)}>
-                      <Ionicons name="remove" size={18} color="#0EA5E9" />
+                      <Ionicons name="remove" size={18} color="#FB2576" />
                     </TouchableOpacity>
                     <Text className="text-body text-text-primary w-6 text-center">{qty}</Text>
                     <TouchableOpacity className="bg-brand-secondary rounded-md w-9 h-9 items-center justify-center" onPress={() => addToCart(item.id)}>
@@ -200,7 +200,7 @@ export default function FoodScreen() {
         {t('food.subtitle')}
       </Text>
       {merchantsQuery.isLoading ? (
-        <ActivityIndicator size="large" color="#0EA5E9" />
+        <ActivityIndicator size="large" color="#FB2576" />
       ) : (merchantsQuery.data ?? []).length === 0 ? (
         <Text className="text-body text-text-inverse/70">{t('food.noMerchants')}</Text>
       ) : (
@@ -213,7 +213,7 @@ export default function FoodScreen() {
           >
             <View className="flex-row items-center">
               <View className="w-10 h-10 rounded-full bg-brand-primary/10 items-center justify-center mr-md">
-                <Ionicons name="restaurant-outline" size={20} color="#0EA5E9" />
+                <Ionicons name="restaurant-outline" size={20} color="#FB2576" />
               </View>
               <View className="flex-1">
                 <Text className="text-body text-text-primary">{m.name}</Text>
@@ -221,7 +221,7 @@ export default function FoodScreen() {
                   ⭐ {m.ratingAvg?.toFixed(1) ?? '—'} · {m.items.length} {t('food.itemCount')}
                 </Text>
               </View>
-              <Ionicons name="chevron-forward" size={20} color="#94A3B8" />
+              <Ionicons name="chevron-forward" size={20} color="#8C8294" />
             </View>
           </TouchableOpacity>
         ))

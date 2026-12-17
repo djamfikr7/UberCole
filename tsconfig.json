@@ -81,7 +81,11 @@
     "dist",
     "build",
     "coverage",
-    ".turbo"
+    ".turbo",
+    // E2E harnesses import the backend app, which is its own TS project with
+    // its own compiler options (see apps/backend/tsconfig.json). Including
+    // them here would typecheck backend sources under the root options.
+    "tests/e2e/**"
   ],
   "extends": "expo/tsconfig.base"
 }

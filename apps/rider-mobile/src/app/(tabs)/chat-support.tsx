@@ -71,9 +71,9 @@ function fmtTime(iso: string): string {
 }
 
 function statusColor(status: string): string {
-  if (status === 'resolved' || status === 'closed') return '#10B981';
-  if (status === 'in_progress') return '#0EA5E9';
-  return '#F59E0B';
+  if (status === 'resolved' || status === 'closed') return '#0E9F7B';
+  if (status === 'in_progress') return '#FB2576';
+  return '#FFB020';
 }
 
 // ---------------------------------------------------------------------------
@@ -195,7 +195,7 @@ export default function ChatSupportScreen() {
         {/* Header */}
         <View className="flex-row items-center px-lg pt-14 pb-md border-b border-border bg-surface-card">
           <TouchableOpacity onPress={() => setActive(null)} style={{ marginRight: 12 }}>
-            <Ionicons name="arrow-back" size={22} color="#0F172A" />
+            <Ionicons name="arrow-back" size={22} color="#17121C" />
           </TouchableOpacity>
           <View className="flex-1">
             <Text className="text-heading3 text-text-primary" numberOfLines={1}>
@@ -212,7 +212,7 @@ export default function ChatSupportScreen() {
         >
           {loadingThread ? (
             <View className="items-center py-xl">
-              <ActivityIndicator size="large" color="#0EA5E9" />
+              <ActivityIndicator size="large" color="#FB2576" />
             </View>
           ) : (
             messages.map((m) => {
@@ -247,13 +247,13 @@ export default function ChatSupportScreen() {
             <TextInput
               className="flex-1 text-body text-text-primary"
               placeholder="Type a message"
-              placeholderTextColor="#94A3B8"
+              placeholderTextColor="#8C8294"
               value={draft}
               onChangeText={setDraft}
               multiline
             />
             <TouchableOpacity style={{ paddingHorizontal: 8 }} onPress={() => setError('Attachments are not supported yet (text only)')}>
-              <Ionicons name="attach-outline" size={22} color="#94A3B8" />
+              <Ionicons name="attach-outline" size={22} color="#8C8294" />
             </TouchableOpacity>
             <TouchableOpacity
               className="w-9 h-9 rounded-full items-center justify-center bg-brand-primary"
@@ -304,11 +304,11 @@ export default function ChatSupportScreen() {
 
       {loadingList ? (
         <View className="flex-1 items-center justify-center">
-          <ActivityIndicator size="large" color="#0EA5E9" />
+          <ActivityIndicator size="large" color="#FB2576" />
         </View>
       ) : tickets.length === 0 ? (
         <View className="flex-1 items-center justify-center px-lg">
-          <Ionicons name="chatbubbles-outline" size={48} color="#94A3B8" />
+          <Ionicons name="chatbubbles-outline" size={48} color="#8C8294" />
           <Text className="text-body text-text-tertiary mt-md text-center">
             No conversations yet{'\n'}Use a quick reply below to start one
           </Text>

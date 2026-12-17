@@ -110,7 +110,7 @@ export default function RoadsideScreen() {
               className={`flex-row items-center rounded-md px-md py-sm border ${selected === code ? 'bg-brand-secondary border-brand-secondary' : 'bg-surface-input border-border'}`}
               onPress={() => setSelected(code)}
             >
-              <Ionicons name={meta.icon} size={14} color={selected === code ? '#FFFFFF' : '#0EA5E9'} />
+              <Ionicons name={meta.icon} size={14} color={selected === code ? '#FFFFFF' : '#FB2576'} />
               <Text className={`text-bodySmall ml-sm ${selected === code ? 'text-text-inverse' : 'text-text-secondary'}`}>
                 {meta.label}
               </Text>
@@ -127,7 +127,7 @@ export default function RoadsideScreen() {
         <TextInput
           className="bg-surface-input rounded-lg px-md py-lg mb-md text-body text-text-primary"
           placeholder="e.g. flat rear tire, Toyota Corolla"
-          placeholderTextColor="#94A3B8"
+          placeholderTextColor="#8C8294"
           value={description}
           onChangeText={setDescription}
         />

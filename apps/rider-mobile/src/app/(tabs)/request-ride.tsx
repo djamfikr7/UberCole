@@ -29,6 +29,7 @@ import MapView, { PROVIDER_DEFAULT, Marker, Polyline } from 'react-native-maps';
 import type { Region, LatLng } from 'react-native-maps';
 import { Ionicons } from '@expo/vector-icons';
 import { useI18n, formatCurrency, getLocale } from '@ubercole/shared';
+import { MapControls, MapEtaPill } from '@ubercole/ui/maps/controls';
 import { apiRequest } from '../../lib/api-client';
 import { decodePolylineToLatLngs } from '../../lib/polyline';
 import * as ExpoLocation from 'expo-location';
@@ -262,6 +263,9 @@ export default function RequestRideScreen() {
   // re-renders the screen with an identical route.
   const routeSigRef = useRef('');
 
+  // Imperative map handle: recenter / zoom tools.
+  const mapRef = useRef<MapView>(null);
+
   const hasLocations = pickup !== null && dropoff !== null;
 
   // Seed the pickup on entry. Device audit 2026-09-25: a rider without a GPS
@@ -453,6 +457,66 @@ export default function RequestRideScreen() {
     setPromoMsg(null);
   };
 
+  // Recenter on the device position and make it the pickup.
+  const locateMe = async () => {    try {
+      const perm = await ExpoLocation.requestForegroundPermissionsAsync();
+      if (perm.status !== 'granted') return;
+      const pos = await ExpoLocation.getCurrentPositionAsync({
+        accuracy: ExpoLocation.Accuracy.Balanced,
+      });
+      const next = {
+        latitude: pos.coords.latitude,
+        longitude: pos.coords.longitude,
+        address: 'Position actuelle',
+      };
+      handlePick('pickup', next);
+      mapRef.current?.animateToRegion(
+        { ...next, latitudeDelta: 0.02, longitudeDelta: 0.02 },
+        600,
+      );
+      const res = await apiRequest<{ reverse: { displayName: string } }>(
+        `/maps/geocode?lat=${next.latitude}&lon=${next.longitude}&reverse=1`,
+      );
+      const name = res.ok ? res.data.reverse?.displayName : '';
+      if (name && !/^-?\d+\.\d+,\s*-?\d+\.\d+$/.test(name)) {
+        handlePick('pickup', { ...next, address: name });
+      }
+    } catch {
+      /* GPS unavailable — keep the current pickup */
+    }
+  };
+
+  // Dragging a pin on the map moves that field (Uber-style pickup editing).
+  const refineAddress = async (
+    field: LocationField,
+    coordinate: { latitude: number; longitude: number },
+  ) => {
+    try {
+      const res = await apiRequest<{ reverse: { displayName: string } }>(
+        `/maps/geocode?lat=${coordinate.latitude}&lon=${coordinate.longitude}&reverse=1`,
+      );
+      const name = res.ok ? res.data.reverse?.displayName : '';
+      if (name && !/^-?\d+\.\d+,\s*-?\d+\.\d+$/.test(name)) {
+        handlePick(field, { ...coordinate, address: name });
+      }
+    } catch {
+      /* keep the fallback label */
+    }
+  };
+
+  const handlePinDragEnd =
+    (field: LocationField) =>
+    (event: { nativeEvent?: { coordinate?: { latitude: number; longitude: number } } }) => {
+      const coord = event?.nativeEvent?.coordinate;
+      if (!coord) return;
+      handlePick(field, {
+        latitude: coord.latitude,
+        longitude: coord.longitude,
+        address: 'Pinned location',
+      });
+      void refineAddress(field, coord);
+    };
+
   // ── Map tap → place pickup/dropoff pin (reverse-geocoded label) ────────
   const onMapPress = async (e: unknown) => {
     if (!mapPickMode) return;
@@ -636,6 +700,7 @@ export default function RequestRideScreen() {
       {/* --- Map --- */}
       <View className="flex-1">
         <MapView
+          ref={mapRef}
           style={StyleSheet.absoluteFillObject}
           provider={PROVIDER_DEFAULT}
           region={mapRegion}
@@ -644,30 +709,49 @@ export default function RequestRideScreen() {
         >
           {pickup && (
             <Marker
+              identifier="pickup"
               coordinate={{ latitude: pickup.latitude, longitude: pickup.longitude }}
               title="Pickup"
-              pinColor="#0EA5E9"
+              pinColor="#FB2576"
+              draggable
+              onDragEnd={handlePinDragEnd('pickup')}
             />
           )}
           {dropoff && (
             <Marker
+              identifier="destination"
               coordinate={{ latitude: dropoff.latitude, longitude: dropoff.longitude }}
               title="Destination"
-              pinColor="#EF4444"
+              pinColor="#FF5A6E"
+              draggable
+              onDragEnd={handlePinDragEnd('destination')}
             />
           )}
           {validStops.map((s, i) => (
             <Marker
               key={`stop-${i}`}
+              identifier={`stop-${i}`}
               coordinate={{ latitude: s.latitude, longitude: s.longitude }}
               title={`Stop ${i + 1}`}
-              pinColor="#F59E0B"
+              pinColor="#FFB020"
+              draggable
+              onDragEnd={handlePinDragEnd(`stop-${i}`)}
             />
           ))}
           {routeCoords.length >= 2 && (
-            <Polyline coordinates={routeCoords} strokeColor="#0EA5E9" strokeWidth={5} />
+            <Polyline coordinates={routeCoords} strokeColor="#FB2576" strokeWidth={5} />
           )}
         </MapView>
+
+        {/* Map tools: recenter on GPS + zoom, and the live ETA readout. */}
+        <MapControls mapRef={mapRef} onLocate={() => void locateMe()} bottom={16} inset={16} />
+        {selectedEstimate && step !== 'locations' && (
+          <MapEtaPill
+            label={`~${Math.max(1, Math.round(selectedEstimate.estimatedDurationSec / 60))} min`}
+            detail={`${(selectedEstimate.distanceMeters / 1000).toFixed(1)} km`}
+            style={{ position: 'absolute', left: 16, bottom: 16 }}
+          />
+        )}
 
         {/* Back button */}
         <View className="absolute top-12 left-0 right-0 px-lg flex-row items-center">
@@ -676,7 +760,7 @@ export default function RequestRideScreen() {
             onPress={goBack}
             activeOpacity={0.8}
           >
-            <Ionicons name="arrow-back" size={20} color="#0F172A" />
+            <Ionicons name="arrow-back" size={20} color="#17121C" />
           </TouchableOpacity>
         </View>
 
@@ -693,7 +777,7 @@ export default function RequestRideScreen() {
                 onPress={() => setMapPickMode(mapPickMode === 'pickup' ? null : 'pickup')}
                 activeOpacity={0.8}
               >
-                <Ionicons name="location" size={14} color={mapPickMode === 'pickup' ? '#FFFFFF' : '#0EA5E9'} />
+                <Ionicons name="location" size={14} color={mapPickMode === 'pickup' ? '#FFFFFF' : '#FB2576'} />
                 <Text className={`text-caption font-semibold ${mapPickMode === 'pickup' ? 'text-text-inverse' : 'text-text-primary'}`}>
                   {t('map.setPickup')}
                 </Text>
@@ -707,7 +791,7 @@ export default function RequestRideScreen() {
                 onPress={() => setMapPickMode(mapPickMode === 'destination' ? null : 'destination')}
                 activeOpacity={0.8}
               >
-                <Ionicons name="flag" size={14} color={mapPickMode === 'destination' ? '#FFFFFF' : '#EF4444'} />
+                <Ionicons name="flag" size={14} color={mapPickMode === 'destination' ? '#FFFFFF' : '#FF5A6E'} />
                 <Text className={`text-caption font-semibold ${mapPickMode === 'destination' ? 'text-text-inverse' : 'text-text-primary'}`}>
                   {t('map.setDropoff')}
                 </Text>
@@ -830,7 +914,7 @@ function StepIndicator({ step }: { step: Step }) {
                 <Ionicons name="checkmark" size={14} color="#FFFFFF" />
               ) : (
                 <Text
-                  className={`text-caption ${active ? 'text-text-inverse' : 'text-text-tertiary'}`}
+                  className={`text-caption ${active ? 'text-brand-ink' : 'text-text-tertiary'}`}
                 >
                   {i + 1}
                 </Text>
@@ -880,6 +964,9 @@ function LocationsStep({
   return (
     <View>
       <Text className="text-heading3 text-text-primary mb-md">{t('ride.confirmTrip')}</Text>
+      <Text className="text-caption text-text-tertiary mb-md">
+        Tap the map or drag a pin to fine-tune pickup, stops and drop-off.
+      </Text>
 
       <View className="bg-surface-background rounded-lg border border-border p-md mb-lg">
         <TouchableOpacity className="flex-row items-center py-sm" onPress={onEditPickup} activeOpacity={0.7}>
@@ -892,7 +979,7 @@ function LocationsStep({
               {pickup?.address ?? t('ride.pickup')}
             </Text>
           </View>
-          <Ionicons name="pencil-outline" size={16} color="#94A3B8" />
+          <Ionicons name="pencil-outline" size={16} color="#8C8294" />
         </TouchableOpacity>
 
         {/* Intermediate stops (up to 2) */}
@@ -910,7 +997,7 @@ function LocationsStep({
                 </Text>
               </TouchableOpacity>
               <TouchableOpacity onPress={() => onRemoveStop(i)} activeOpacity={0.7} hitSlop={8}>
-                <Ionicons name="close-circle-outline" size={18} color="#94A3B8" />
+                <Ionicons name="close-circle-outline" size={18} color="#8C8294" />
               </TouchableOpacity>
             </View>
           </View>
@@ -928,7 +1015,7 @@ function LocationsStep({
               {dropoff?.address ?? t('home.whereTo')}
             </Text>
           </View>
-          <Ionicons name="pencil-outline" size={16} color="#94A3B8" />
+          <Ionicons name="pencil-outline" size={16} color="#8C8294" />
         </TouchableOpacity>
       </View>
 
@@ -938,7 +1025,7 @@ function LocationsStep({
           onPress={onAddStop}
           activeOpacity={0.7}
         >
-          <Ionicons name="add-circle-outline" size={18} color="#0EA5E9" />
+          <Ionicons name="add-circle-outline" size={18} color="#FB2576" />
           <Text className="text-button text-brand-primary ml-xs">Add stop</Text>
         </TouchableOpacity>
       )}
@@ -949,7 +1036,7 @@ function LocationsStep({
         disabled={!canContinue}
         activeOpacity={0.8}
       >
-        <Text className="text-button text-text-inverse">{t('ride.seeOptions')}</Text>
+        <Text className="text-button text-brand-ink">{t('ride.seeOptions')}</Text>
       </TouchableOpacity>
     </View>
   );
@@ -992,7 +1079,7 @@ function RideStep({ estimates, estimating, selected, onSelect, onNext }: RideSte
                   active ? 'bg-brand-primary/15' : 'bg-surface-input'
                 }`}
               >
-                <Ionicons name={meta.icon} size={26} color={active ? '#0EA5E9' : '#475569'} />
+                <Ionicons name={meta.icon} size={26} color={active ? '#FB2576' : '#675D6D'} />
               </View>
               <View className="flex-1">
                 <View className="flex-row items-center">
@@ -1021,7 +1108,7 @@ function RideStep({ estimates, estimating, selected, onSelect, onNext }: RideSte
                     )}
                   </>
                 ) : estimating ? (
-                  <ActivityIndicator color="#0EA5E9" />
+                  <ActivityIndicator color="#FB2576" />
                 ) : (
                   <Text className="text-caption text-text-disabled">—</Text>
                 )}
@@ -1045,7 +1132,7 @@ function RideStep({ estimates, estimating, selected, onSelect, onNext }: RideSte
         disabled={!selectedEstimate}
         activeOpacity={0.8}
       >
-        <Text className="text-button text-text-inverse">
+        <Text className="text-button text-brand-ink">
           {selectedEstimate
             ? `${t('driver.continue')} · ${fmtMoney(selectedEstimate.fareEstimate)}`
             : t('ride.choose')}
@@ -1120,7 +1207,7 @@ function ConfirmStep({
               onPress={() => onPaymentChange(pm)}
               activeOpacity={0.7}
             >
-              <Ionicons name={icon} size={18} color={active ? '#0EA5E9' : '#475569'} />
+              <Ionicons name={icon} size={18} color={active ? '#FB2576' : '#675D6D'} />
               <Text
                 className={`text-bodySmall ml-sm ${active ? 'text-brand-primary' : 'text-text-secondary'}`}
               >
@@ -1135,14 +1222,14 @@ function ConfirmStep({
       <Text className="text-overline text-text-tertiary mb-sm">{t('ride.promo')}</Text>
       {promoState === 'valid' ? (
         <View className="flex-row items-center bg-brand-secondary/10 border border-brand-secondary rounded-lg px-md py-md mb-lg">
-          <Ionicons name="pricetag" size={18} color="#10B981" />
+          <Ionicons name="pricetag" size={18} color="#0E9F7B" />
           <View className="flex-1 ml-md">
             <Text className="text-bodySmall text-brand-secondary">
               {t('ride.promoDiscount')} — -{fmtMoney(promoDiscount)}
             </Text>
           </View>
           <TouchableOpacity onPress={onClearPromo} activeOpacity={0.7}>
-            <Ionicons name="close-circle" size={20} color="#10B981" />
+            <Ionicons name="close-circle" size={20} color="#0E9F7B" />
           </TouchableOpacity>
         </View>
       ) : (
@@ -1152,7 +1239,7 @@ function ConfirmStep({
               <TextInput
                 className="text-bodySmall text-text-primary"
                 placeholder={t('ride.enterCode')}
-                placeholderTextColor="#94A3B8"
+                placeholderTextColor="#8C8294"
                 value={promoInput}
                 onChangeText={onPromoChange}
                 autoCapitalize="characters"
@@ -1165,7 +1252,7 @@ function ConfirmStep({
               activeOpacity={0.7}
             >
               {promoState === 'checking' ? (
-                <ActivityIndicator color="#0EA5E9" />
+                <ActivityIndicator color="#FB2576" />
               ) : (
                 <Text className="text-button text-brand-primary">{t('ride.apply')}</Text>
               )}
@@ -1231,10 +1318,10 @@ function ConfirmStep({
               <Ionicons
                 name={w === 'now' ? 'flash-outline' : 'time-outline'}
                 size={16}
-                color={active ? '#FFFFFF' : '#475569'}
+                color={active ? '#FFFFFF' : '#675D6D'}
               />
               <Text
-                className={`text-bodySmall ml-xs ${active ? 'text-text-inverse' : 'text-text-secondary'}`}
+                className={`text-bodySmall ml-xs ${active ? 'text-brand-ink' : 'text-text-secondary'}`}
               >
                 {w === 'now' ? 'Now' : 'Later'}
               </Text>
@@ -1247,7 +1334,7 @@ function ConfirmStep({
           <TextInput
             className="text-bodySmall text-text-primary"
             placeholder="YYYY-MM-DD HH:mm"
-            placeholderTextColor="#94A3B8"
+            placeholderTextColor="#8C8294"
             value={laterText}
             onChangeText={onLaterTextChange}
             autoCapitalize="none"
@@ -1268,7 +1355,7 @@ function ConfirmStep({
         {submitting ? (
           <ActivityIndicator color="#FFFFFF" />
         ) : (
-          <Text className="text-button text-text-inverse">
+          <Text className="text-button text-brand-ink">
             {estimate ? `${t('ride.confirm')} · ${fmtMoney(total)}` : t('ride.confirm')}
           </Text>
         )}

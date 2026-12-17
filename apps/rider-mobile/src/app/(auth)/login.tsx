@@ -18,6 +18,7 @@ import {
   Alert,
 } from 'react-native';
 import { Link, useRouter } from 'expo-router';
+import { Ionicons } from '@expo/vector-icons';
 import { useAuthStore } from '../../lib/auth';
 
 export default function LoginScreen() {
@@ -30,6 +31,7 @@ export default function LoginScreen() {
   const [password, setPassword] = useState(
     process.env.EXPO_PUBLIC_DEMO_PASSWORD || 'rider12345'
   );
+  const [showPassword, setShowPassword] = useState(false);
   const login = useAuthStore((s) => s.login);
   const isAuthenticating = useAuthStore((s) => s.isAuthenticating);
   const error = useAuthStore((s) => s.error);
@@ -39,15 +41,15 @@ export default function LoginScreen() {
   // DEV auto-login for on-device testing (remove after demo).
   useEffect(() => {
     if (!__DEV__) return undefined;
-    const t = setTimeout(async () => {
-      const identifier = process.env.EXPO_PUBLIC_DEMO_IDENTIFIER || 'rider@ubercole.test';
+    const timer = setTimeout(async () => {
+      const id = process.env.EXPO_PUBLIC_DEMO_IDENTIFIER || 'rider@ubercole.test';
       const pass = process.env.EXPO_PUBLIC_DEMO_PASSWORD || 'rider12345';
-      const isEmail = identifier.includes('@');
-      const payload = isEmail ? { email: identifier, password: pass } : { phone: identifier, password: pass };
+      const isEmail = id.includes('@');
+      const payload = isEmail ? { email: id, password: pass } : { phone: id, password: pass };
       const ok = await login(payload);
       if (ok) router.replace('/(tabs)/home');
     }, 1500);
-    return () => clearTimeout(t);
+    return () => clearTimeout(timer);
   }, []);
 
   // Detect if identifier looks like email (has @) or phone (digits)
@@ -91,16 +93,20 @@ export default function LoginScreen() {
         keyboardShouldPersistTaps="handled"
       >
         <View className="flex-1 px-2xl pt-3xl pb-xl justify-center">
-          {/* Logo / Brand */}
+          {/* Brand hero */}
           <View className="items-center pb-3xl">
-            <Text className="text-display text-brand-primary">UberCole</Text>
-            <Text className="text-bodySmall text-text-secondary mt-sm">
-              Ride smarter, ride cheaper
+            <View className="w-24 h-24 rounded-full bg-brand-primary/10 items-center justify-center mb-md">
+              <View className="w-16 h-16 rounded-3xl bg-brand-primary items-center justify-center">
+                <Ionicons name="car-sport" size={34} color="#190610" />
+              </View>
+            </View>
+            <Text className="text-heading1 text-text-primary">UberCole</Text>
+            <Text className="text-bodySmall text-text-secondary mt-xs">
+              Rides, food and more across Algeria
             </Text>
           </View>
 
-          {/* Heading */}
-          <Text className="text-heading1 text-text-primary mb-lg">Welcome back</Text>
+          <Text className="text-heading2 text-text-primary mb-xs">Welcome back</Text>
           <Text className="text-bodySmall text-text-secondary mb-xl">
             Sign in to request a ride
           </Text>
@@ -110,19 +116,22 @@ export default function LoginScreen() {
             <Text className="text-caption text-text-tertiary mb-xs tracking-wide">
               EMAIL OR PHONE
             </Text>
-            <TextInput
-              className="bg-surface-input rounded-md px-lg py-md text-body text-text-primary border border-border"
-              placeholder="you@example.com or +1234567890"
-              placeholderTextColor="#94A3B8"
-              value={identifier}
-              onChangeText={(t) => {
-                setIdentifier(t);
-                if (error) clearError();
-              }}
-              autoCapitalize="none"
-              autoCorrect={false}
-              keyboardType={isEmail ? 'email-address' : 'default'}
-            />
+            <View className="bg-surface-input rounded-lg px-lg flex-row items-center border border-border">
+              <Ionicons name={isEmail ? 'mail-outline' : 'call-outline'} size={18} color="#8C8294" />
+              <TextInput
+                className="flex-1 py-md ml-sm text-body text-text-primary"
+                placeholder="you@example.com or +213…"
+                placeholderTextColor="#8C8294"
+                value={identifier}
+                onChangeText={(value) => {
+                  setIdentifier(value);
+                  if (error) clearError();
+                }}
+                autoCapitalize="none"
+                autoCorrect={false}
+                keyboardType={isEmail ? 'email-address' : 'default'}
+              />
+            </View>
           </View>
 
           {/* Password */}
@@ -130,17 +139,28 @@ export default function LoginScreen() {
             <Text className="text-caption text-text-tertiary mb-xs tracking-wide">
               PASSWORD
             </Text>
-            <TextInput
-              className="bg-surface-input rounded-md px-lg py-md text-body text-text-primary border border-border"
-              placeholder="Your password"
-              placeholderTextColor="#94A3B8"
-              value={password}
-              onChangeText={(t) => {
-                setPassword(t);
-                if (error) clearError();
-              }}
-              secureTextEntry
-            />
+            <View className="bg-surface-input rounded-lg px-lg flex-row items-center border border-border">
+              <Ionicons name="lock-closed-outline" size={18} color="#8C8294" />
+              <TextInput
+                className="flex-1 py-md ml-sm text-body text-text-primary"
+                placeholder="Your password"
+                placeholderTextColor="#8C8294"
+                value={password}
+                onChangeText={(value) => {
+                  setPassword(value);
+                  if (error) clearError();
+                }}
+                secureTextEntry={!showPassword}
+              />
+              <TouchableOpacity
+                onPress={() => setShowPassword((v) => !v)}
+                hitSlop={8}
+                accessibilityRole="button"
+                accessibilityLabel={showPassword ? 'Hide password' : 'Show password'}
+              >
+                <Ionicons name={showPassword ? 'eye-off-outline' : 'eye-outline'} size={18} color="#8C8294" />
+              </TouchableOpacity>
+            </View>
           </View>
 
           {/* Forgot password */}
@@ -156,14 +176,15 @@ export default function LoginScreen() {
 
           {/* Login Button */}
           <TouchableOpacity
-            className={`rounded-md py-md items-center ${isAuthenticating ? 'bg-brand-primaryDark' : 'bg-brand-primary'}`}
+            className={`rounded-xl py-lg items-center flex-row justify-center ${isAuthenticating ? 'bg-brand-primaryDark' : 'bg-brand-primary'}`}
             onPress={handleLogin}
             disabled={isAuthenticating}
-            activeOpacity={0.8}
+            activeOpacity={0.85}
           >
-            <Text className="text-button text-text-inverse">
+            <Text className="text-button text-brand-ink">
               {isAuthenticating ? 'Signing in…' : 'Sign In'}
             </Text>
+            {!isAuthenticating && <Ionicons name="arrow-forward" size={18} color="#190610" style={{ marginLeft: 6 }} />}
           </TouchableOpacity>
 
           {/* Register link */}

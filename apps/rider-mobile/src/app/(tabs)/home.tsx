@@ -25,7 +25,10 @@ import { router } from 'expo-router';
 import MapView, { PROVIDER_DEFAULT, Marker } from 'react-native-maps';
 import type { Region } from 'react-native-maps';
 import { Ionicons } from '@expo/vector-icons';
+import * as ExpoLocation from 'expo-location';
 import { useI18n } from '@ubercole/shared';
+import { useTheme } from '@ubercole/ui';
+import { MapControls, MapEtaPill } from '@ubercole/ui/maps/controls';
 import { useTripStore } from '../../store/trip-store';
 import { useAuthStore } from '../../lib/auth';
 import { apiRequest } from '../../lib/api-client';
@@ -63,15 +66,15 @@ const SERVICE_TILES: Array<{
   route: string;
   color: string;
 }> = [
-  { key: 'ride', icon: 'car', labelKey: 'nav.home', route: '/(tabs)/request-ride', color: '#0EA5E9' },
-  { key: 'scooter', icon: 'bicycle', labelKey: 'fleet.title', route: '/(tabs)/fleet', color: '#10B981' },
-  { key: 'food', icon: 'restaurant', labelKey: 'food.title', route: '/(tabs)/food', color: '#F59E0B' },
-  { key: 'grocery', icon: 'basket', labelKey: 'grocery.title', route: '/(tabs)/grocery', color: '#8B5CF6' },
-  { key: 'courier', icon: 'cube', labelKey: 'courier.title', route: '/(tabs)/courier', color: '#0EA5E9' },
-  { key: 'roadside', icon: 'car-sport', labelKey: 'roadside.title', route: '/(tabs)/roadside', color: '#EF4444' },
-  { key: 'shared', icon: 'people', labelKey: 'shared.title', route: '/(tabs)/shared-rides', color: '#F59E0B' },
-  { key: 'negotiate', icon: 'pricetag', labelKey: 'trip.negotiate', route: '/(tabs)/negotiate', color: '#10B981' },
-  { key: 'loyalty', icon: 'trophy', labelKey: 'loyalty.title', route: '/(tabs)/loyalty', color: '#8B5CF6' },
+  { key: 'ride', icon: 'car', labelKey: 'nav.home', route: '/(tabs)/request-ride', color: '#FB2576' },
+  { key: 'scooter', icon: 'bicycle', labelKey: 'fleet.title', route: '/(tabs)/fleet', color: '#0E9F7B' },
+  { key: 'food', icon: 'restaurant', labelKey: 'food.title', route: '/(tabs)/food', color: '#FFB020' },
+  { key: 'grocery', icon: 'basket', labelKey: 'grocery.title', route: '/(tabs)/grocery', color: '#B8337F' },
+  { key: 'courier', icon: 'cube', labelKey: 'courier.title', route: '/(tabs)/courier', color: '#6BB8FF' },
+  { key: 'roadside', icon: 'car-sport', labelKey: 'roadside.title', route: '/(tabs)/roadside', color: '#FF5A6E' },
+  { key: 'shared', icon: 'people', labelKey: 'shared.title', route: '/(tabs)/shared-rides', color: '#FFB020' },
+  { key: 'negotiate', icon: 'pricetag', labelKey: 'trip.negotiate', route: '/(tabs)/negotiate', color: '#0E9F7B' },
+  { key: 'loyalty', icon: 'trophy', labelKey: 'loyalty.title', route: '/(tabs)/loyalty', color: '#B8337F' },
 ];
 
 interface MerchantOrder {
@@ -84,6 +87,7 @@ interface MerchantOrder {
 
 export default function HomeScreen() {
   const { t, formatCurrency } = useI18n();
+  const { isDark } = useTheme();
   const pickup = useTripStore((s) => s.pickup);
   const dropoff = useTripStore((s) => s.dropoff);
   const currentTrip = useTripStore((s) => s.currentTrip);
@@ -92,6 +96,15 @@ export default function HomeScreen() {
   const rehydrateTrip = useTripStore((s) => s.rehydrateTrip);
   const authUser = useAuthStore((s) => s.user);
   const authLoading = useAuthStore((s) => s.isLoading);
+
+  // Map camera handle: recenter / zoom tools and controlled refits.
+  const mapRef = useRef<MapView>(null);
+
+  // Icon / overlay colors that cannot be expressed with className.
+  const ink = isDark ? '#F7F2F5' : '#17121C';
+  const muted = isDark ? '#918397' : '#8C8294';
+  const signal = '#FB2576';
+  const mint = isDark ? '#37E0AE' : '#0E9F7B';
 
   // Live driver proximity — poll the platform orchestrator every 4s so the
   // map shows the REAL roaming driver, not static mock dots.
@@ -135,6 +148,59 @@ export default function HomeScreen() {
     currentTrip.status !== 'completed' &&
     currentTrip.status !== 'cancelled' &&
     currentTrip.status !== 'no_driver_found';
+
+  // ── Map tools: locate me + tap-to-set pickup ─────────────────────────
+  const locateMe = async () => {
+    try {
+      const perm = await ExpoLocation.requestForegroundPermissionsAsync();
+      if (perm.status !== 'granted') return;
+      const pos = await ExpoLocation.getCurrentPositionAsync({
+        accuracy: ExpoLocation.Accuracy.Balanced,
+      });
+      const next = {
+        latitude: pos.coords.latitude,
+        longitude: pos.coords.longitude,
+        address: 'Current location',
+      };
+      setPickup(next);
+      mapRef.current?.animateToRegion(
+        { ...next, latitudeDelta: 0.02, longitudeDelta: 0.02 },
+        600,
+      );
+      const res = await apiRequest<{ reverse: { displayName: string } }>(
+        `/maps/geocode?lat=${next.latitude}&lon=${next.longitude}&reverse=1`,
+      );
+      const name = res.ok ? res.data.reverse?.displayName : '';
+      if (name && !/^-?\d+\.\d+,\s*-?\d+\.\d+$/.test(name)) {
+        setPickup({ ...next, address: name });
+      }
+    } catch {
+      /* GPS unavailable — keep the current pickup */
+    }
+  };
+
+  const pinPickupOnMap = async (coordinate: { latitude: number; longitude: number }) => {
+    const next = { ...coordinate, address: 'Pinned pickup' };
+    setPickup(next);
+    try {
+      const res = await apiRequest<{ reverse: { displayName: string } }>(
+        `/maps/geocode?lat=${coordinate.latitude}&lon=${coordinate.longitude}&reverse=1`,
+      );
+      const name = res.ok ? res.data.reverse?.displayName : '';
+      if (name && !/^-?\d+\.\d+,\s*-?\d+\.\d+$/.test(name)) {
+        setPickup({ ...next, address: name });
+      }
+    } catch {
+      /* keep the fallback label */
+    }
+  };
+
+  const handleMapPress = (event: {
+    nativeEvent: { coordinate: { latitude: number; longitude: number } };
+  }) => {
+    if (hasActiveTrip) return;
+    void pinPickupOnMap(event.nativeEvent.coordinate);
+  };
 
   // DEV: auto-navigate to trip-tracking when active trip detected (remove after demo).
   const navScheduled = useRef(false);
@@ -205,22 +271,24 @@ export default function HomeScreen() {
     goBooking();
   };
 
+  const firstName = (authUser?.fullName ?? 'Rider').split(' ')[0] ?? 'Rider';
+
   return (
     <View className="flex-1 bg-surface-background">
       {/* ─── Map (living backdrop) ─────────────────────────────────── */}
       <View className="flex-1">
         <MapView
+          ref={mapRef}
           style={StyleSheet.absoluteFillObject}
           provider={PROVIDER_DEFAULT}
           initialRegion={DEFAULT_REGION}
           showsUserLocation
-          showsMyLocationButton
-          showsCompass
+          onPress={handleMapPress}
         >
           {liveDrivers.map((d) => (
             <Marker key={d.id} coordinate={{ latitude: d.lat, longitude: d.lng }} tracksViewChanges={false}>
               <View className="w-9 h-9 rounded-full bg-surface-card items-center justify-center shadow-md">
-                <Ionicons name="car" size={20} color="#10B981" />
+                <Ionicons name="car" size={20} color={mint} />
               </View>
             </Marker>
           ))}
@@ -229,7 +297,7 @@ export default function HomeScreen() {
               coordinate={{ latitude: pickup.latitude, longitude: pickup.longitude }}
               title="Pickup"
               {...(pickup.address != null ? { description: pickup.address } : {})}
-              pinColor="#0EA5E9"
+              pinColor={signal}
             />
           )}
           {dropoff && (
@@ -237,95 +305,164 @@ export default function HomeScreen() {
               coordinate={{ latitude: dropoff.latitude, longitude: dropoff.longitude }}
               title="Drop-off"
               {...(dropoff.address != null ? { description: dropoff.address } : {})}
-              pinColor="#EF4444"
+              pinColor="#FF5A6E"
             />
           )}
         </MapView>
-      </View>
 
-      {/* ─── Top bar: city + loyalty + notifications ─────────────── */}
-      <View className="absolute top-12 left-0 right-0 px-lg flex-row items-center gap-sm">
-        <TouchableOpacity className="flex-1 bg-surface-card rounded-full shadow-map px-md py-sm flex-row items-center border border-border" onPress={() => router.push('/(tabs)/loyalty')} activeOpacity={0.85}>
-          <Ionicons name="location" size={16} color="#0EA5E9" />
-          <Text className="ml-xs text-bodySmall text-text-primary font-semibold">Algiers</Text>
-          <Ionicons name="chevron-down" size={14} color="#94A3B8" />
-        </TouchableOpacity>
-        {loyaltyQuery.data && (
-          <TouchableOpacity
-            className="rounded-full px-md py-sm flex-row items-center border"
-            style={{ backgroundColor: '#F59E0B22', borderColor: '#F59E0B55' }}
-            onPress={() => router.push('/(tabs)/loyalty')}
-          >
-            <Ionicons name="trophy" size={14} color="#F59E0B" />
-            <Text className="ml-xs text-caption font-bold text-text-primary">{t(`loyalty.tier.${loyaltyQuery.data}`)}</Text>
-          </TouchableOpacity>
+        {/* Soft gradient scrim so the floating chips stay readable on any map. */}
+        <View pointerEvents="none" className="absolute top-0 left-0 right-0 h-44 bg-surface-background/60" />
+
+        {/* Map tools: recenter on GPS, zoom, and the current pickup readout. */}
+        <MapControls
+          mapRef={mapRef}
+          onLocate={() => void locateMe()}
+          top={190}
+          inset={16}
+        />
+        {pickup && (
+          <MapEtaPill
+            label={pickup.address ?? 'Pickup'}
+            detail="Tap map to move"
+            style={{ position: 'absolute', left: 16, top: 168, maxWidth: '70%' }}
+          />
         )}
-        <TouchableOpacity className="bg-surface-card rounded-full w-10 h-10 items-center justify-center shadow-map border border-border" onPress={() => router.push('/(tabs)/notifications')}>
-          <Ionicons name="notifications-outline" size={18} color="#0F172A" />
-        </TouchableOpacity>
       </View>
 
-      {/* ─── "Where to?" unified search entry ────────────────────── */}
-      <View className="absolute top-24 left-0 right-0 px-lg">
+      {/* ─── Top bar: greeting + loyalty + notifications ─────────── */}
+      <View className="absolute top-12 left-0 right-0 px-lg">
+        <View className="flex-row items-center mb-sm">
+          <View className="flex-1">
+            <Text className="text-caption text-text-secondary">{t('driver.welcomeBack')}</Text>
+            <Text className="text-heading3 text-text-primary">{firstName}</Text>
+          </View>
+          <TouchableOpacity
+            className="bg-surface-card rounded-full w-11 h-11 items-center justify-center shadow-map border border-border"
+            onPress={() => router.push('/(tabs)/notifications')}
+            accessibilityRole="button"
+            accessibilityLabel={t('nav.notifications', 'Notifications')}
+            activeOpacity={0.8}
+          >
+            <Ionicons name="notifications-outline" size={20} color={ink} />
+          </TouchableOpacity>
+        </View>
+
+        {/* Search entry */}
         <TouchableOpacity
-          className="bg-surface-card rounded-lg shadow-map px-lg py-md flex-row items-center border border-border"
+          className="bg-surface-card rounded-full shadow-map px-lg py-md flex-row items-center border border-border"
           onPress={goBooking}
           activeOpacity={0.85}
+          accessibilityRole="button"
         >
-          <Ionicons name="search" size={20} color="#94A3B8" />
-          <Text className="flex-1 ml-md text-body text-text-tertiary">{t('home.whereTo')}</Text>
+          <View className="w-8 h-8 rounded-full bg-brand-primary items-center justify-center mr-md">
+            <Ionicons name="search" size={16} color="#190610" />
+          </View>
+          <Text className="flex-1 text-body text-text-secondary">{t('home.whereTo')}</Text>
+          <View className="rounded-full bg-surface-input px-sm py-xs">
+            <Text className="text-overline text-text-tertiary">NOW</Text>
+          </View>
         </TouchableOpacity>
       </View>
 
       {/* ─── Service hub panel (floating bottom sheet) ───────────── */}
-      <View className="absolute bottom-0 left-0 right-0 bg-surface-background rounded-t-3xl border-t border-border shadow-lg" style={{ maxHeight: '56%' }}>
-        <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 24 }} showsVerticalScrollIndicator={false}>
+      <View className="absolute bottom-0 left-0 right-0 bg-surface-background rounded-t-3xl border-t border-border shadow-float" style={{ maxHeight: '58%' }}>
+        {/* Drag handle */}
+        <View className="items-center pt-sm">
+          <View className="w-10 h-1 rounded-full bg-border" />
+        </View>
+        <ScrollView contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 12, paddingBottom: 24 }} showsVerticalScrollIndicator={false}>
           {/* Resume card */}
           {hasActiveTrip ? (
             <TouchableOpacity
-              className="bg-brand-primary rounded-xl p-lg mb-md flex-row items-center"
+              className="bg-surface-dark-card rounded-xl p-lg mb-md flex-row items-center"
               onPress={() => router.push('/(tabs)/trip-tracking')}
               activeOpacity={0.85}
             >
-              <View className="w-10 h-10 rounded-full bg-text-inverse/20 items-center justify-center mr-md">
-                <Ionicons name="car" size={20} color="#FFFFFF" />
+              <View className="w-11 h-11 rounded-full bg-brand-primary items-center justify-center mr-md">
+                <Ionicons name="car" size={22} color="#190610" />
               </View>
               <View className="flex-1">
-                <Text className="text-heading3 text-text-inverse">{t('home.resumeTrip')}</Text>
-                <Text className="text-bodySmall text-text-inverse/80">{currentTrip?.driver?.fullName ?? '...'}</Text>
+                <Text className="text-caption text-brand-secondary">{t('home.resumeTrip')}</Text>
+                <Text className="text-heading3 text-white">{currentTrip?.driver?.fullName ?? '...'}</Text>
               </View>
-              <Ionicons name="chevron-forward" size={20} color="#FFFFFF" />
+              <View className="rounded-full bg-brand-primary px-md py-sm flex-row items-center">
+                <Text className="text-caption font-semibold text-brand-ink">Track</Text>
+                <Ionicons name="chevron-forward" size={14} color="#190610" />
+              </View>
             </TouchableOpacity>
           ) : activeOrder ? (
             <TouchableOpacity
-              className="bg-brand-secondary rounded-xl p-lg mb-md flex-row items-center"
+              className="bg-surface-card rounded-xl border border-border p-lg mb-md flex-row items-center"
               onPress={() => router.push(activeOrder.merchant?.kind === 'GROCERY' ? '/(tabs)/grocery' : '/(tabs)/food')}
               activeOpacity={0.85}
             >
-              <View className="w-10 h-10 rounded-full bg-text-inverse/20 items-center justify-center mr-md">
-                <Ionicons name="basket" size={20} color="#FFFFFF" />
+              <View className="w-11 h-11 rounded-full bg-brand-secondary/15 items-center justify-center mr-md">
+                <Ionicons name="basket" size={22} color={mint} />
               </View>
               <View className="flex-1">
-                <Text className="text-heading3 text-text-inverse">{t('home.resumeOrder')}</Text>
-                <Text className="text-bodySmall text-text-inverse/80">
+                <Text className="text-caption text-text-tertiary">{t('home.resumeOrder')}</Text>
+                <Text className="text-heading3 text-text-primary">
                   {activeOrder.merchant?.name ?? ''} · {formatCurrency(Number(activeOrder.total))}
                 </Text>
               </View>
-              <Ionicons name="chevron-forward" size={20} color="#FFFFFF" />
+              <Ionicons name="chevron-forward" size={20} color={muted} />
             </TouchableOpacity>
           ) : null}
 
+          {/* Quick actions: ride + fare estimate */}
+          <View className="flex-row gap-sm mb-md">
+            <TouchableOpacity
+              className="flex-1 bg-brand-primary rounded-xl p-md flex-row items-center"
+              onPress={handleRequestRide}
+              activeOpacity={0.85}
+              accessibilityRole="button"
+            >
+              <View className="w-10 h-10 rounded-full bg-brand-ink/15 items-center justify-center mr-sm">
+                <Ionicons name="car-sport" size={20} color="#190610" />
+              </View>
+              <View className="flex-1">
+                <Text className="text-body font-semibold text-brand-ink">{t('trip.request')}</Text>
+                <Text className="text-caption text-brand-ink/70">{t('ride.choose')}</Text>
+              </View>
+            </TouchableOpacity>
+            <TouchableOpacity
+              className="bg-surface-card rounded-xl border border-border px-md items-center justify-center"
+              onPress={() => router.push('/(tabs)/fare-estimate')}
+              activeOpacity={0.8}
+              accessibilityRole="button"
+              accessibilityLabel={t('ride.getEstimate')}
+            >
+              <Ionicons name="calculator-outline" size={20} color={signal} />
+              <Text className="text-caption text-text-secondary mt-xs">{t('ride.getEstimate')}</Text>
+            </TouchableOpacity>
+          </View>
+
           {/* Service tiles */}
-          <Text className="text-heading3 text-text-primary mb-sm">{t('home.services')}</Text>
+          <View className="flex-row items-center justify-between mb-sm">
+            <Text className="text-heading3 text-text-primary">{t('home.services')}</Text>
+            {loyaltyQuery.data ? (
+              <TouchableOpacity
+                className="rounded-full px-md py-xs flex-row items-center border border-brand-accent/40 bg-brand-accent/10"
+                onPress={() => router.push('/(tabs)/loyalty')}
+                activeOpacity={0.8}
+              >
+                <Ionicons name="trophy" size={12} color="#FFB020" />
+                <Text className="ml-xs text-caption font-bold text-text-primary">
+                  {t(`loyalty.tier.${loyaltyQuery.data}`)}
+                </Text>
+              </TouchableOpacity>
+            ) : null}
+          </View>
           <View className="flex-row flex-wrap mb-md">
             {SERVICE_TILES.map((s) => (
               <TouchableOpacity
                 key={s.key}
-                className="w-[31%] items-center py-md mx-[1%] rounded-xl"
+                className="w-[31%] items-center py-md mx-[1%] rounded-xl border border-border bg-surface-card"
                 onPress={() => router.push(s.route as never)}
                 activeOpacity={0.7}
+                accessibilityRole="button"
               >
-                <View className="w-12 h-12 rounded-2xl items-center justify-center mb-xs" style={{ backgroundColor: `${s.color}18` }}>
+                <View className="w-12 h-12 rounded-2xl items-center justify-center mb-xs" style={{ backgroundColor: `${s.color}1A` }}>
                   <Ionicons name={s.icon} size={22} color={s.color} />
                 </View>
                 <Text className="text-caption text-text-primary text-center" numberOfLines={1}>
@@ -336,15 +473,15 @@ export default function HomeScreen() {
           </View>
 
           {/* Live strip */}
-          <View className="flex-row gap-sm">
+          <View className="flex-row gap-sm mb-md">
             <View className="flex-1 bg-surface-card rounded-xl border border-border p-md flex-row items-center">
-              <Ionicons name="bicycle" size={18} color="#10B981" />
+              <Ionicons name="bicycle" size={18} color={mint} />
               <Text className="text-caption text-text-secondary ml-sm">
                 {scootersQuery.data ?? '—'} {t('home.nearbyScooters')}
               </Text>
             </View>
             <View className="flex-1 bg-surface-card rounded-xl border border-border p-md flex-row items-center">
-              <Ionicons name="storefront" size={18} color="#F59E0B" />
+              <Ionicons name="storefront" size={18} color="#FFB020" />
               <Text className="text-caption text-text-secondary ml-sm">
                 {storesQuery.data ?? '—'} {t('home.openStores')}
               </Text>
@@ -353,32 +490,27 @@ export default function HomeScreen() {
 
           {/* Recent destinations (idle) */}
           {!hasActiveTrip && !activeOrder && (
-            <View className="mt-md">
+            <View>
               <Text className="text-heading3 text-text-primary mb-sm">{t('trip.history')}</Text>
-              {RECENT_DESTINATIONS.map((dest) => (
-                <TouchableOpacity
-                  key={dest.name}
-                  className="flex-row items-center py-sm border-b border-border"
-                  onPress={() => handleSelectRecent(dest)}
-                  activeOpacity={0.7}
-                >
-                  <View className="w-9 h-9 rounded-full bg-surface-input items-center justify-center mr-md">
-                    <Ionicons name="location-outline" size={18} color="#0EA5E9" />
-                  </View>
-                  <View className="flex-1">
-                    <Text className="text-body text-text-primary">{dest.name}</Text>
-                    <Text className="text-caption text-text-tertiary" numberOfLines={1}>{dest.address}</Text>
-                  </View>
-                  <Ionicons name="arrow-forward" size={18} color="#94A3B8" />
-                </TouchableOpacity>
-              ))}
-              <TouchableOpacity
-                className="rounded-md py-lg items-center bg-brand-primary mt-md"
-                onPress={handleRequestRide}
-                activeOpacity={0.8}
-              >
-                <Text className="text-button text-text-inverse">{t('trip.request')}</Text>
-              </TouchableOpacity>
+              <View className="bg-surface-card rounded-xl border border-border overflow-hidden">
+                {RECENT_DESTINATIONS.map((dest, i) => (
+                  <TouchableOpacity
+                    key={dest.name}
+                    className={`flex-row items-center px-md py-md ${i < RECENT_DESTINATIONS.length - 1 ? 'border-b border-border' : ''}`}
+                    onPress={() => handleSelectRecent(dest)}
+                    activeOpacity={0.7}
+                  >
+                    <View className="w-9 h-9 rounded-full bg-surface-input items-center justify-center mr-md">
+                      <Ionicons name="location-outline" size={18} color={muted} />
+                    </View>
+                    <View className="flex-1">
+                      <Text className="text-body text-text-primary">{dest.name}</Text>
+                      <Text className="text-caption text-text-tertiary" numberOfLines={1}>{dest.address}</Text>
+                    </View>
+                    <Ionicons name="arrow-forward" size={18} color={muted} />
+                  </TouchableOpacity>
+                ))}
+              </View>
             </View>
           )}
         </ScrollView>

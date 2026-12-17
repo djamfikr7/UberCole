@@ -188,7 +188,7 @@ export default function DriverSharedRidesScreen() {
           <TextInput
             className="bg-surface-input rounded-lg px-md py-lg mb-md text-body text-text-primary"
             placeholder="Route name (e.g. Collectif 12: Centre → Bab Ezzouar)"
-            placeholderTextColor="#94A3B8"
+            placeholderTextColor="#8C8294"
             value={routeName}
             onChangeText={setRouteName}
           />
@@ -227,7 +227,7 @@ export default function DriverSharedRidesScreen() {
               <TextInput
                 className="bg-surface-input rounded-lg px-md py-lg text-body text-text-primary"
                 placeholder="HH:MM"
-                placeholderTextColor="#94A3B8"
+                placeholderTextColor="#8C8294"
                 value={departureTime}
                 onChangeText={setDepartureTime}
               />
@@ -251,7 +251,7 @@ export default function DriverSharedRidesScreen() {
       {/* My departures section */}
       <Text className="text-heading3 text-text-inverse mb-md">{t('driver.myDepartures')}</Text>
       {ridesQuery.isLoading ? (
-        <ActivityIndicator size="small" color="#0EA5E9" />
+        <ActivityIndicator size="small" color="#FB2576" />
       ) : (ridesQuery.data ?? []).length === 0 ? (
         <Text className="text-body text-text-inverse/70">{t('driver.noDepartures')}</Text>
       ) : (

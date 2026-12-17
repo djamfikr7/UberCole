@@ -62,8 +62,9 @@ import { registerIdempotencyHook } from './utils/idempotency.js';
 import { observabilityPlugin } from './plugins/observability.js';
 import { AppError } from './utils/app-error.js';
 import { setupSocketHandlers } from './realtime/socket.handlers.js';
+import { attachRedisAdapter } from './realtime/socket-adapter.js';
 import { startMatchingWorker } from './workers/matching.worker.js';
-import { startNegotiationWorkers } from './workers/negotiation.worker.js';
+import { startNegotiationBridge, startNegotiationJobs } from './workers/negotiation.worker.js';
 import { startSharedRidesWorker } from './workers/shared-rides.worker.js';
 import { startStaleStateWorker } from './workers/stale-state.worker.js';
 import { processExpiredSuspensions } from './services/driver-suspension.service.js';
@@ -276,33 +277,52 @@ async function startServer() {
     fastify.log.info(`🔌 Socket.IO realtime server on http://localhost:${SOCKET_IO_PORT}`);
   });
 
-  // --- BullMQ Matching Worker ---
-  startMatchingWorker(io, prisma, redis);
-  fastify.log.info('🧠 Matching worker started');
+  // --- Optional Redis adapter (required as soon as there is more than one
+  // API/worker process: rooms must be shared across processes) ---
+  if (process.env.SOCKET_REDIS_ADAPTER === 'true') {
+    attachRedisAdapter(io, redis);
+    fastify.log.info('🔗 Socket.IO Redis adapter enabled');
+  }
 
-  // --- BullMQ Negotiation Workers (fan-out + expiry) + realtime bridge ---
-  startNegotiationWorkers(io, prisma, redis);
+  // --- Workers: inline by default; set WORKERS_INLINE=false and run
+  // `npm run worker` to keep heavy jobs out of the API process. ---
+  const workersInline = process.env.WORKERS_INLINE !== 'false';
+  let suspensionExpiryTimer: NodeJS.Timeout | undefined;
 
-  // --- SharedRides materialization worker (5-min tick) ---
-  startSharedRidesWorker(prisma);
+  if (workersInline) {
+    // --- BullMQ Matching Worker ---
+    startMatchingWorker(io, prisma, redis);
+    fastify.log.info('🧠 Matching worker started');
 
-  // --- Stale-state reaper (10-min tick): auto-cancel abandoned trips/deliveries ---
-  startStaleStateWorker(prisma);
+    // --- BullMQ Negotiation Workers (fan-out + expiry) ---
+    startNegotiationJobs(prisma, redis);
 
-  // --- Scheduled maintenance: auto-lift expired temporary suspensions ---
-  // BusinessRules: "expired temporary suspensions are lifted automatically (cron)".
-  // Run once at startup, then hourly. This is a single-instance local deployment, so
-  // a simple interval is sufficient (no distributed lock required).
-  const runSuspensionExpiry = async () => {
-    try {
-      const { lifted } = await processExpiredSuspensions(prisma);
-      if (lifted > 0) fastify.log.info(`🔓 Auto-lifted ${lifted} expired suspension(s)`);
-    } catch (err) {
-      fastify.log.error({ err }, 'Failed to process expired suspensions');
-    }
-  };
-  void runSuspensionExpiry();
-  const suspensionExpiryTimer = setInterval(() => void runSuspensionExpiry(), 60 * 60 * 1000);
+    // --- SharedRides materialization worker (5-min tick) ---
+    startSharedRidesWorker(prisma);
+
+    // --- Stale-state reaper (10-min tick): auto-cancel abandoned trips/deliveries ---
+    startStaleStateWorker(prisma);
+
+    // --- Scheduled maintenance: auto-lift expired temporary suspensions ---
+    // BusinessRules: "expired temporary suspensions are lifted automatically (cron)".
+    // Run once at startup, then hourly. This is a single-instance local deployment, so
+    // a simple interval is sufficient (no distributed lock required).
+    const runSuspensionExpiry = async () => {
+      try {
+        const { lifted } = await processExpiredSuspensions(prisma);
+        if (lifted > 0) fastify.log.info(`🔓 Auto-lifted ${lifted} expired suspension(s)`);
+      } catch (err) {
+        fastify.log.error({ err }, 'Failed to process expired suspensions');
+      }
+    };
+    void runSuspensionExpiry();
+    suspensionExpiryTimer = setInterval(() => void runSuspensionExpiry(), 60 * 60 * 1000);
+  } else {
+    fastify.log.info('⚙️ Workers run in a separate process (WORKERS_INLINE=false)');
+  }
+
+  // Realtime bridge: always in the process that owns Socket.IO.
+  startNegotiationBridge(io, redis);
 
   // --- Socket.IO HTTP server error guard (ResilienceAudit #14) ---
   // Without this, an EADDRINUSE (or any listen error) surfaces as an unhandled
@@ -322,7 +342,7 @@ async function startServer() {
   const shutdown = async (signal: string, exitCode = 0) => {
     // eslint-disable-next-line no-console
     console.log(`${signal} received, shutting down gracefully...`);
-    clearInterval(suspensionExpiryTimer);
+    if (suspensionExpiryTimer) clearInterval(suspensionExpiryTimer);
     await fastify.close();
     await prisma.$disconnect();
     await redis.quit();

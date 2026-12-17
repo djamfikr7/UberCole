@@ -32,7 +32,7 @@ function Stars({ n, size = 14 }: { n: number; size?: number }) {
   return (
     <View className="flex-row">
       {[1, 2, 3, 4, 5].map((i) => (
-        <Ionicons key={i} name={i <= n ? 'star' : 'star-outline'} size={size} color="#F59E0B" />
+        <Ionicons key={i} name={i <= n ? 'star' : 'star-outline'} size={size} color="#FFB020" />
       ))}
     </View>
   );
@@ -70,7 +70,7 @@ export default function RatingsScreen() {
   if (loading) {
     return (
       <View className="flex-1 items-center justify-center bg-surface-background">
-        <ActivityIndicator size="large" color="#10B981" />
+        <ActivityIndicator size="large" color="#0E9F7B" />
       </View>
     );
   }
@@ -112,12 +112,12 @@ export default function RatingsScreen() {
       <FlatList
         data={ratings}
         keyExtractor={(item) => item.id}
-        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); void fetchData(); }} tintColor="#10B981" />}
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); void fetchData(); }} tintColor="#0E9F7B" />}
         contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 32 }}
         ListHeaderComponent={<Text className="text-heading3 text-text-primary mb-md">{t('driver.recentFeedback')}</Text>}
         ListEmptyComponent={
           <View className="items-center py-3xl">
-            <Ionicons name="star-outline" size={40} color="#CBD5E1" />
+            <Ionicons name="star-outline" size={40} color="#C9BFC9" />
             <Text className="text-body text-text-tertiary mt-md">{t('driver.noRatings')}</Text>
           </View>
         }

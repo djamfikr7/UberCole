@@ -32,15 +32,15 @@ type Action = {
 };
 
 const ACTIONS: Action[] = [
-  { key: 'trigger-ride', label: 'Request ride (ECONOMY)', icon: 'car', color: '#0EA5E9',
+  { key: 'trigger-ride', label: 'Request ride (ECONOMY)', icon: 'car', color: '#FB2576',
     description: 'Asks for an economy ride — driver auto-accepts and walks through all phases.' },
-  { key: 'trigger-ride-premium', label: 'Request ride (PREMIUM)', icon: 'car-sport', color: '#8B5CF6',
+  { key: 'trigger-ride-premium', label: 'Request ride (PREMIUM)', icon: 'car-sport', color: '#770653',
     description: 'Premium ride with wallet payment.' },
-  { key: 'trigger-ride-cancel', label: 'Cancel active ride', icon: 'close-circle', color: '#EF4444',
+  { key: 'trigger-ride-cancel', label: 'Cancel active ride', icon: 'close-circle', color: '#FF5A6E',
     description: 'Cancels the current active trip (rider-side).' },
-  { key: 'trigger-order', label: 'Create delivery order', icon: 'cube', color: '#10B981',
+  { key: 'trigger-order', label: 'Create delivery order', icon: 'cube', color: '#0E9F7B',
     description: 'Rider requests a delivery; merchant auto-fulfills it.' },
-  { key: 'trigger-admin-stats', label: 'Admin: platform stats', icon: 'stats-chart', color: '#F59E0B',
+  { key: 'trigger-admin-stats', label: 'Admin: platform stats', icon: 'stats-chart', color: '#FFB020',
     description: 'Admin fetches live platform stats — users, drivers, trips, payments.' },
   { key: 'trigger-dispatch', label: 'Dispatcher: list drivers', icon: 'git-network', color: '#06B6D4',
     description: 'Dispatcher queries nearby available drivers for the zone.' },
@@ -119,9 +119,9 @@ export default function DemoControlScreen() {
 }
 
 const s = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#0F172A' },
-  title: { color: '#F8FAFC', fontSize: 24, fontWeight: '700' },
-  subtitle: { color: '#94A3B8', fontSize: 13, marginTop: 6, lineHeight: 18 },
+  container: { flex: 1, backgroundColor: '#17121C' },
+  title: { color: '#F7F4F2', fontSize: 24, fontWeight: '700' },
+  subtitle: { color: '#8C8294', fontSize: 13, marginTop: 6, lineHeight: 18 },
   btn: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -130,8 +130,8 @@ const s = StyleSheet.create({
     marginBottom: 10,
   },
   btnLabel: { color: '#fff', fontSize: 15, fontWeight: '600' },
-  btnDescription: { color: '#E2E8F0', fontSize: 12, marginTop: 2, opacity: 0.85 },
-  lastBox: { marginTop: 20, backgroundColor: '#1E293B', padding: 12, borderRadius: 8 },
-  lastTitle: { color: '#F8FAFC', fontWeight: '600', marginBottom: 6 },
+  btnDescription: { color: '#E2D8DD', fontSize: 12, marginTop: 2, opacity: 0.85 },
+  lastBox: { marginTop: 20, backgroundColor: '#15101D', padding: 12, borderRadius: 8 },
+  lastTitle: { color: '#F7F4F2', fontWeight: '600', marginBottom: 6 },
   lastJson: { color: '#A5F3FC', fontFamily: 'monospace', fontSize: 11 },
 });

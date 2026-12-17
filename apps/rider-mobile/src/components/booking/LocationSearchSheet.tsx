@@ -188,7 +188,7 @@ export default function LocationSearchSheet({
               onPress={onClose}
               activeOpacity={0.7}
             >
-              <Ionicons name="arrow-back" size={20} color="#0F172A" />
+              <Ionicons name="arrow-back" size={20} color="#17121C" />
             </TouchableOpacity>
             <Text className="flex-1 ml-md text-heading3 text-text-primary">{t('loc.setLocations')}</Text>
           </View>
@@ -203,7 +203,7 @@ export default function LocationSearchSheet({
                 <TextInput
                   className="flex-1 text-body text-text-primary"
                   placeholder={t('loc.pickupLocation')}
-                  placeholderTextColor="#94A3B8"
+                  placeholderTextColor="#8C8294"
                   value={pickupText}
                   onChangeText={setPickupText}
                   onFocus={() => focusField('pickup')}
@@ -219,7 +219,7 @@ export default function LocationSearchSheet({
                 <TextInput
                   className="flex-1 text-body text-text-primary"
                   placeholder={t('home.whereTo')}
-                  placeholderTextColor="#94A3B8"
+                  placeholderTextColor="#8C8294"
                   value={destText}
                   onChangeText={setDestText}
                   onFocus={() => focusField('destination')}
@@ -237,7 +237,7 @@ export default function LocationSearchSheet({
                     <TextInput
                       className="flex-1 text-body text-text-primary"
                       placeholder={`Stop ${i + 1}`}
-                      placeholderTextColor="#94A3B8"
+                      placeholderTextColor="#8C8294"
                       value={text}
                       onChangeText={(v) => setStopTextAt(i, v)}
                       onFocus={() => focusField(`stop-${i}`)}
@@ -252,7 +252,7 @@ export default function LocationSearchSheet({
           <View className="flex-1 px-lg">
             {searching ? (
               <View className="items-center py-2xl">
-                <ActivityIndicator color="#0EA5E9" />
+                <ActivityIndicator color="#FB2576" />
                 <Text className="text-caption text-text-tertiary mt-md">{t('loc.searching')}</Text>
               </View>
             ) : showRecents ? (
@@ -266,7 +266,7 @@ export default function LocationSearchSheet({
                     activeOpacity={0.7}
                   >
                     <View className="w-9 h-9 rounded-full bg-surface-input items-center justify-center mr-md">
-                      <Ionicons name="time-outline" size={18} color="#0EA5E9" />
+                      <Ionicons name="time-outline" size={18} color="#FB2576" />
                     </View>
                     <Text className="flex-1 text-body text-text-primary" numberOfLines={1}>
                       {loc.address}
@@ -284,7 +284,7 @@ export default function LocationSearchSheet({
                     activeOpacity={0.7}
                   >
                     <View className="w-9 h-9 rounded-full bg-surface-input items-center justify-center mr-md">
-                      <Ionicons name="location-outline" size={18} color="#0EA5E9" />
+                      <Ionicons name="location-outline" size={18} color="#FB2576" />
                     </View>
                     <Text className="flex-1 text-body text-text-primary" numberOfLines={2}>
                       {loc.address}
@@ -294,14 +294,14 @@ export default function LocationSearchSheet({
               </View>
             ) : query.trim().length >= 2 ? (
               <View className="items-center py-2xl">
-                <Ionicons name="search-outline" size={32} color="#CBD5E1" />
+                <Ionicons name="search-outline" size={32} color="#C9BFC9" />
                 <Text className="text-bodySmall text-text-tertiary mt-md">
                   {t('loc.noPlaces')} “{query.trim()}”
                 </Text>
               </View>
             ) : (
               <View className="items-center py-2xl">
-                <Ionicons name="search-outline" size={32} color="#CBD5E1" />
+                <Ionicons name="search-outline" size={32} color="#C9BFC9" />
                 <Text className="text-bodySmall text-text-tertiary mt-md">
                   {t('loc.searchHint')}
                 </Text>

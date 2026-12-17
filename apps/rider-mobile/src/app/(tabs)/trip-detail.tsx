@@ -96,9 +96,9 @@ function statusLabel(status: string): string {
 }
 
 function statusColor(status: string): string {
-  if (status === 'COMPLETED') return '#10B981';
-  if (status.startsWith('CANCELLED') || status === 'NO_DRIVER_FOUND') return '#EF4444';
-  return '#F59E0B';
+  if (status === 'COMPLETED') return '#0E9F7B';
+  if (status.startsWith('CANCELLED') || status === 'NO_DRIVER_FOUND') return '#FF5A6E';
+  return '#FFB020';
 }
 
 /** Region that frames both endpoints (or the whole route if provided). */
@@ -176,7 +176,7 @@ export default function TripDetailScreen() {
   if (loading) {
     return (
       <View className="flex-1 items-center justify-center bg-surface-background">
-        <ActivityIndicator size="large" color="#0EA5E9" />
+        <ActivityIndicator size="large" color="#FB2576" />
       </View>
     );
   }
@@ -184,7 +184,7 @@ export default function TripDetailScreen() {
   if (notFound || !trip) {
     return (
       <View className="flex-1 items-center justify-center bg-surface-background px-lg">
-        <Ionicons name="alert-circle-outline" size={48} color="#94A3B8" />
+        <Ionicons name="alert-circle-outline" size={48} color="#8C8294" />
         <Text className="text-heading3 text-text-primary mt-md">{t('trip.notFound')}</Text>
         <TouchableOpacity
           className="bg-brand-primary rounded-lg px-xl py-md mt-lg"
@@ -236,7 +236,7 @@ export default function TripDetailScreen() {
       {/* Header */}
       <View className="flex-row items-center px-lg pt-14 pb-md bg-surface-card border-b border-border">
         <TouchableOpacity onPress={() => router.back()} className="mr-md">
-          <Ionicons name="arrow-back" size={24} color="#0F172A" />
+          <Ionicons name="arrow-back" size={24} color="#17121C" />
         </TouchableOpacity>
         <Text className="text-heading2 text-text-primary">{t('trip.detail')}</Text>
       </View>
@@ -252,15 +252,15 @@ export default function TripDetailScreen() {
             zoomEnabled={false}
           >
             {routeCoords.length >= 2 && (
-              <Polyline coordinates={routeCoords} strokeColor="#0EA5E9" strokeWidth={5} />
+              <Polyline coordinates={routeCoords} strokeColor="#FB2576" strokeWidth={5} />
             )}
             <Marker
               coordinate={{ latitude: trip.pickupLat, longitude: trip.pickupLng }}
-              pinColor="#0EA5E9"
+              pinColor="#FB2576"
             />
             <Marker
               coordinate={{ latitude: trip.destinationLat, longitude: trip.destinationLng }}
-              pinColor="#EF4444"
+              pinColor="#FF5A6E"
             />
           </MapView>
         </View>
@@ -275,7 +275,7 @@ export default function TripDetailScreen() {
               <View className="flex-1">
                 <Text className="text-button text-text-primary">{driverName}</Text>
                 <View className="flex-row items-center mt-xs">
-                  <Ionicons name="star" size={14} color="#F59E0B" />
+                  <Ionicons name="star" size={14} color="#FFB020" />
                   <Text className="text-caption text-text-secondary ml-xs">
                     {driverRating > 0 ? driverRating.toFixed(2) : '—'}
                   </Text>
@@ -348,7 +348,7 @@ export default function TripDetailScreen() {
                     key={s}
                     name={s <= (trip.riderRating ?? 0) ? 'star' : 'star-outline'}
                     size={14}
-                    color="#F59E0B"
+                    color="#FFB020"
                   />
                 ))}
               </View>

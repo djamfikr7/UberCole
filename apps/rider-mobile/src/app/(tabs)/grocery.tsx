@@ -108,7 +108,7 @@ export default function GroceryScreen() {
     return (
       <View className="flex-1 bg-brand-primary items-center justify-center p-lg">
         <View className="w-20 h-20 rounded-full bg-brand-secondary/20 items-center justify-center mb-lg">
-          <Ionicons name="basket" size={40} color="#10B981" />
+          <Ionicons name="basket" size={40} color="#0E9F7B" />
         </View>
         <Text className="text-heading1 text-text-inverse mb-sm">{t('order.created')}</Text>
         <Text className="text-body text-text-inverse/80 mb-md text-center">
@@ -139,11 +139,11 @@ export default function GroceryScreen() {
       <ScrollView className="flex-1 bg-surface-background" contentContainerStyle={{ padding: 16, paddingTop: 52, paddingBottom: 40 }}>
         <View className="flex-row items-center mb-md">
           <TouchableOpacity onPress={() => setSelectedMerchant(null)} className="mr-sm p-xs">
-            <Ionicons name="arrow-back" size={22} color="#0F172A" />
+            <Ionicons name="arrow-back" size={22} color="#17121C" />
           </TouchableOpacity>
           <Text className="text-heading2 text-text-primary flex-1">{selectedMerchant.name}</Text>
           <View className="flex-row items-center">
-            <Ionicons name="star" size={14} color="#F59E0B" />
+            <Ionicons name="star" size={14} color="#FFB020" />
             <Text className="text-bodySmall text-text-secondary ml-xs">{selectedMerchant.ratingAvg?.toFixed(1)}</Text>
           </View>
         </View>
@@ -196,7 +196,7 @@ export default function GroceryScreen() {
                   {qty > 0 && (
                     <>
                       <TouchableOpacity onPress={() => removeFromCart(item.id)} className="w-8 h-8 rounded-full bg-surface-input items-center justify-center">
-                        <Ionicons name="remove" size={16} color="#475569" />
+                        <Ionicons name="remove" size={16} color="#675D6D" />
                       </TouchableOpacity>
                       <Text className="text-body text-text-primary mx-sm">{qty}</Text>
                     </>
@@ -224,7 +224,7 @@ export default function GroceryScreen() {
             <TextInput
               className="bg-surface-input rounded-lg px-md py-sm text-body text-text-primary mb-sm"
               placeholder={t('trip.destination')}
-              placeholderTextColor="#94A3B8"
+              placeholderTextColor="#8C8294"
               value={dropoffAddress}
               onChangeText={setDropoffAddress}
             />
@@ -254,7 +254,7 @@ export default function GroceryScreen() {
       <Text className="text-heading2 text-text-primary mb-md">{t('grocery.title')}</Text>
       {error !== null && <Text className="text-bodySmall text-brand-danger mb-md">{error}</Text>}
       {merchantsQuery.isLoading ? (
-        <ActivityIndicator className="mt-xl" color="#0EA5E9" />
+        <ActivityIndicator className="mt-xl" color="#FB2576" />
       ) : (merchantsQuery.data ?? []).length === 0 ? (
         <Text className="text-bodySmall text-text-tertiary text-center mt-xl">{t('common.notAvailable')}</Text>
       ) : (
@@ -265,17 +265,17 @@ export default function GroceryScreen() {
             onPress={() => void openMerchant(m)}
           >
             <View className="w-12 h-12 rounded-full bg-brand-secondary/15 items-center justify-center mr-md">
-              <Ionicons name="basket-outline" size={22} color="#10B981" />
+              <Ionicons name="basket-outline" size={22} color="#0E9F7B" />
             </View>
             <View className="flex-1">
               <Text className="text-body text-text-primary">{m.name}</Text>
               <View className="flex-row items-center mt-xs">
-                <Ionicons name="star" size={12} color="#F59E0B" />
+                <Ionicons name="star" size={12} color="#FFB020" />
                 <Text className="text-caption text-text-secondary ml-xs">{m.ratingAvg?.toFixed(1)}</Text>
                 <Text className="text-caption text-text-tertiary ml-md">{m.items?.length ?? 0} {t('merchant.menu')}</Text>
               </View>
             </View>
-            <Ionicons name="chevron-forward" size={16} color="#94A3B8" />
+            <Ionicons name="chevron-forward" size={16} color="#8C8294" />
           </TouchableOpacity>
         ))
       )}

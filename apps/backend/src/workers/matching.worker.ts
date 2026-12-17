@@ -140,7 +140,11 @@ export function startMatchingWorker(io: SocketIOServer, prisma: PrismaClient, re
           fareEstimate: true,
           distanceMeters: true,
           pickupAddress: true,
+          pickupLat: true,
+          pickupLng: true,
           destinationAddress: true,
+          destinationLat: true,
+          destinationLng: true,
           vehicleType: true,
           paymentMethod: true,
         },
@@ -210,7 +214,11 @@ async function offerTripToDriver(
     fareEstimate: unknown;
     distanceMeters: number | null;
     pickupAddress: string;
+    pickupLat: number;
+    pickupLng: number;
     destinationAddress: string;
+    destinationLat: number;
+    destinationLng: number;
     vehicleType: string;
     paymentMethod: string;
   } | null,
@@ -254,7 +262,11 @@ async function offerTripToDriver(
         fare: tripDetails?.fareEstimate,
         distanceMeters: tripDetails?.distanceMeters,
         pickupAddress: tripDetails?.pickupAddress,
+        pickupLat: tripDetails?.pickupLat,
+        pickupLng: tripDetails?.pickupLng,
         destinationAddress: tripDetails?.destinationAddress,
+        destinationLat: tripDetails?.destinationLat,
+        destinationLng: tripDetails?.destinationLng,
         vehicleType: tripDetails?.vehicleType,
         paymentMethod: tripDetails?.paymentMethod,
       });

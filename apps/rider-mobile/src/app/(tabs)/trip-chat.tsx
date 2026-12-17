@@ -327,7 +327,7 @@ export default function TripChatScreen() {
       {/* Header */}
       <View className="flex-row items-center px-md py-sm border-b border-border bg-surface-card">
         <TouchableOpacity onPress={() => router.back()} className="mr-sm p-xs">
-          <Ionicons name="arrow-back" size={22} color="#0F172A" />
+          <Ionicons name="arrow-back" size={22} color="#17121C" />
         </TouchableOpacity>
         <View className="flex-1">
           <Text className="text-heading3 text-text-primary">{t('chat.title')}</Text>
@@ -336,10 +336,10 @@ export default function TripChatScreen() {
           </Text>
         </View>
         <TouchableOpacity onPress={runAssist} className="p-sm" disabled={assistBusy}>
-          <Ionicons name="sparkles-outline" size={22} color="#8B5CF6" />
+          <Ionicons name="sparkles-outline" size={22} color="#770653" />
         </TouchableOpacity>
         <TouchableOpacity onPress={triggerSos} className="p-sm">
-          <Ionicons name="warning-outline" size={22} color="#EF4444" />
+          <Ionicons name="warning-outline" size={22} color="#FF5A6E" />
         </TouchableOpacity>
       </View>
 
@@ -356,7 +356,7 @@ export default function TripChatScreen() {
           <Ionicons
             name={callPhase === 'ACTIVE' ? 'call' : callPhase === 'RINGING' ? 'call-outline' : 'call'}
             size={18}
-            color={callPhase === 'ENDED' ? '#64748B' : '#0EA5E9'}
+            color={callPhase === 'ENDED' ? '#64748B' : '#FB2576'}
           />
           <Text className="flex-1 text-bodySmall text-text-primary ml-sm">
             {callPhase === 'RINGING' && t('call.ringing')}
@@ -382,7 +382,7 @@ export default function TripChatScreen() {
               >
                 <View className="flex-row items-center">
                   {recordingVoice && <View className="w-2 h-2 rounded-full bg-brand-danger mr-xs" />}
-                  <Ionicons name={recordingVoice ? 'stop' : 'mic-outline'} size={14} color={recordingVoice ? '#EF4444' : '#0EA5E9'} />
+                  <Ionicons name={recordingVoice ? 'stop' : 'mic-outline'} size={14} color={recordingVoice ? '#FF5A6E' : '#FB2576'} />
                   <Text className={`text-button text-xs ml-xs ${recordingVoice ? 'text-brand-danger' : 'text-text-primary'}`}>
                     {recordingVoice ? t('call.recording') : t('call.record')}
                   </Text>
@@ -442,7 +442,7 @@ export default function TripChatScreen() {
         onContentSizeChange={() => scrollRef.current?.scrollToEnd({ animated: true })}
       >
         {loading ? (
-          <ActivityIndicator className="mt-xl" color="#0EA5E9" />
+          <ActivityIndicator className="mt-xl" color="#FB2576" />
         ) : messages.length === 0 ? (
           <Text className="text-bodySmall text-text-tertiary text-center mt-xl">{t('chat.empty')}</Text>
         ) : (
@@ -470,7 +470,7 @@ export default function TripChatScreen() {
         <TextInput
           className="flex-1 bg-surface-input rounded-full px-md py-sm text-body text-text-primary"
           placeholder={t('chat.message')}
-          placeholderTextColor="#94A3B8"
+          placeholderTextColor="#8C8294"
           value={draft}
           onChangeText={setDraft}
           onSubmitEditing={() => void sendMessage()}

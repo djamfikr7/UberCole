@@ -28,6 +28,7 @@ import type { LatLng, Region } from 'react-native-maps';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useI18n, formatCurrency, getLocale } from '@ubercole/shared';
+import { MapControls } from '@ubercole/ui/maps/controls';
 import { io, type Socket } from 'socket.io-client';
 import * as SecureStore from 'expo-secure-store';
 import { useTripStore } from '../../store/trip-store';
@@ -236,6 +237,9 @@ export default function TripTrackingScreen() {
   const [tripStops, setTripStops] = useState<BackendTripStop[]>([]);
   const [confirmingCancel, setConfirmingCancel] = useState(false);
   const [cancelling, setCancelling] = useState(false);
+
+  // Imperative map handle: recenter on the driver / pickup and zoom.
+  const mapRef = useRef<MapView>(null);
 
   // Set when we intentionally navigate away (finishTrip / goSummary). Prevents
   // the bounce-home effect below from racing the target navigation: clearTrip()
@@ -475,6 +479,54 @@ export default function TripTrackingScreen() {
   const arrivedElapsed = useElapsedSeconds(isArrived);
   const inProgressElapsed = useElapsedSeconds(isInProgress);
 
+  // ── Traffic-aware driver → pickup ETA ─────────────────────────────────
+  // The straight-line estimate is only a fallback: when the driver has a
+  // live position, ask the routing engine for the real duration and refresh
+  // it only after 200 m of movement or 15 s.
+  const [driverLegEtaSec, setDriverLegEtaSec] = useState<number | null>(null);
+  const driverLoc = currentTrip?.driver?.location;
+  const etaFetchRef = useRef<{ at: number; lat: number; lng: number } | null>(null);
+  useEffect(() => {
+    if (!isEnRoute || !driverLoc || !pickup) {
+      setDriverLegEtaSec(null);
+      return;
+    }
+    const last = etaFetchRef.current;
+    const moved = last
+      ? haversineMeters(last.lat, last.lng, driverLoc.latitude, driverLoc.longitude)
+      : Infinity;
+    if (last && Date.now() - last.at < 15000 && moved < 200) return;
+    etaFetchRef.current = {
+      at: Date.now(),
+      lat: driverLoc.latitude,
+      lng: driverLoc.longitude,
+    };
+    let cancelled = false;
+    apiRequest<{ durationSeconds?: number }>('/maps/route', {
+      method: 'POST',
+      body: {
+        fromLat: driverLoc.latitude,
+        fromLon: driverLoc.longitude,
+        toLat: pickup.latitude,
+        toLon: pickup.longitude,
+      },
+    })
+      .then((res) => {
+        if (cancelled) return;
+        const duration = res.ok ? Number(res.data.durationSeconds) : NaN;
+        if (Number.isFinite(duration) && duration > 0) {
+          setDriverLegEtaSec(Math.round(duration));
+        }
+      })
+      .catch(() => {
+        /* keep the straight-line fallback */
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isEnRoute, driverLoc?.latitude, driverLoc?.longitude, pickup?.latitude, pickup?.longitude]);
+
   // --- Auto-navigate to trip-summary + rating on completion ---
   // After a brief delay (so the rider sees the completion banner), hand off to
   // the summary screen where the rating prompt lives (R-012 / R-013).
@@ -500,6 +552,8 @@ export default function TripTrackingScreen() {
   // known (socket/REST), ~25 km/h urban speed; otherwise the simulated
   // countdown fallback (2026-09-04).
   const driverEtaSec = (() => {
+    // Routed ETA (traffic-aware) wins while the driver is en route.
+    if (driverLegEtaSec !== null && driverLegEtaSec > 0) return driverLegEtaSec;
     const dl = driver?.location;
     if (dl && pickup) {
       const meters = haversineMeters(dl.latitude, dl.longitude, pickup.latitude, pickup.longitude);
@@ -509,6 +563,16 @@ export default function TripTrackingScreen() {
   })();
   const tripEtaSec = Math.max(0, estimatedDuration - inProgressElapsed);
   const tripProgress = Math.min(1, inProgressElapsed / estimatedDuration);
+
+  // Recenter on the live driver while en route, else the pickup pin.
+  const recenterMap = () => {
+    const dl = driver?.location;
+    const target = dl ?? { latitude: pickup.latitude, longitude: pickup.longitude };
+    mapRef.current?.animateToRegion(
+      { ...target, latitudeDelta: 0.02, longitudeDelta: 0.02 },
+      500,
+    );
+  };
 
   const mapRegion =
     routeCoords.length >= 2
@@ -580,21 +644,26 @@ export default function TripTrackingScreen() {
     <View className="flex-1 bg-surface-background">
       {/* --- Map --- */}
       <View className="flex-1">
-        <MapView style={StyleSheet.absoluteFillObject} provider={PROVIDER_DEFAULT} region={mapRegion}>
+        <MapView
+          ref={mapRef}
+          style={StyleSheet.absoluteFillObject}
+          provider={PROVIDER_DEFAULT}
+          region={mapRegion}
+        >
           <Marker
             coordinate={{ latitude: pickup.latitude, longitude: pickup.longitude }}
             title="Pickup"
-            pinColor="#0EA5E9"
+            pinColor="#FB2576"
           />
           {dropoff && (
             <Marker
               coordinate={{ latitude: dropoff.latitude, longitude: dropoff.longitude }}
               title="Destination"
-              pinColor="#EF4444"
+              pinColor="#FF5A6E"
             />
           )}
           {routeCoords.length >= 2 && (
-            <Polyline coordinates={routeCoords} strokeColor="#0EA5E9" strokeWidth={5} />
+            <Polyline coordinates={routeCoords} strokeColor="#FB2576" strokeWidth={5} />
           )}
           {/* Driver live location marker (real-time via Socket.IO) */}
           {driver?.location && (
@@ -602,24 +671,27 @@ export default function TripTrackingScreen() {
               coordinate={{ latitude: driver.location.latitude, longitude: driver.location.longitude }}
               title={driver.fullName}
               description="Your driver"
-              pinColor="#10B981"
+              pinColor="#0E9F7B"
             />
           )}
           {status === 'searching' && (
             <>
               <Polyline
                 coordinates={circleAround(pickup.latitude, pickup.longitude, 160)}
-                strokeColor="#EF4444"
+                strokeColor="#FF5A6E"
                 strokeWidth={2}
               />
               <Polyline
                 coordinates={circleAround(pickup.latitude, pickup.longitude, 320)}
-                strokeColor="#EF4444"
+                strokeColor="#FF5A6E"
                 strokeWidth={2}
               />
             </>
           )}
         </MapView>
+
+        {/* Map tools: recenter on the driver / pickup + zoom. */}
+        <MapControls mapRef={mapRef} onLocate={recenterMap} bottom={16} inset={16} />
 
         {/* --- Floating status header --- */}
         {!isTerminal && (
@@ -706,7 +778,7 @@ export default function TripTrackingScreen() {
         {status === 'completed' && (
           <TerminalSheet
             icon="checkmark-circle"
-            iconColor="#10B981"
+            iconColor="#0E9F7B"
             title={t('trip.completed')}
             subtitle={dropoff?.address ?? t('trip.arrived')}
             fareTotal={fareTotal}
@@ -718,7 +790,7 @@ export default function TripTrackingScreen() {
         {status === 'cancelled' && (
           <TerminalSheet
             icon="close-circle"
-            iconColor="#EF4444"
+            iconColor="#FF5A6E"
             title="Trip cancelled"
             subtitle="No charge was made. Request a new ride whenever you're ready."
             fareTotal={null}
@@ -730,7 +802,7 @@ export default function TripTrackingScreen() {
         {status === 'no_driver_found' && (
           <TerminalSheet
             icon="search"
-            iconColor="#F59E0B"
+            iconColor="#FFB020"
             title={t('error.NO_DRIVER_FOUND')}
             subtitle={t('driver.noDriversNearby')}
             fareTotal={null}
@@ -763,7 +835,7 @@ function StatusHeader({ status, driverEtaSec, arrivedElapsed, tripEtaSec, tripPr
   if (status === 'searching' && scheduledFor != null) {
     return (
       <View className="bg-surface-card rounded-full px-lg py-md flex-row items-center justify-center shadow-map border border-border">
-        <Ionicons name="time-outline" size={18} color="#0EA5E9" style={{ marginRight: 8 }} />
+        <Ionicons name="time-outline" size={18} color="#FB2576" style={{ marginRight: 8 }} />
         <Text className="text-button text-text-primary">Scheduled · {formatScheduled(scheduledFor)}</Text>
       </View>
     );
@@ -771,7 +843,7 @@ function StatusHeader({ status, driverEtaSec, arrivedElapsed, tripEtaSec, tripPr
   if (status === 'searching') {
     return (
       <View className="bg-surface-card rounded-full px-lg py-md flex-row items-center justify-center shadow-map border border-border">
-        <ActivityIndicator color="#0EA5E9" style={{ marginRight: 8 }} />
+        <ActivityIndicator color="#FB2576" style={{ marginRight: 8 }} />
         <Text className="text-button text-text-primary">{t('driver.finding')}</Text>
       </View>
     );
@@ -780,7 +852,7 @@ function StatusHeader({ status, driverEtaSec, arrivedElapsed, tripEtaSec, tripPr
   if (status === 'driver_matched' || status === 'driver_arriving') {
     return (
       <View className="bg-surface-card rounded-full px-lg py-md flex-row items-center justify-center shadow-map border border-border">
-        <Ionicons name="car" size={18} color="#0EA5E9" style={{ marginRight: 8 }} />
+        <Ionicons name="car" size={18} color="#FB2576" style={{ marginRight: 8 }} />
         <Text className="text-button text-text-primary">{t('driver.enRoute')} · {fmtMin(driverEtaSec)}</Text>
       </View>
     );
@@ -799,9 +871,9 @@ function StatusHeader({ status, driverEtaSec, arrivedElapsed, tripEtaSec, tripPr
     return (
       <View className="bg-surface-dark-card rounded-xl px-lg py-md shadow-map">
         <View className="flex-row items-center justify-between">
-          <Text className="text-button text-text-inverse">{t('trip.eta')} {fmtMin(tripEtaSec)}</Text>
+          <Text className="text-button text-white">{t('trip.eta')} {fmtMin(tripEtaSec)}</Text>
           <View className="flex-row items-center">
-            <Ionicons name="shield-checkmark" size={16} color="#10B981" style={{ marginRight: 4 }} />
+            <Ionicons name="shield-checkmark" size={16} color="#0E9F7B" style={{ marginRight: 4 }} />
             <Text className="text-caption text-brand-secondary">{t('safety.active')}</Text>
           </View>
         </View>
@@ -894,7 +966,7 @@ function SearchingSheet({ scheduledFor, ...props }: SearchingSheetProps) {
       </Text>
       {scheduledFor && (
         <View className="flex-row items-center bg-brand-primary/10 rounded-lg px-md py-sm mb-lg">
-          <Ionicons name="time-outline" size={16} color="#0EA5E9" style={{ marginRight: 8 }} />
+          <Ionicons name="time-outline" size={16} color="#FB2576" style={{ marginRight: 8 }} />
           <Text className="text-bodySmall text-brand-primary">
             Scheduled · {formatScheduled(scheduledFor)}
           </Text>
@@ -943,7 +1015,7 @@ function DriverSheet({ driver, etaLabel, note, onCall, onMessage, arrived, ...ca
           <View className="flex-1">
             <Text className="text-heading3 text-text-primary">{driver?.fullName ?? 'Finding driver…'}</Text>
             <View className="flex-row items-center mt-xs">
-              <Ionicons name="star" size={14} color="#F59E0B" style={{ marginRight: 4 }} />
+              <Ionicons name="star" size={14} color="#FFB020" style={{ marginRight: 4 }} />
               <Text className="text-bodySmall text-text-secondary">
                 {driver ? driver.rating.toFixed(1) : '—'}
               </Text>
@@ -961,7 +1033,7 @@ function DriverSheet({ driver, etaLabel, note, onCall, onMessage, arrived, ...ca
             )}
           </View>
           <View className="items-center">
-            <Ionicons name="shield-checkmark" size={22} color="#10B981" />
+            <Ionicons name="shield-checkmark" size={22} color="#0E9F7B" />
             <Text className="text-overline text-brand-secondary mt-xs">{t('driver.verified')}</Text>
           </View>
         </View>
@@ -1049,7 +1121,7 @@ function InProgressSheet({
               <Ionicons
                 name={s.arrivedAt ? 'checkmark-circle' : 'ellipse-outline'}
                 size={12}
-                color={s.arrivedAt ? '#10B981' : '#F59E0B'}
+                color={s.arrivedAt ? '#0E9F7B' : '#FFB020'}
                 style={{ marginRight: 12 }}
               />
               <Text
@@ -1091,14 +1163,14 @@ function InProgressSheet({
           onPress={onCall}
           activeOpacity={0.8}
         >
-          <Ionicons name="call" size={18} color="#0F172A" />
+          <Ionicons name="call" size={18} color="#17121C" />
         </TouchableOpacity>
         <TouchableOpacity
           className="w-10 h-10 rounded-full bg-surface-input items-center justify-center"
           onPress={onMessage}
           activeOpacity={0.8}
         >
-          <Ionicons name="chatbubble-outline" size={18} color="#0F172A" />
+          <Ionicons name="chatbubble-outline" size={18} color="#17121C" />
         </TouchableOpacity>
       </View>
 

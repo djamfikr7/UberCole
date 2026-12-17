@@ -124,7 +124,7 @@ export default function SharedRidesScreen() {
       <View className="bg-surface-card rounded-xl p-lg mb-lg border border-border">
         <Text className="text-heading3 text-text-primary mb-md">{t('shared.findRide')}</Text>
         {citiesQuery.isLoading ? (
-          <ActivityIndicator size="small" color="#0EA5E9" />
+          <ActivityIndicator size="small" color="#FB2576" />
         ) : (
           <>
             <View className="flex-row gap-sm mb-md">
@@ -160,14 +160,14 @@ export default function SharedRidesScreen() {
           <TextInput
             className="flex-1 bg-surface-input rounded-lg px-md py-lg text-body text-text-primary"
             placeholder="Date (YYYY-MM-DD)"
-            placeholderTextColor="#94A3B8"
+            placeholderTextColor="#8C8294"
             value={date}
             onChangeText={setDate}
           />
           <TextInput
             className="w-20 bg-surface-input rounded-lg px-md py-lg text-body text-text-primary"
             placeholder="Seats"
-            placeholderTextColor="#94A3B8"
+            placeholderTextColor="#8C8294"
             keyboardType="number-pad"
             value={seats}
             onChangeText={setSeats}
@@ -183,7 +183,7 @@ export default function SharedRidesScreen() {
         <View className="mb-lg">
           <Text className="text-heading3 text-text-inverse mb-md">{t('shared.departures')}</Text>
           {ridesQuery.isFetching && !ridesQuery.data ? (
-            <ActivityIndicator size="small" color="#0EA5E9" />
+            <ActivityIndicator size="small" color="#FB2576" />
           ) : (ridesQuery.data ?? []).length === 0 ? (
             <Text className="text-body text-text-inverse/70">{t('shared.noDepartures')}</Text>
           ) : (

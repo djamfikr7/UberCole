@@ -68,10 +68,10 @@ export default function DriverQuestsScreen() {
       )}
 
       {isLoading ? (
-        <ActivityIndicator size="large" color="#0EA5E9" className="mt-10" />
+        <ActivityIndicator size="large" color="#FB2576" className="mt-10" />
       ) : quests.length === 0 ? (
         <View className="items-center py-16">
-          <Ionicons name="trophy-outline" size={40} color="#94A3B8" />
+          <Ionicons name="trophy-outline" size={40} color="#8C8294" />
           <Text className="text-slate-400 mt-3">{t('quests.noActive')}</Text>
         </View>
       ) : (

@@ -26,6 +26,7 @@ import React, {
   createContext,
   useContext,
   useEffect,
+  useImperativeHandle,
   useMemo,
   useRef,
   useState,
@@ -134,6 +135,8 @@ const CAMERA_MAX_ZOOM = 17;
 
 interface MapContextValue {
   map: maplibregl.Map | null;
+  /** Bubbles a marker tap to the MapView's onMarkerPress (RN maps semantics). */
+  onMarkerPress?: (event: unknown) => void;
 }
 
 const MapContext = createContext<MapContextValue>({ map: null });
@@ -150,21 +153,65 @@ type MapViewProps = {
   provider?: string;
   showsUserLocation?: boolean;
   showsMyLocationButton?: boolean;
+  showsCompass?: boolean;
+  showsZoomControls?: boolean;
+  onPress?: (event: { nativeEvent: { coordinate: LatLng } }) => void;
+  onLongPress?: (event: { nativeEvent: { coordinate: LatLng } }) => void;
+  onMarkerPress?: (event: unknown) => void;
+  onMapReady?: () => void;
   onRegionChange?: (region: Region) => void;
   onRegionChangeComplete?: (region: Region) => void;
   [key: string]: any;
 };
 
-export function MapView(props: MapViewProps) {
-  const { children, style, region, initialRegion } = props;
+/** Current visible area of a maplibre map as a react-native-maps Region. */
+function regionFromMap(map: maplibregl.Map): Region {
+  const bounds = map.getBounds();
+  const sw = bounds.getSouthWest();
+  const ne = bounds.getNorthEast();
+  return {
+    latitude: (ne.lat + sw.lat) / 2,
+    longitude: (ne.lng + sw.lng) / 2,
+    latitudeDelta: Math.abs(ne.lat - sw.lat),
+    longitudeDelta: Math.abs(ne.lng - sw.lng),
+  };
+}
+
+/** Imperative API exposed through the MapView ref (react-native-maps shape). */
+export interface MapViewHandle {
+  animateToRegion: (region: Region, durationMs?: number) => void;
+  animateCamera: (camera: { center?: LatLng; zoom?: number }, options?: { duration?: number }) => void;
+  fitToCoordinates: (
+    coordinates: LatLng[],
+    options?: { edgePadding?: { top: number; right: number; bottom: number; left: number }; animated?: boolean },
+  ) => void;
+  getCamera: () => { center: LatLng; zoom: number } | null;
+}
+
+export const MapView = React.forwardRef(function MapView(
+  props: MapViewProps,
+  ref: React.ForwardedRef<MapViewHandle>,
+) {
+  const { children, style, region, initialRegion, showsUserLocation } = props;
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [map, setMap] = useState<maplibregl.Map | null>(null);
   const [webglFailed, setWebglFailed] = useState(false);
-  // Latest onPress, kept in a ref so the once-run init effect never freezes a
-  // stale handler (the handler closes over component state).
+
+  // Latest handlers in refs: the once-run init effect must never freeze a
+  // stale closure over component state.
   const onPressRef = useRef(props.onPress);
+  const onLongPressRef = useRef(props.onLongPress);
+  const onMarkerPressRef = useRef(props.onMarkerPress);
+  const onMapReadyRef = useRef(props.onMapReady);
+  const onRegionChangeRef = useRef(props.onRegionChange);
+  const onRegionChangeCompleteRef = useRef(props.onRegionChangeComplete);
   onPressRef.current = props.onPress;
+  onLongPressRef.current = props.onLongPress;
+  onMarkerPressRef.current = props.onMarkerPress;
+  onMapReadyRef.current = props.onMapReady;
+  onRegionChangeRef.current = props.onRegionChange;
+  onRegionChangeCompleteRef.current = props.onRegionChangeComplete;
 
   // Keep latest regions in refs so the (once-run) init effect and the
   // signature-driven camera effect always read current values.
@@ -212,6 +259,19 @@ export function MapView(props: MapViewProps) {
     // can inspect source/layer state without touching the bundle.
     (containerRef.current as unknown as { __maplibreMap?: maplibregl.Map }).__maplibreMap = m;
 
+    // Compass + zoom controls (react-native-maps' showsCompass / our
+    // showsZoomControls extension). Placed top-right, below any app header.
+    if (props.showsCompass || props.showsZoomControls) {
+      m.addControl(
+        new maplibregl.NavigationControl({
+          showCompass: props.showsCompass !== false,
+          showZoom: props.showsZoomControls !== false,
+          visualizePitch: false,
+        }),
+        'top-right',
+      );
+    }
+
     // Keep the canvas sized to the container (tab switches / layout shifts).
     let ro: ResizeObserver | undefined;
     if (typeof ResizeObserver !== 'undefined') {
@@ -226,15 +286,109 @@ export function MapView(props: MapViewProps) {
         onPressRef.current({ nativeEvent: { coordinate: { latitude: e.lngLat.lat, longitude: e.lngLat.lng } } } as any);
       }
     };
+    // Right-click / two-finger tap → onLongPress (the closest web equivalent).
+    const onMapLongPress = (e: maplibregl.MapMouseEvent | maplibregl.MapTouchEvent) => {
+      onLongPressRef.current?.({
+        nativeEvent: { coordinate: { latitude: e.lngLat.lat, longitude: e.lngLat.lng } },
+      });
+    };
+    // Pan/zoom → onRegionChange (during) and onRegionChangeComplete (settled).
+    const onMapMove = () => onRegionChangeRef.current?.(regionFromMap(m));
+    const onMapMoveEnd = () => onRegionChangeCompleteRef.current?.(regionFromMap(m));
+    const onMapLoad = () => onMapReadyRef.current?.();
+
     m.on('click', onMapClick);
+    m.on('contextmenu', onMapLongPress as any);
+    m.on('move', onMapMove);
+    m.on('moveend', onMapMoveEnd);
+    m.on('load', onMapLoad);
+    if (m.loaded()) onMapLoad();
 
     return () => {
       ro?.disconnect();
       m.off('click', onMapClick);
+      m.off('contextmenu', onMapLongPress as any);
+      m.off('move', onMapMove);
+      m.off('moveend', onMapMoveEnd);
+      m.off('load', onMapLoad);
       m.remove();
       setMap(null);
     };
   }, []);
+
+  // ── showsUserLocation: blue dot following the browser's geolocation ────
+  useEffect(() => {
+    if (!map || !showsUserLocation || typeof navigator === 'undefined' || !navigator.geolocation) return;
+
+    const el = document.createElement('div');
+    el.style.cssText =
+      'width:16px;height:16px;border-radius:50%;background:#2563EB;border:2px solid #fff;box-shadow:0 0 0 4px rgba(37,99,235,.25)';
+
+    let dot: maplibregl.Marker | null = null;
+    const watchId = navigator.geolocation.watchPosition(
+      (position) => {
+        const lngLat: [number, number] = [position.coords.longitude, position.coords.latitude];
+        if (!dot) {
+          dot = new maplibregl.Marker({ element: el }).setLngLat(lngLat).addTo(map);
+        } else {
+          dot.setLngLat(lngLat);
+        }
+      },
+      // Permission denied / unavailable: no dot, no crash.
+      () => undefined,
+      { enableHighAccuracy: true, maximumAge: 5000, timeout: 10000 },
+    );
+
+    return () => {
+      navigator.geolocation.clearWatch(watchId);
+      dot?.remove();
+    };
+  }, [map, showsUserLocation]);
+
+  // ── Imperative API on the ref (react-native-maps shape) ────────────────
+  useImperativeHandle(
+    ref,
+    () => ({
+      animateToRegion: (target: Region, durationMs = 600) => {
+        map?.fitBounds(regionToBounds(target), {
+          padding: CAMERA_PADDING,
+          maxZoom: CAMERA_MAX_ZOOM,
+          duration: durationMs,
+        });
+      },
+      animateCamera: (camera, options) => {
+        map?.easeTo({
+          ...(camera.center
+            ? { center: [camera.center.longitude, camera.center.latitude] as [number, number] }
+            : {}),
+          ...(camera.zoom !== undefined ? { zoom: camera.zoom } : {}),
+          duration: options?.duration ?? 500,
+        });
+      },
+      fitToCoordinates: (coordinates, options) => {
+        if (!map || coordinates.length === 0) return;
+        const lngs = coordinates.map((c) => c.longitude);
+        const lats = coordinates.map((c) => c.latitude);
+        map.fitBounds(
+          [
+            [Math.min(...lngs), Math.min(...lats)],
+            [Math.max(...lngs), Math.max(...lats)],
+          ],
+          {
+            padding: options?.edgePadding ?? CAMERA_PADDING,
+            maxZoom: CAMERA_MAX_ZOOM,
+            duration: options?.animated === false ? 0 : 600,
+          },
+        );
+      },
+      getCamera: () => {
+        if (!map) return null;
+        const center = map.getCenter();
+        return { center: { latitude: center.lat, longitude: center.lng }, zoom: map.getZoom() };
+      },
+    }),
+    [map],
+  );
 
   // ── Follow the controlled `region` prop ────────────────────────────────
   // Depend on a value signature (not object identity) so re-renders that
@@ -258,7 +412,10 @@ export function MapView(props: MapViewProps) {
     }
   }, [map, regionSig]);
 
-  const contextValue = useMemo(() => ({ map }), [map]);
+  const contextValue = useMemo(
+    () => ({ map, onMarkerPress: (event: unknown) => onMarkerPressRef.current?.(event) }),
+    [map],
+  );
 
   // Flatten the RN style so absoluteFillObject (etc.) lands on the container
   // div, then guarantee it fills + clips regardless of what was passed.
@@ -282,12 +439,52 @@ export function MapView(props: MapViewProps) {
     );
   }
 
+  const locateMe = () => {
+    if (!map || typeof navigator === 'undefined' || !navigator.geolocation) return;
+    navigator.geolocation.getCurrentPosition(
+      (position) => {
+        map.flyTo({
+          center: [position.coords.longitude, position.coords.latitude],
+          zoom: Math.max(map.getZoom(), 15),
+          duration: 800,
+        });
+      },
+      () => undefined,
+      { enableHighAccuracy: true, timeout: 8000, maximumAge: 5000 },
+    );
+  };
+
   return (
-    <div ref={containerRef} style={containerStyle}>
+    <div style={containerStyle}>
+      <div ref={containerRef} style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }} />
+      {props.showsMyLocationButton ? (
+        <button
+          type="button"
+          aria-label="My location"
+          title="My location"
+          onClick={locateMe}
+          style={{
+            position: 'absolute',
+            right: 16,
+            bottom: 16,
+            zIndex: 5,
+            width: 44,
+            height: 44,
+            borderRadius: 22,
+            border: '1px solid rgba(23,18,28,0.12)',
+            background: '#fff',
+            boxShadow: '0 3px 10px rgba(0,0,0,0.18)',
+            fontSize: 20,
+            cursor: 'pointer',
+          }}
+        >
+          ◎
+        </button>
+      ) : null}
       <MapContext.Provider value={contextValue}>{children}</MapContext.Provider>
     </div>
   );
-}
+});
 
 // ---------------------------------------------------------------------------
 // Marker
@@ -298,19 +495,26 @@ type MarkerProps = {
   title?: string;
   description?: string;
   pinColor?: string;
+  identifier?: string;
+  draggable?: boolean;
+  rotation?: number;
   onPress?: (event?: unknown) => void;
+  onDragEnd?: (event?: unknown) => void;
   children?: React.ReactNode;
   [key: string]: any;
 };
 
 export function Marker(props: MarkerProps) {
-  const { map } = useContext(MapContext);
-  const { coordinate, pinColor } = props;
+  const { map, onMarkerPress } = useContext(MapContext);
+  const { coordinate, pinColor, title, description, identifier, draggable, rotation } = props;
   const markerRef = useRef<maplibregl.Marker | null>(null);
-  // Latest onPress in a ref — the marker effect re-runs on coordinate/color
+  const popupRef = useRef<maplibregl.Popup | null>(null);
+  // Latest handlers in refs — the marker effect re-runs on coordinate/color
   // changes but must always fire the CURRENT handler.
   const onPressRef = useRef(props.onPress);
   onPressRef.current = props.onPress;
+  const onDragEndRef = useRef(props.onDragEnd);
+  onDragEndRef.current = props.onDragEnd;
 
   const lat = coordinate?.latitude;
   const lng = coordinate?.longitude;
@@ -321,33 +525,77 @@ export function Marker(props: MarkerProps) {
       markerRef.current.remove();
       markerRef.current = null;
     }
+    popupRef.current?.remove();
+    popupRef.current = null;
     if (!map || lat === undefined || lng === undefined) return;
 
-    markerRef.current = new maplibregl.Marker({ color: pinColor ?? '#0EA5E9' })
+    markerRef.current = new maplibregl.Marker({
+      color: pinColor ?? '#0EA5E9',
+      draggable: draggable ?? false,
+    })
       .setLngLat([lng, lat])
       .addTo(map);
 
-    // Marker tap → onPress (react-native-maps semantics; bubbles from the
-    // marker's DOM element).
-    const handlePress = () => {
-      if (typeof onPressRef.current === 'function') {
-        onPressRef.current({ nativeEvent: { coordinate: { latitude: lat, longitude: lng } } } as any);
-      }
-    };
-    if (typeof handlePress === 'function') {
-      const el = markerRef.current.getElement();
-      el.style.cursor = 'pointer';
-      el.addEventListener('click', (e) => {
-        e.stopPropagation();
-        handlePress();
+    const el = markerRef.current.getElement();
+    // Stable hook for tests / automation.
+    if (identifier) el.dataset.rnmMarker = identifier;
+
+    if (draggable) {
+      markerRef.current.on('dragend', () => {
+        const pos = markerRef.current?.getLngLat();
+        if (!pos) return;
+        onDragEndRef.current?.({
+          nativeEvent: {
+            coordinate: { latitude: pos.lat, longitude: pos.lng },
+            id: identifier,
+          },
+        });
       });
     }
 
+    if (typeof rotation === 'number') markerRef.current.setRotation(rotation);
+
+    // Marker tap → onPress (react-native-maps semantics; bubbles from the
+    // marker's DOM element) and the MapView-level onMarkerPress.
+    const handlePress = () => {
+      const event = { nativeEvent: { coordinate: { latitude: lat, longitude: lng }, id: identifier } };
+      if (typeof onPressRef.current === 'function') onPressRef.current(event as any);
+      onMarkerPress?.(event);
+      // Native shows a callout for title/description; mirror it with a popup.
+      if (title || description) {
+        popupRef.current?.remove();
+        const content = document.createElement('div');
+        content.style.cssText = 'font:12px/1.4 system-ui,sans-serif;color:#17121C;max-width:220px';
+        if (title) {
+          const strong = document.createElement('strong');
+          strong.textContent = title;
+          content.appendChild(strong);
+        }
+        if (description) {
+          const span = document.createElement('div');
+          span.textContent = description;
+          span.style.opacity = '0.75';
+          content.appendChild(span);
+        }
+        popupRef.current = new maplibregl.Popup({ offset: 28, closeButton: false })
+          .setLngLat([lng, lat])
+          .setDOMContent(content)
+          .addTo(map);
+      }
+    };
+    el.style.cursor = 'pointer';
+    el.addEventListener('click', (e) => {
+      e.stopPropagation();
+      handlePress();
+    });
+
     return () => {
+      popupRef.current?.remove();
+      popupRef.current = null;
       markerRef.current?.remove();
       markerRef.current = null;
     };
-  }, [map, lat, lng, pinColor]);
+  }, [map, lat, lng, pinColor, title, description, identifier, draggable, rotation]);
 
   return null;
 }
@@ -461,6 +709,115 @@ export function Polyline(props: PolylineProps) {
       }
     };
   }, [map, coordinates, strokeColor, strokeWidth]);
+
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// Circle
+// ---------------------------------------------------------------------------
+
+type CircleProps = {
+  center?: LatLng;
+  radius?: number;
+  strokeColor?: string;
+  fillColor?: string;
+  strokeWidth?: number;
+  [key: string]: any;
+};
+
+let circleCounter = 0;
+
+/** Geodesic ring approximating a circle of `radius` metres. */
+function circleRing(center: LatLng, radius: number, segments = 64): [number, number][] {
+  const earthR = 6371000;
+  const latRad = (center.latitude * Math.PI) / 180;
+  const ring: [number, number][] = [];
+  for (let i = 0; i <= segments; i++) {
+    const bearing = (i / segments) * 2 * Math.PI;
+    const dLat = (radius * Math.cos(bearing)) / earthR;
+    const dLng = (radius * Math.sin(bearing)) / (earthR * Math.cos(latRad));
+    ring.push([
+      center.longitude + (dLng * 180) / Math.PI,
+      center.latitude + (dLat * 180) / Math.PI,
+    ]);
+  }
+  return ring;
+}
+
+export function Circle(props: CircleProps) {
+  const { map } = useContext(MapContext);
+  const { center, radius = 200, strokeColor, fillColor, strokeWidth } = props;
+  const idRef = useRef(`rnm-circle-${++circleCounter}`);
+  const lat = center?.latitude;
+  const lng = center?.longitude;
+
+  useEffect(() => {
+    if (!map || lat === undefined || lng === undefined) return;
+    const sourceId = `${idRef.current}-source`;
+    const fillId = `${idRef.current}-fill`;
+    const lineId = `${idRef.current}-line`;
+
+    let cancelled = false;
+    let poll: ReturnType<typeof setInterval> | undefined;
+    let bail: ReturnType<typeof setTimeout> | undefined;
+
+    const apply = () => {
+      if (cancelled || !map.isStyleLoaded()) return false;
+      try {
+        for (const id of [lineId, fillId]) if (map.getLayer(id)) map.removeLayer(id);
+        if (map.getSource(sourceId)) map.removeSource(sourceId);
+        map.addSource(sourceId, {
+          type: 'geojson',
+          data: {
+            type: 'Feature',
+            properties: {},
+            geometry: { type: 'Polygon', coordinates: [circleRing({ latitude: lat, longitude: lng }, radius)] },
+          },
+        });
+        map.addLayer({
+          id: fillId,
+          type: 'fill',
+          source: sourceId,
+          paint: { 'fill-color': fillColor ?? '#FB2576', 'fill-opacity': 0.12 },
+        });
+        map.addLayer({
+          id: lineId,
+          type: 'line',
+          source: sourceId,
+          paint: { 'line-color': strokeColor ?? '#FB2576', 'line-width': strokeWidth ?? 2, 'line-opacity': 0.85 },
+        });
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
+    const stop = () => {
+      if (poll) { clearInterval(poll); poll = undefined; }
+      if (bail) { clearTimeout(bail); bail = undefined; }
+    };
+    const tryApply = () => {
+      if (apply()) { stop(); return true; }
+      return false;
+    };
+    if (!tryApply()) {
+      map.once('load', () => { if (!cancelled) tryApply(); });
+      poll = setInterval(() => { if (!cancelled) tryApply(); }, 300);
+      bail = setTimeout(stop, 15000);
+    }
+
+    return () => {
+      cancelled = true;
+      stop();
+      try {
+        for (const id of [lineId, fillId]) if (map.getLayer(id)) map.removeLayer(id);
+        if (map.getSource(sourceId)) map.removeSource(sourceId);
+      } catch {
+        /* map already destroyed */
+      }
+    };
+  }, [map, lat, lng, radius, strokeColor, fillColor, strokeWidth]);
 
   return null;
 }

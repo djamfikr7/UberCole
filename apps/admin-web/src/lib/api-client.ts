@@ -138,7 +138,11 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
     if (!res.ok) {
       const code = typeof json?.error === 'string' ? json.error : (json?.error?.code ?? 'UNKNOWN');
       const nestedMessage = typeof json?.error === 'object' ? json?.error?.message : undefined;
-      const details = typeof json?.error === 'object' ? json?.error?.details : undefined;
+      const nestedDetails = typeof json?.error === 'object' ? json?.error?.details : undefined;
+      // Keep the whole parsed body as details when the envelope has no explicit
+      // details: some endpoints answer an error status with a report payload
+      // (e.g. audit-chain verify returns its break list with 409).
+      const details = nestedDetails ?? (Object.keys(json ?? {}).length > 0 ? json : undefined);
       throw new ApiError(code, json?.message ?? nestedMessage ?? res.statusText, res.status, details);
     }
     return (json.data ?? json) as T;

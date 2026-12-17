@@ -124,7 +124,7 @@ export default function FleetScreen() {
     return (
       <View className="flex-1 bg-brand-primary items-center justify-center p-lg">
         <View className="w-24 h-24 rounded-full bg-brand-secondary/20 items-center justify-center mb-lg">
-          <Ionicons name="bicycle" size={48} color="#10B981" />
+          <Ionicons name="bicycle" size={48} color="#0E9F7B" />
         </View>
         <Text className="text-heading1 text-text-inverse mb-sm">{t('fleet.riding')}</Text>
         <Text className="text-body text-text-inverse/80 mb-xs">
@@ -161,7 +161,7 @@ export default function FleetScreen() {
       ) : null}
 
       {nearbyQuery.isLoading ? (
-        <ActivityIndicator size="large" color="#0EA5E9" />
+        <ActivityIndicator size="large" color="#FB2576" />
       ) : (nearbyQuery.data ?? []).length === 0 ? (
         <Text className="text-body text-text-inverse/70">{t('fleet.noNearby')}</Text>
       ) : (
@@ -169,11 +169,11 @@ export default function FleetScreen() {
           <View key={v.id} className="bg-surface-card rounded-xl p-lg mb-md border border-border">
             <View className="flex-row items-center justify-between mb-xs">
               <View className="flex-row items-center">
-                <Ionicons name="bicycle-outline" size={20} color="#0EA5E9" />
+                <Ionicons name="bicycle-outline" size={20} color="#FB2576" />
                 <Text className="text-body text-text-primary ml-sm">{v.qrCode}</Text>
               </View>
               <View className="flex-row items-center">
-                <Ionicons name="battery-charging" size={16} color={v.batteryLevel > 30 ? '#10B981' : '#EF4444'} />
+                <Ionicons name="battery-charging" size={16} color={v.batteryLevel > 30 ? '#0E9F7B' : '#FF5A6E'} />
                 <Text className="text-bodySmall text-text-secondary ml-xs">{v.batteryLevel}%</Text>
               </View>
             </View>

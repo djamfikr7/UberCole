@@ -92,7 +92,7 @@ export default function SafetyScreen() {
       <View className="items-center py-2xl">
         <TouchableOpacity
           className="w-44 h-44 rounded-full items-center justify-center bg-brand-danger"
-          style={{ shadowColor: '#EF4444', shadowOpacity: 0.45, shadowRadius: 28, elevation: 8 }}
+          style={{ shadowColor: '#FF5A6E', shadowOpacity: 0.45, shadowRadius: 28, elevation: 8 }}
           activeOpacity={0.85}
           onPress={onSos}
         >
@@ -115,13 +115,13 @@ export default function SafetyScreen() {
             onPress={t.onPress}
           >
             <View className="w-10 h-10 rounded-full items-center justify-center mr-md bg-surface-input">
-              <Ionicons name={t.icon} size={20} color="#0EA5E9" />
+              <Ionicons name={t.icon} size={20} color="#FB2576" />
             </View>
             <View className="flex-1 pr-sm">
               <Text className="text-body text-text-primary">{t.label}</Text>
               <Text className="text-caption text-text-tertiary mt-xs">{t.sub}</Text>
             </View>
-            <Ionicons name="chevron-forward" size={18} color="#94A3B8" />
+            <Ionicons name="chevron-forward" size={18} color="#8C8294" />
           </TouchableOpacity>
         ))}
       </View>

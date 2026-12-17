@@ -217,7 +217,7 @@ export default function SurgeZonesPage() {
                 step="0.1"
                 value={f.multiplier}
                 onChange={(e) => setField('multiplier', parseFloat(e.target.value))}
-                className="w-full accent-amber-500"
+                className="w-full accent-accent"
                 aria-label="Surge multiplier"
               />
               <div className="flex justify-between text-xs text-muted-foreground">

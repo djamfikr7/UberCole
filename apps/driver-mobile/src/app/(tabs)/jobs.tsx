@@ -212,14 +212,14 @@ export default function DriverJobsScreen() {
 
           <Text className="text-heading3 text-text-inverse mb-md">{t('driver.availableDeliveries')}</Text>
           {deliveriesQuery.isLoading ? (
-            <ActivityIndicator size="small" color="#0EA5E9" />
+            <ActivityIndicator size="small" color="#FB2576" />
           ) : (deliveriesQuery.data ?? []).length === 0 ? (
             <Text className="text-body text-text-inverse/70">{t('driver.noDeliveries')}</Text>
           ) : (
             (deliveriesQuery.data ?? []).map((d) => (
               <View key={d.id} className="bg-surface-card rounded-xl p-lg mb-md border border-border">
                 <View className="flex-row items-center mb-xs">
-                  <Ionicons name={d.serviceType === 'FOOD' ? 'restaurant-outline' : 'cube-outline'} size={18} color="#0EA5E9" />
+                  <Ionicons name={d.serviceType === 'FOOD' ? 'restaurant-outline' : 'cube-outline'} size={18} color="#FB2576" />
                   <Text className="text-body text-text-primary ml-sm">{d.serviceType === 'FOOD' ? t('driver.typeFood') : t('driver.typeParcel')}</Text>
                 </View>
                 <Text className="text-bodySmall text-text-secondary mb-xs" numberOfLines={1}>
@@ -265,14 +265,14 @@ export default function DriverJobsScreen() {
 
               <Text className="text-heading3 text-text-inverse mb-md">{t('driver.availableJobs')}</Text>
               {jobsQuery.isLoading ? (
-                <ActivityIndicator size="small" color="#0EA5E9" />
+                <ActivityIndicator size="small" color="#FB2576" />
               ) : (jobsQuery.data ?? []).length === 0 ? (
                 <Text className="text-body text-text-inverse/70">{t('driver.noJobs')}</Text>
               ) : (
                 (jobsQuery.data ?? []).map((j) => (
                   <View key={j.id} className="bg-surface-card rounded-xl p-lg mb-md border border-border">
                     <View className="flex-row items-center mb-xs">
-                      <Ionicons name="car-outline" size={18} color="#0EA5E9" />
+                      <Ionicons name="car-outline" size={18} color="#FB2576" />
                       <Text className="text-body text-text-primary ml-sm">{j.serviceCode.replace(/_/g, ' ')}</Text>
                     </View>
                     <Text className="text-bodySmall text-text-secondary mb-xs" numberOfLines={1}>{j.locationAddress}</Text>

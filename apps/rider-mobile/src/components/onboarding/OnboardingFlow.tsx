@@ -122,7 +122,7 @@ function MapThumbnail() {
       <View className="absolute left-1/4 top-1/3 w-24 h-1.5 bg-map-route/60 rounded-full" />
       <View className="absolute inset-0 items-center justify-center">
         <View className="w-12 h-12 rounded-full bg-surface-card items-center justify-center shadow-md">
-          <Ionicons name="location" size={28} color="#0EA5E9" />
+          <Ionicons name="location" size={28} color="#FB2576" />
         </View>
       </View>
     </View>
@@ -186,13 +186,13 @@ function Permissions({ onDone }: { onDone: () => void }) {
         <View className="mt-2xl">
           <PermissionRow
             icon="navigate"
-            tint="#0EA5E9"
+            tint="#FB2576"
             title="Location access"
             body="We need your location to find nearby drivers and set your pickup point."
           />
           <PermissionRow
             icon="notifications"
-            tint="#F59E0B"
+            tint="#FFB020"
             title="Push notifications"
             body="We'll send ride updates — driver arrivals, trip status, and receipts."
           />

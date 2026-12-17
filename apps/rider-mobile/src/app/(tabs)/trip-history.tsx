@@ -78,9 +78,9 @@ function statusLabel(status: string): string {
 
 /** Badge color per status (brand tokens — there are no `status.*` colors). */
 function statusColor(status: string): string {
-  if (status === 'COMPLETED') return '#10B981';
-  if (status.startsWith('CANCELLED') || status === 'NO_DRIVER_FOUND') return '#EF4444';
-  return '#F59E0B';
+  if (status === 'COMPLETED') return '#0E9F7B';
+  if (status.startsWith('CANCELLED') || status === 'NO_DRIVER_FOUND') return '#FF5A6E';
+  return '#FFB020';
 }
 
 function matchesFilter(status: string, filter: Filter): boolean {
@@ -149,7 +149,7 @@ export default function TripHistoryScreen() {
           <Text className="text-heading3 text-text-primary">
             {fmtMoney(item.fareFinal ?? item.fareEstimate, locale)}
           </Text>
-          <Ionicons name="chevron-forward" size={18} color="#94A3B8" />
+          <Ionicons name="chevron-forward" size={18} color="#8C8294" />
         </View>
       </TouchableOpacity>
     );
@@ -178,11 +178,11 @@ export default function TripHistoryScreen() {
 
       {loading ? (
         <View className="flex-1 items-center justify-center">
-          <ActivityIndicator size="large" color="#0EA5E9" />
+          <ActivityIndicator size="large" color="#FB2576" />
         </View>
       ) : filtered.length === 0 ? (
         <View className="flex-1 items-center justify-center px-lg">
-          <Ionicons name="car-outline" size={48} color="#94A3B8" />
+          <Ionicons name="car-outline" size={48} color="#8C8294" />
           <Text className="text-body text-text-tertiary mt-md text-center">
             {filter === 'All' ? 'No trips yet' : `No ${filter.toLowerCase()} trips`}
           </Text>
@@ -199,7 +199,7 @@ export default function TripHistoryScreen() {
                 setRefreshing(true);
                 void fetchTrips();
               }}
-              tintColor="#0EA5E9"
+              tintColor="#FB2576"
             />
           }
           contentContainerStyle={{ paddingBottom: 100 }}

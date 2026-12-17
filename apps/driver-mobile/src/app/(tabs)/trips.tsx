@@ -85,7 +85,7 @@ export default function TripsScreen() {
       <View className="bg-surface-card rounded-xl p-lg mb-md border border-border">
         <View className="flex-row items-center justify-between mb-sm">
           <View className="flex-row items-center">
-            <Ionicons name={tone.icon} size={18} color={item.status === 'COMPLETED' ? '#10B981' : item.status.startsWith('CANCELLED') ? '#EF4444' : '#0EA5E9'} />
+            <Ionicons name={tone.icon} size={18} color={item.status === 'COMPLETED' ? '#0E9F7B' : item.status.startsWith('CANCELLED') ? '#FF5A6E' : '#FB2576'} />
             <Text className={`text-body ml-sm ${tone.cls}`}>{tone.label}</Text>
           </View>
           <Text className="text-caption text-text-tertiary">{timeLabel(item.requestedAt)}</Text>
@@ -137,7 +137,7 @@ export default function TripsScreen() {
 
       {loading ? (
         <View className="flex-1 items-center justify-center">
-          <ActivityIndicator size="large" color="#10B981" />
+          <ActivityIndicator size="large" color="#0E9F7B" />
         </View>
       ) : error !== null ? (
         <View className="flex-1 items-center justify-center px-xl">
@@ -149,10 +149,10 @@ export default function TripsScreen() {
           keyExtractor={(item) => item.id}
           renderItem={renderItem}
           contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 32 }}
-          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); void fetchTrips(); }} tintColor="#10B981" />}
+          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); void fetchTrips(); }} tintColor="#0E9F7B" />}
           ListEmptyComponent={
             <View className="items-center py-3xl">
-              <Ionicons name="receipt-outline" size={40} color="#CBD5E1" />
+              <Ionicons name="receipt-outline" size={40} color="#C9BFC9" />
               <Text className="text-body text-text-tertiary mt-md">{t('driver.noTrips')}</Text>
             </View>
           }

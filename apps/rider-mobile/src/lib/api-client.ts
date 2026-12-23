@@ -232,8 +232,11 @@ export async function apiRequest<T = unknown>(
 
   // Only send Content-Type when there IS a body — Fastify rejects
   // "Body cannot be empty when content-type is set to application/json"
-  // on bodyless POSTs (e.g. negotiation withdraw).
-  const bodyPayload: string | null = body !== null ? JSON.stringify(body) : null;
+  // on bodyless POSTs (e.g. negotiation withdraw). `undefined` must be
+  // treated like `null`: JSON.stringify(undefined) returns undefined,
+  // which would still set the header with no body (audit F1).
+  const bodyPayload: string | null =
+    body !== undefined && body !== null ? JSON.stringify(body) : null;
 
   const reqHeaders: Record<string, string> = {
     ...headers,

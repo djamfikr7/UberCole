@@ -21,10 +21,10 @@ import { Link, useRouter } from 'expo-router';
 import { useAuthStore } from '../../lib/auth';
 
 export default function LoginScreen() {
-  // Demo credentials pre-seeded for ease of development and debugging
-  // (matches the seeded rider account; see wiki/Contributing).
-  const [identifier, setIdentifier] = useState('rider@ubercole.test');
-  const [password, setPassword] = useState('rider12345');
+  // Demo credentials are pre-seeded ONLY in dev builds - a release build
+  // must never ship a working account in the login form (audit F17).
+  const [identifier, setIdentifier] = useState(__DEV__ ? 'rider@ubercole.test' : '');
+  const [password, setPassword] = useState(__DEV__ ? 'rider12345' : '');
   const login = useAuthStore((s) => s.login);
   const isAuthenticating = useAuthStore((s) => s.isAuthenticating);
   const error = useAuthStore((s) => s.error);

@@ -104,10 +104,18 @@ export function startMatchingWorker(io: SocketIOServer, prisma: PrismaClient, re
       for (const driver of eligibleDrivers) {
         const accepted = await offerTripToDriver(io, redis, tripId, driver.userId, OFFER_TIMEOUT_MS, tripDetails);
         if (accepted) {
-          await prisma.trip.update({
-            where: { id: tripId },
+          // Guarded transition: a duplicate matching job (re-queued after a
+          // driver reconnect) may have already assigned this trip. Only the
+          // first accept wins - never overwrite driverId of a claimed trip
+          // (audit RT-02).
+          const claimed = await prisma.trip.updateMany({
+            where: { id: tripId, status: 'MATCHING' },
             data: { status: 'MATCHED', driverId: driver.id, matchedAt: new Date() },
           });
+          if (claimed.count === 0) {
+            logger.info({ tripId, driverId: driver.userId }, 'Matching: trip already claimed by another offer, skipping');
+            return;
+          }
 
           // Remove from surge demand set
           void removeDemand(redis, tripId);

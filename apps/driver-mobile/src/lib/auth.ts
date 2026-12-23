@@ -88,10 +88,15 @@ export const useAuth = create<AuthState>((set) => ({
       const res = await api.get<{ user: User }>('/api/v1/auth/me');
       set({ user: res.user, isLoading: false });
       void registerDeviceToken(); // G2: re-attach this install's push token
-    } catch {
-      // Token invalid/expired — clear and show login
-      await secureDelete('driver_access_token');
-      await secureDelete('driver_refresh_token');
+    } catch (e) {
+      // Only a rejected token (401/403) means the session is really dead.
+      // A network/server hiccup must NOT erase the tokens - otherwise a
+      // briefly unreachable backend permanently logs the driver out (F4).
+      const status = e instanceof ApiError ? e.status : 0;
+      if (status === 401 || status === 403) {
+        await secureDelete('driver_access_token');
+        await secureDelete('driver_refresh_token');
+      }
       set({ user: null, isLoading: false });
     }
   },

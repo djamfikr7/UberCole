@@ -372,11 +372,14 @@ export const dispatchRoutes: FastifyPluginAsync = async (fastify: FastifyInstanc
     if (!driver || driver.status !== 'ONLINE') {
       return reply.status(422).send({ error: 'DRIVER_UNAVAILABLE', message: 'Driver not found or offline' });
     }
-    const updated = await prisma.trip.update({
-      where: { id: tripId },
+    const updated = await prisma.trip.updateMany({
+      where: { id: tripId, status: { in: ['REQUESTED', 'MATCHING', 'NO_DRIVER_FOUND'] } },
       data: { driverId: driver.id, status: 'MATCHED', matchedAt: new Date() },
     });
-    return reply.send({ trip: updated });
+    if (updated.count !== 1) {
+      return reply.status(409).send({ error: 'CANNOT_ASSIGN', message: 'Trip was assigned concurrently' });
+    }
+    return reply.send({ trip: await prisma.trip.findUnique({ where: { id: tripId } }) });
   });
 
   // POST /dispatch/trips/:tripId/cancel — dispatcher override cancel.

@@ -57,6 +57,13 @@ export function DispatchMap({ trips, selectedTripId }: DispatchMapProps) {
 
   const [webglFailed, setWebglFailed] = useState(false);
 
+  // No hardcoded Algiers fallback: center on the first active trip when present,
+  // otherwise show a neutral world view until real trip coordinates arrive.
+  const firstTrip = trips.find((t) => Number.isFinite(t.pickupLat) && Number.isFinite(t.pickupLng));
+  const initialCenter: LngLat = firstTrip
+    ? [firstTrip.pickupLng, firstTrip.pickupLat]
+    : [0, 0];
+
   // ── Map init (once) ──────────────────────────────────────────
   useEffect(() => {
     if (!containerRef.current) return;
@@ -65,8 +72,8 @@ export function DispatchMap({ trips, selectedTripId }: DispatchMapProps) {
       map = new maplibregl.Map({
         container: containerRef.current,
         style: resolveBaseStyle() as unknown as maplibregl.StyleSpecification,
-        center: [3.0588, 36.7538], // Algiers
-        zoom: 11,
+        center: initialCenter,
+        zoom: firstTrip ? 11 : 2,
       });
     } catch (e) {
       console.warn('WebGL not available, showing fallback', e);

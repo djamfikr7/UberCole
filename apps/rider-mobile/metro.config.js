@@ -33,6 +33,10 @@ config.cacheStores = [new FileStore({ root: path.join(projectRoot, '.metro-cache
 // single shared file (hash depends only on watchFolders). Per-app dirs.
 config.fileMapCacheDirectory = path.join(projectRoot, '.metro-file-map');
 
+// Cap bundler parallelism: the default worker count makes the release bundle
+// crash on this Windows machine (0xC0000409). Two workers is stable.
+config.maxWorkers = 2;
+
 // Cache version must differ per app: Metro's transform cache key does NOT
 // include the caller projectRoot, so the shared expo-router/_ctx.android.js
 // transform (which inlines EXPO_ROUTER_APP_ROOT) collides across workspaces.

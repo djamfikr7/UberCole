@@ -1,4 +1,4 @@
-const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
+const API_URL = process.env.NEXT_PUBLIC_API_URL || (typeof window !== 'undefined' ? window.location.origin : '');
 
 const REQUEST_TIMEOUT_MS = 10_000;
 const MAX_GET_RETRIES = 2;
@@ -60,9 +60,14 @@ async function refreshToken(): Promise<string | null> {
     // Guard the refresh body — a non-JSON response just fails the refresh.
     const json = await res.json().catch(() => null);
     const newToken = json?.accessToken ?? json?.data?.accessToken;
+    const newRefreshToken = json?.refreshToken ?? json?.data?.refreshToken;
     if (newToken) {
       localStorage.setItem('dispatcher_access_token', newToken);
-      localStorage.setItem('dispatcher_refresh_token', json?.refreshToken ?? rt);
+      document.cookie = `dispatcher_access_token=${newToken}; path=/; max-age=${60 * 60 * 24 * 7}; SameSite=Lax`;
+      if (newRefreshToken) localStorage.setItem('dispatcher_refresh_token', newRefreshToken);
+      // Force the live Socket.IO connection to re-authenticate with the new token.
+      const { updateSocketAuth } = await import('@/lib/socket-client');
+      updateSocketAuth(newToken);
     }
     return newToken ?? null;
   } catch {
@@ -72,7 +77,7 @@ async function refreshToken(): Promise<string | null> {
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const maxRetries = method === 'GET' ? MAX_GET_RETRIES : 0;
-  const bodyPayload: string | null = body !== null ? JSON.stringify(body) : null;
+  const bodyPayload: string | null = body !== undefined && body !== null ? JSON.stringify(body) : null;
   let token = typeof window !== 'undefined' ? localStorage.getItem('dispatcher_access_token') : null;
   // Only send Content-Type when there IS a body — Fastify rejects empty JSON bodies
   const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
@@ -108,6 +113,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
       }
       localStorage.removeItem('dispatcher_access_token');
       localStorage.removeItem('dispatcher_refresh_token');
+      document.cookie = 'dispatcher_access_token=; path=/; max-age=0; SameSite=Lax';
       if (window.location.pathname !== '/login') {
         window.location.href = '/login';
       }

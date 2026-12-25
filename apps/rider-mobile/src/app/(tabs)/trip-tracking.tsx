@@ -22,6 +22,7 @@ import {
   StyleSheet,
   Linking,
   Platform,
+  Share,
 } from 'react-native';
 import MapView, { PROVIDER_DEFAULT, Marker, Polyline } from 'react-native-maps';
 import type { LatLng, Region } from 'react-native-maps';
@@ -30,10 +31,10 @@ import { Ionicons } from '@expo/vector-icons';
 import { useI18n, formatCurrency, getLocale } from '@ubercole/shared';
 import { MapControls } from '@ubercole/ui/maps/controls';
 import { io, type Socket } from 'socket.io-client';
-import * as SecureStore from 'expo-secure-store';
+import * as Location from 'expo-location';
 import { useTripStore } from '../../store/trip-store';
 import type { TripDriver, TripStatus } from '../../store/trip-store';
-import { apiRequest } from '../../lib/api-client';
+import { apiRequest, getValidAccessToken } from '../../lib/api-client';
 import { decodePolylineToLatLngs } from '../../lib/polyline';
 
 // ---------------------------------------------------------------------------
@@ -45,6 +46,7 @@ interface BackendVehicle {
   model: string;
   color: string;
   plateNumber: string;
+  type?: string;
 }
 
 interface BackendDriver {
@@ -101,10 +103,24 @@ function mapStatus(s: string): TripStatus {
   }
 }
 
+/** Lifecycle rank — used to prevent delayed socket events regressing status. */
+const STATUS_ORDER: Record<TripStatus, number> = {
+  idle: 0,
+  estimating: 0,
+  searching: 1,
+  driver_matched: 2,
+  driver_arriving: 3,
+  arrived: 4,
+  in_progress: 5,
+  completed: 6,
+  no_driver_found: 6,
+  cancelled: 6,
+};
+
 function mapDriver(d: BackendDriver): TripDriver {
   return {
     id: d.id,
-    fullName: d.user?.fullName ?? 'Your driver',
+    fullName: d.user?.fullName ?? '',
     rating: d.ratingAvg ?? 5,
     ...(d.user?.phone ? { phone: d.user.phone } : {}),
     vehicle: {
@@ -112,6 +128,7 @@ function mapDriver(d: BackendDriver): TripDriver {
       model: d.activeVehicle?.model ?? '',
       color: d.activeVehicle?.color ?? '',
       licensePlate: d.activeVehicle?.plateNumber ?? '',
+      ...(d.activeVehicle?.type ? { type: d.activeVehicle.type } : {}),
     },
     // Include driver's live location from backend (updated by Socket.IO broadcasts)
     ...(d.currentLat != null && d.currentLng != null
@@ -205,6 +222,46 @@ function haversineMeters(lat1: number, lng1: number, lat2: number, lng2: number)
   return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
+/**
+ * Interpolates the driver marker from its previous position to the newest GPS
+ * fix so the car/bike glides toward the pickup (or along the ride) instead of
+ * teleporting on each 3-second update.
+ */
+function useSmoothPoint(target: LatLng | null, durationMs = 2500): LatLng | null {
+  const [display, setDisplay] = useState<LatLng | null>(target);
+  const displayRef = useRef<LatLng | null>(target);
+  useEffect(() => {
+    if (!target) {
+      displayRef.current = null;
+      setDisplay(null);
+      return;
+    }
+    const from = displayRef.current;
+    if (!from) {
+      displayRef.current = target;
+      setDisplay(target);
+      return;
+    }
+    if (from.latitude === target.latitude && from.longitude === target.longitude) return;
+    const startedAt = Date.now();
+    const timer = setInterval(() => {
+      const p = Math.min(1, (Date.now() - startedAt) / durationMs);
+      const eased = 1 - (1 - p) * (1 - p);
+      const next: LatLng = {
+        latitude: from.latitude + (target.latitude - from.latitude) * eased,
+        longitude: from.longitude + (target.longitude - from.longitude) * eased,
+      };
+      const value = p >= 1 ? target : next;
+      displayRef.current = value;
+      setDisplay(value);
+      if (p >= 1) clearInterval(timer);
+    }, 66);
+    return () => clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [target?.latitude, target?.longitude, durationMs]);
+  return display;
+}
+
 /** Counts elapsed seconds while `active`; resets each time it becomes active. */
 function useElapsedSeconds(active: boolean): number {
   const [elapsed, setElapsed] = useState(0);
@@ -227,6 +284,7 @@ export default function TripTrackingScreen() {
   const currentTrip = useTripStore((s) => s.currentTrip);
   const setTrip = useTripStore((s) => s.setTrip);
   const clearTrip = useTripStore((s) => s.clearTrip);
+  const resetTripState = useTripStore((s) => s.resetTripState);
 
   const tripId = currentTrip?.tripId ?? null;
   const status: TripStatus = currentTrip?.status ?? 'idle';
@@ -237,9 +295,15 @@ export default function TripTrackingScreen() {
   const [tripStops, setTripStops] = useState<BackendTripStop[]>([]);
   const [confirmingCancel, setConfirmingCancel] = useState(false);
   const [cancelling, setCancelling] = useState(false);
+  const [resetting, setResetting] = useState(false);
 
   // Imperative map handle: recenter on the driver / pickup and zoom.
   const mapRef = useRef<MapView>(null);
+
+  // Latest driver position received over Socket.IO (with heading). Polling
+  // merges this in so a REST response can never push the marker backwards or
+  // wipe its heading.
+  const liveDriverRef = useRef<{ at: number; location: NonNullable<TripDriver['location']> } | null>(null);
 
   // Set when we intentionally navigate away (finishTrip / goSummary). Prevents
   // the bounce-home effect below from racing the target navigation: clearTrip()
@@ -270,7 +334,6 @@ export default function TripTrackingScreen() {
       ...stopCoords,
       { latitude: dropoff.latitude, longitude: dropoff.longitude },
     ];
-    console.log('[TripTracking] Fetching route from', pickup.latitude.toFixed(5), pickup.longitude.toFixed(5), '→', dropoff.latitude.toFixed(5), dropoff.longitude.toFixed(5));
     apiRequest<{ geometry?: string; distanceMeters?: number }>('/maps/route', {
       method: 'POST',
       body: {
@@ -284,19 +347,14 @@ export default function TripTrackingScreen() {
       },
     })
       .then((res) => {
-        if (cancelled) return;
-        console.log('[TripTracking] Route API ok='+res.ok, 'status='+res.status, 'geometry?', !!res.data?.geometry, 'geomLen=', res.data?.geometry?.length ?? 0, 'dist=', res.data?.distanceMeters);
         if (res.ok && res.data.geometry) {
           const decoded = decodePolylineToLatLngs(res.data.geometry);
-          console.log('[TripTracking] Decoded', decoded.length, 'polyline points');
           setRouteCoords(decoded.length >= 2 ? decoded : straightLine);
         } else {
-          console.log('[TripTracking] Using straightLine fallback, ok='+res.ok, 'err='+res.error);
           setRouteCoords(straightLine);
         }
       })
-      .catch((err) => {
-        console.warn('[TripTracking] Route API FAILED:', err?.message ?? err);
+      .catch(() => {
         if (!cancelled) setRouteCoords(straightLine);
       });
     return () => {
@@ -309,33 +367,38 @@ export default function TripTrackingScreen() {
     if (!tripId) return;
     let cancelled = false;
     const poll = async () => {
-      const res = await apiRequest<{ trip: BackendTrip }>(`/trips/${tripId}`);
-      if (cancelled || !res.ok || !res.data.trip) {
-        if (!cancelled) console.log('[TripTracking] Poll failed ok='+res.ok);
-        return;
-      }
-      const bt = res.data.trip;
-      const pin = bt.startPin ?? null;
-      setStartPin((prev) => (prev === pin ? prev : pin));
-      const stops = [...(bt.stops ?? [])].sort((a, b) => a.sequence - b.sequence);
-      setTripStops((prev) => (JSON.stringify(prev) === JSON.stringify(stops) ? prev : stops));
-      const existing = useTripStore.getState().currentTrip;
-      if (!existing || existing.tripId !== bt.id) return;
-      const nextStatus = mapStatus(bt.status);
-      const nextDriver = bt.driver ? mapDriver(bt.driver) : existing.driver;
-      const driverChanged = JSON.stringify(nextDriver ?? null) !== JSON.stringify(existing.driver ?? null);
-      if (nextStatus !== existing.status || driverChanged) {
-        console.log('[TripTracking] Poll status update:', existing.status, '→', nextStatus, 'backend='+bt.status);
-        setTrip({
-          ...existing,
-          status: nextStatus,
-          ...(nextDriver !== undefined ? { driver: nextDriver } : {}),
-        });
+      try {
+        const res = await apiRequest<{ trip: BackendTrip }>(`/trips/${tripId}`);
+        if (cancelled || !res.ok || !res.data.trip) {
+          return;
+        }
+        const bt = res.data.trip;
+        const pin = bt.startPin ?? null;
+        setStartPin((prev) => (prev === pin ? prev : pin));
+        const stops = [...(bt.stops ?? [])].sort((a, b) => a.sequence - b.sequence);
+        setTripStops((prev) => (JSON.stringify(prev) === JSON.stringify(stops) ? prev : stops));
+        const existing = useTripStore.getState().currentTrip;
+        if (!existing || existing.tripId !== bt.id) return;
+        const nextStatus = mapStatus(bt.status);
+        const nextDriver = bt.driver ? mapDriver(bt.driver) : null;
+        if (nextDriver) {
+          const live = liveDriverRef.current;
+          if (live && Date.now() - live.at < 12000) {
+            nextDriver.location = live.location;
+          }
+        }
+        const driverChanged = JSON.stringify(nextDriver) !== JSON.stringify(existing.driver ?? null);
+        if (nextStatus !== existing.status || driverChanged) {
+          // Clear a stale driver when the backend reports none; never invent one.
+          const { driver: _stale, ...withoutDriver } = existing;
+          setTrip(nextDriver ? { ...withoutDriver, status: nextStatus, driver: nextDriver } : { ...withoutDriver, status: nextStatus });
+        }
+      } catch {
+        // Offline / transient network error — the next poll retries.
       }
     };
     void poll();
     const iv = setInterval(() => {
-      console.log('[TripTracking] Polling GET /trips/' + tripId?.substring(0, 8) + '...');
       void poll();
     }, POLL_MS);
     return () => {
@@ -352,117 +415,118 @@ export default function TripTrackingScreen() {
     if (!tripId) return;
     let cancelled = false;
 
-    // Retrieve the auth token from SecureStore for Socket.IO handshake
-    const getToken = async (): Promise<string> => {
+    const socketUrl = process.env.EXPO_PUBLIC_SOCKET_URL || 'http://localhost:3002';
+    const socket: Socket = io(socketUrl, {
+      transports: ['websocket'],
+      // Refresh the JWT on every (re)connect — static tokens expire after 15 min.
+      auth: (cb) => {
+        void getValidAccessToken().then((t) => cb({ token: t }));
+      },
+    });
+    socketRef.current = socket;
+
+    socket.on('connect', () => {
+      socket.emit('trip:join', tripId);
+    });
+    socket.on('connect_error', () => {
+      /* socket.io reconnects automatically; polling remains the backbone */
+    });
+    socket.on('reconnect', () => {
+      socket.emit('trip:join', tripId);
+    });
+
+    // If already connected (rare race), join immediately
+    if (socket.connected) {
+      socket.emit('trip:join', tripId);
+    }
+
+    // Listen for driver location updates (broadcast from backend to trip room)
+    socket.on('driver:location', (data: { lat: number; lng: number; heading?: number; driverId?: string }) => {
+      if (typeof data?.lat !== 'number' || typeof data?.lng !== 'number') return;
+      const existing = useTripStore.getState().currentTrip;
+      if (!existing || existing.tripId !== tripId) return;
+      const location: NonNullable<TripDriver['location']> = {
+        latitude: data.lat,
+        longitude: data.lng,
+        ...(typeof data.heading === 'number' && Number.isFinite(data.heading)
+          ? { heading: data.heading }
+          : {}),
+      };
+      liveDriverRef.current = { at: Date.now(), location };
+      if (existing.driver) {
+        const prevLoc = existing.driver.location;
+        if (
+          prevLoc &&
+          prevLoc.latitude === location.latitude &&
+          prevLoc.longitude === location.longitude &&
+          prevLoc.heading === location.heading
+        ) {
+          return;
+        }
+        setTrip({
+          ...existing,
+          driver: {
+            ...existing.driver,
+            location,
+          },
+        });
+      }
+      // Without a matched driver record, do not fabricate a placeholder driver;
+      // the polling / match:found path supplies real driver details. The
+      // recorded live fix is attached once the driver record arrives.
+    });
+
+    // Listen for instant status transitions (backend emits to trip room)
+    socket.on('trip:status', (data: { tripId: string; status: string; stopArrived?: string }) => {
+      if (data.tripId !== tripId) return;
+      // Driver marked arrival at an intermediate stop — flag it instantly.
+      if (data.stopArrived) {
+        const arrivedId = data.stopArrived;
+        setTripStops((prev) =>
+          prev.map((s) => (s.id === arrivedId && !s.arrivedAt ? { ...s, arrivedAt: new Date().toISOString() } : s)),
+        );
+      }
+      const existing = useTripStore.getState().currentTrip;
+      if (!existing) return;
+      const nextStatus = mapStatus(data.status);
+      if (nextStatus !== existing.status) {
+        setTrip({ ...existing, status: nextStatus });
+      }
+    });
+
+    // Match found — backend emits this when the matching worker assigns a driver
+    socket.on('match:found', async (data: { tripId: string; driverId: string }) => {
+      if (data.tripId !== tripId) return;
       try {
-        if (Platform.OS === 'web') {
-          return (typeof window !== 'undefined' ? localStorage.getItem('ubercole_access_token') : null) ?? '';
-        }
-        return (await SecureStore.getItemAsync('ubercole_access_token')) ?? '';
-      } catch {
-        return '';
-      }
-    };
-
-    void (async () => {
-      if (cancelled) return;
-      const token = await getToken();
-      if (cancelled) return;
-      console.log('[Socket.IO] Connecting to', process.env.EXPO_PUBLIC_SOCKET_URL || 'http://localhost:3002', 'token:', token ? token.substring(0, 20) + '...' : 'EMPTY');
-
-      const socketUrl = process.env.EXPO_PUBLIC_SOCKET_URL || 'http://localhost:3002';
-      const socket: Socket = io(socketUrl, {
-        transports: ['websocket'],
-        auth: { token: token || 'anonymous' },
-      });
-      socketRef.current = socket;
-
-      // Debug: log connection outcome
-      socket.on('connect', () => {
-        console.log('[Socket.IO] Connected, id:', socket.id, '— joining trip room', tripId);
-        socket.emit('trip:join', tripId);
-      });
-      socket.on('connect_error', (err: Error) => {
-        console.warn('[Socket.IO] Connection error:', err?.message ?? err);
-      });
-
-      // If already connected (rare race), join immediately
-      if (socket.connected) {
-        console.log('[Socket.IO] Already connected on setup, joining trip room', tripId);
-        socket.emit('trip:join', tripId);
-      }
-
-      // Listen for driver location updates (broadcast from backend to trip room)
-      socket.on('driver:location', (data: { lat: number; lng: number; heading?: number; driverId?: string }) => {
-        console.log('[Socket.IO] driver:location', data.lat?.toFixed(5), data.lng?.toFixed(5));
-        const existing = useTripStore.getState().currentTrip;
-        if (!existing || existing.tripId !== tripId) return;
-        if (existing.driver) {
-          setTrip({
-            ...existing,
-            driver: {
-              ...existing.driver,
-              location: { latitude: data.lat, longitude: data.lng },
-            },
-          });
-        } else {
-          // Driver not yet in store — create a minimal entry so the marker shows
-          setTrip({
-            ...existing,
-            driver: {
-              id: data.driverId ?? 'unknown',
-              fullName: 'Your driver',
-              rating: 5,
-              vehicle: { make: '', model: '', color: '', licensePlate: '' },
-              location: { latitude: data.lat, longitude: data.lng },
-            },
-          });
-        }
-      });
-
-      // Listen for instant status transitions (backend emits to trip room)
-      socket.on('trip:status', (data: { tripId: string; status: string; stopArrived?: string }) => {
-        console.log('[Socket.IO] trip:status', data.status, 'tripId=', data.tripId?.substring(0, 8));
-        if (data.tripId !== tripId) return;
-        // Driver marked arrival at an intermediate stop — flag it instantly.
-        if (data.stopArrived) {
-          const arrivedId = data.stopArrived;
-          setTripStops((prev) =>
-            prev.map((s) => (s.id === arrivedId && !s.arrivedAt ? { ...s, arrivedAt: new Date().toISOString() } : s)),
-          );
-        }
-        const existing = useTripStore.getState().currentTrip;
-        if (!existing) return;
-        const nextStatus = mapStatus(data.status);
-        console.log('[Socket.IO] trip:status mapped:', existing.status, '→', nextStatus);
-        if (nextStatus !== existing.status) {
-          setTrip({ ...existing, status: nextStatus });
-        }
-      });
-
-      // Match found — backend emits this when the matching worker assigns a driver
-      socket.on('match:found', async (data: { tripId: string; driverId: string }) => {
-        console.log('[Socket.IO] match:found tripId=', data.tripId?.substring(0, 8), 'driverId=', data.driverId?.substring(0, 8));
-        if (data.tripId !== tripId) return;
-        // Refresh trip from server to get full driver details
+        // Refresh trip from server to get full driver details and real status.
         const res = await apiRequest<{ trip: BackendTrip }>(`/trips/${tripId}`);
-        if (res.ok && res.data.trip) {
-          const bt = res.data.trip;
-          const pin = bt.startPin ?? null;
-          setStartPin((prev) => (prev === pin ? prev : pin));
-          const stops = [...(bt.stops ?? [])].sort((a, b) => a.sequence - b.sequence);
-          setTripStops((prev) => (JSON.stringify(prev) === JSON.stringify(stops) ? prev : stops));
-          const existing = useTripStore.getState().currentTrip;
-          if (existing && existing.tripId === tripId) {
-            setTrip({
-              ...existing,
-              status: 'driver_matched',
-              ...(bt.driver ? { driver: mapDriver(bt.driver) } : {}),
-            });
+        if (cancelled || !res.ok || !res.data.trip) return;
+        const bt = res.data.trip;
+        const pin = bt.startPin ?? null;
+        setStartPin((prev) => (prev === pin ? prev : pin));
+        const stops = [...(bt.stops ?? [])].sort((a, b) => a.sequence - b.sequence);
+        setTripStops((prev) => (JSON.stringify(prev) === JSON.stringify(stops) ? prev : stops));
+        const existing = useTripStore.getState().currentTrip;
+        if (existing && existing.tripId === tripId) {
+          const nextStatus = mapStatus(bt.status);
+          // Never regress a later status (e.g. arrived/in_progress) with a
+          // delayed match:found event.
+          if (STATUS_ORDER[nextStatus] < STATUS_ORDER[existing.status]) return;
+          const nextDriver = bt.driver ? mapDriver(bt.driver) : null;
+          const live = liveDriverRef.current;
+          if (nextDriver && live && Date.now() - live.at < 12000) {
+            nextDriver.location = live.location;
           }
+          setTrip({
+            ...existing,
+            status: nextStatus,
+            ...(nextDriver ? { driver: nextDriver } : {}),
+          });
         }
-      });
-    })();
+      } catch {
+        /* polling remains the backbone — retry on the next poll */
+      }
+    });
 
     return () => {
       cancelled = true;
@@ -484,11 +548,14 @@ export default function TripTrackingScreen() {
   // live position, ask the routing engine for the real duration and refresh
   // it only after 200 m of movement or 15 s.
   const [driverLegEtaSec, setDriverLegEtaSec] = useState<number | null>(null);
+  // Driver → pickup path preview (same routed fetch as the ETA).
+  const [driverLegPath, setDriverLegPath] = useState<LatLng[]>([]);
   const driverLoc = currentTrip?.driver?.location;
   const etaFetchRef = useRef<{ at: number; lat: number; lng: number } | null>(null);
   useEffect(() => {
     if (!isEnRoute || !driverLoc || !pickup) {
       setDriverLegEtaSec(null);
+      setDriverLegPath([]);
       return;
     }
     const last = etaFetchRef.current;
@@ -502,7 +569,7 @@ export default function TripTrackingScreen() {
       lng: driverLoc.longitude,
     };
     let cancelled = false;
-    apiRequest<{ durationSeconds?: number }>('/maps/route', {
+    apiRequest<{ durationSeconds?: number; geometry?: string }>('/maps/route', {
       method: 'POST',
       body: {
         fromLat: driverLoc.latitude,
@@ -517,6 +584,12 @@ export default function TripTrackingScreen() {
         if (Number.isFinite(duration) && duration > 0) {
           setDriverLegEtaSec(Math.round(duration));
         }
+        // Live preview of the incoming driver's path on the rider map.
+        const geometry = res.ok ? res.data.geometry : undefined;
+        if (geometry) {
+          const path = decodePolylineToLatLngs(geometry);
+          if (path.length >= 2) setDriverLegPath(path);
+        }
       })
       .catch(() => {
         /* keep the straight-line fallback */
@@ -526,6 +599,42 @@ export default function TripTrackingScreen() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isEnRoute, driverLoc?.latitude, driverLoc?.longitude, pickup?.latitude, pickup?.longitude]);
+
+  // ── Rider → driver live position (every 2 s while the trip is active) ──
+  // The driver dashboard draws the rider's exact position on its map and it
+  // must keep moving with the rider (pickup approach, arrival, ride).
+  useEffect(() => {
+    const active = isEnRoute || isArrived || isInProgress;
+    if (!active) return;
+    let cancelled = false;
+    let sub: { remove: () => void } | null = null;
+    void (async () => {
+      try {
+        const perm = await Location.getForegroundPermissionsAsync();
+        const granted =
+          perm.status === 'granted' ||
+          (await Location.requestForegroundPermissionsAsync()).status === 'granted';
+        if (!granted || cancelled) return;
+        sub = await Location.watchPositionAsync(
+          { accuracy: Location.Accuracy.Balanced, timeInterval: 2000, distanceInterval: 0 },
+          (pos) => {
+            socketRef.current?.emit('rider:location', {
+              lat: pos.coords.latitude,
+              lng: pos.coords.longitude,
+              heading: pos.coords.heading ?? undefined,
+            });
+          },
+        );
+        if (cancelled) sub.remove();
+      } catch {
+        /* no GPS - the driver simply keeps the last known rider position */
+      }
+    })();
+    return () => {
+      cancelled = true;
+      sub?.remove();
+    };
+  }, [isEnRoute, isArrived, isInProgress]);
 
   // --- Auto-navigate to trip-summary + rating on completion ---
   // After a brief delay (so the rider sees the completion banner), hand off to
@@ -538,6 +647,23 @@ export default function TripTrackingScreen() {
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [status, tripId]);
+
+  // Driver marker glides between GPS fixes instead of teleporting.
+  const rawDriverLocation = currentTrip?.driver?.location;
+  const driverTargetPoint = rawDriverLocation
+    ? { latitude: rawDriverLocation.latitude, longitude: rawDriverLocation.longitude }
+    : null;
+  const smoothDriverPoint = useSmoothPoint(driverTargetPoint, 2800);
+
+  // Recenter on the live driver while en route, else the pickup pin.
+  // The MapView is controlled by `mapRegion`, so imperative moves are snapped
+  // back unless the region prop itself follows the override.
+  const [cameraOverride, setCameraOverride] = useState<Region | null>(null);
+  useEffect(() => {
+    if (!cameraOverride) return;
+    const timer = setTimeout(() => setCameraOverride(null), 8000);
+    return () => clearTimeout(timer);
+  }, [cameraOverride]);
 
   if (!currentTrip || !pickup) return null;
 
@@ -564,23 +690,30 @@ export default function TripTrackingScreen() {
   const tripEtaSec = Math.max(0, estimatedDuration - inProgressElapsed);
   const tripProgress = Math.min(1, inProgressElapsed / estimatedDuration);
 
-  // Recenter on the live driver while en route, else the pickup pin.
   const recenterMap = () => {
     const dl = driver?.location;
     const target = dl ?? { latitude: pickup.latitude, longitude: pickup.longitude };
-    mapRef.current?.animateToRegion(
-      { ...target, latitudeDelta: 0.02, longitudeDelta: 0.02 },
-      500,
-    );
+    const region: Region = { ...target, latitudeDelta: 0.02, longitudeDelta: 0.02 };
+    setCameraOverride(region);
+    mapRef.current?.animateToRegion(region, 500);
   };
 
   const mapRegion =
-    routeCoords.length >= 2
-      ? regionForCoords(routeCoords)
-      : regionForPoints(
+    cameraOverride ??
+    (isEnRoute && driver && (smoothDriverPoint ?? driver.location)
+      ? regionForPoints(
+          smoothDriverPoint ?? {
+            latitude: driver.location!.latitude,
+            longitude: driver.location!.longitude,
+          },
           { latitude: pickup.latitude, longitude: pickup.longitude },
-          dropoff ? { latitude: dropoff.latitude, longitude: dropoff.longitude } : null,
-        );
+        )
+      : routeCoords.length >= 2
+        ? regionForCoords(routeCoords)
+        : regionForPoints(
+            { latitude: pickup.latitude, longitude: pickup.longitude },
+            dropoff ? { latitude: dropoff.latitude, longitude: dropoff.longitude } : null,
+          ));
 
   const handleCancel = async () => {
     if (!tripId || cancelling) return;
@@ -598,6 +731,9 @@ export default function TripTrackingScreen() {
         setNote(res.error ?? 'Trip cannot be cancelled at this stage');
         setConfirmingCancel(false);
       }
+    } catch {
+      setNote('Could not cancel trip. Check your connection and try again.');
+      setConfirmingCancel(false);
     } finally {
       setCancelling(false);
     }
@@ -623,6 +759,15 @@ export default function TripTrackingScreen() {
     leavingRef.current = true;
     clearTrip();
     router.replace('/(tabs)/home');
+  };
+
+  // Reset local cache + any lingering server-side active trip before a retry.
+  const resetAndRetry = async () => {
+    leavingRef.current = true;
+    setResetting(true);
+    await resetTripState();
+    setResetting(false);
+    router.replace('/(tabs)/request-ride');
   };
 
   // Completed → hand off to the post-trip summary (R-012). Capture the trip id
@@ -666,13 +811,45 @@ export default function TripTrackingScreen() {
             <Polyline coordinates={routeCoords} strokeColor="#FB2576" strokeWidth={5} />
           )}
           {/* Driver live location marker (real-time via Socket.IO) */}
-          {driver?.location && (
-            <Marker
-              coordinate={{ latitude: driver.location.latitude, longitude: driver.location.longitude }}
-              title={driver.fullName}
-              description="Your driver"
-              pinColor="#0E9F7B"
-            />
+          {driver?.location && (() => {
+            const point = smoothDriverPoint ?? {
+              latitude: driver.location.latitude,
+              longitude: driver.location.longitude,
+            };
+            const heading = driver.location.heading ?? 0;
+            const isBike = driver.vehicle.type === 'BIKE';
+            return (
+              <Marker
+                coordinate={point}
+                title={driver.fullName}
+                description="Your driver"
+                anchor={{ x: 0.5, y: 0.5 }}
+                flat
+                rotation={heading}
+              >
+                <View
+                  style={{
+                    width: 40,
+                    height: 40,
+                    borderRadius: 20,
+                    backgroundColor: '#0E9F7B',
+                    borderWidth: 3,
+                    borderColor: '#FFFFFF',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    elevation: 4,
+                  }}
+                >
+                  <View style={{ transform: [{ rotate: `${-heading}deg` }] }}>
+                    <Ionicons name={isBike ? 'bicycle' : 'car-sport'} size={20} color="#FFFFFF" />
+                  </View>
+                </View>
+              </Marker>
+            );
+          })()}
+          {/* Live preview of the incoming driver's path to the pickup */}
+          {isEnRoute && driverLegPath.length >= 2 && (
+            <Polyline coordinates={driverLegPath} strokeColor="#0E9F7B" strokeWidth={4} />
           )}
           {status === 'searching' && (
             <>
@@ -715,11 +892,24 @@ export default function TripTrackingScreen() {
         </View>
 
         {(isEnRoute || isArrived) && startPin != null && (
-          <View className="bg-surface-background rounded-xl border border-border p-md mb-md items-center">
-            <Text className="text-caption text-text-tertiary">Pickup PIN — show it to your driver</Text>
-            <Text className="text-heading1 text-text-primary mt-xs" style={{ fontFamily: 'monospace', letterSpacing: 8 }}>
+          <View className="bg-surface-background rounded-xl border-2 border-brand-primary p-md mb-md items-center">
+            <Text className="text-caption text-text-tertiary">Pickup PIN — give it to your driver</Text>
+            <Text
+              selectable
+              className="text-heading1 text-brand-primary mt-xs"
+              style={{ fontFamily: 'monospace', letterSpacing: 10 }}
+            >
               {startPin.split('').join(' ')}
             </Text>
+            <TouchableOpacity
+              className="mt-sm rounded-full bg-brand-primary px-lg py-sm"
+              onPress={() => void Share.share({ message: `UberCole pickup PIN: ${startPin}` })}
+              activeOpacity={0.8}
+            >
+              <Text className="text-bodySmall font-semibold" style={{ color: '#190610' }}>
+                Share PIN
+              </Text>
+            </TouchableOpacity>
           </View>
         )}
 
@@ -806,8 +996,10 @@ export default function TripTrackingScreen() {
             title={t('error.NO_DRIVER_FOUND')}
             subtitle={t('driver.noDriversNearby')}
             fareTotal={null}
-            actionLabel={t('trip.backHome')}
-            onAction={finishTrip}
+            actionLabel={resetting ? 'Réinitialisation…' : 'Réinitialiser et réessayer'}
+            onAction={resetting ? () => {} : resetAndRetry}
+            secondaryLabel={t('trip.backHome')}
+            onSecondary={finishTrip}
           />
         )}
       </View>
@@ -992,10 +1184,12 @@ interface DriverSheetProps extends Partial<CancelControlsProps> {
 
 function DriverSheet({ driver, etaLabel, note, onCall, onMessage, arrived, ...cancel }: DriverSheetProps) {
   const { t } = useI18n();
+  // Only real driver data from GET /trips/:id (no placeholder vehicle or name).
   const vehicleLine = driver
     ? [driver.vehicle.color, driver.vehicle.make, driver.vehicle.model].filter(Boolean).join(' ')
     : '';
   const plate = driver?.vehicle.licensePlate ?? '';
+  const initial = driver?.fullName.trim().charAt(0) ?? '?';
 
   return (
     <View>
@@ -1008,12 +1202,10 @@ function DriverSheet({ driver, etaLabel, note, onCall, onMessage, arrived, ...ca
       <View className="bg-surface-background rounded-xl border border-border p-md mb-md">
         <View className="flex-row items-center">
           <View className="w-14 h-14 rounded-full bg-brand-primary items-center justify-center mr-md">
-            <Text className="text-heading2 text-text-inverse">
-              {(driver?.fullName ?? 'D').charAt(0)}
-            </Text>
+            <Text className="text-heading2 text-text-inverse">{initial}</Text>
           </View>
           <View className="flex-1">
-            <Text className="text-heading3 text-text-primary">{driver?.fullName ?? 'Finding driver…'}</Text>
+            <Text className="text-heading3 text-text-primary">{driver?.fullName || 'Confirming driver details…'}</Text>
             <View className="flex-row items-center mt-xs">
               <Ionicons name="star" size={14} color="#FFB020" style={{ marginRight: 4 }} />
               <Text className="text-bodySmall text-text-secondary">
@@ -1149,10 +1341,10 @@ function InProgressSheet({
       {/* Compact driver row + actions */}
       <View className="flex-row items-center mb-md">
         <View className="w-10 h-10 rounded-full bg-brand-primary items-center justify-center mr-md">
-          <Text className="text-heading3 text-text-inverse">{(driver?.fullName ?? 'D').charAt(0)}</Text>
+          <Text className="text-heading3 text-text-inverse">{(driver?.fullName.trim().charAt(0) || '?')}</Text>
         </View>
         <View className="flex-1">
-          <Text className="text-body text-text-primary">{driver?.fullName ?? 'Your driver'}</Text>
+          <Text className="text-body text-text-primary">{driver?.fullName || 'Confirming driver details…'}</Text>
           <Text className="text-caption text-text-tertiary" numberOfLines={1}>
             {driver ? `${driver.vehicle.color} ${driver.vehicle.make} ${driver.vehicle.model}`.trim() : ''}
             {driver?.vehicle.licensePlate ? ` · ${driver.vehicle.licensePlate}` : ''}
@@ -1191,9 +1383,12 @@ interface TerminalSheetProps {
   fareTotal: number | null;
   actionLabel: string;
   onAction: () => void;
+  /** Optional secondary (rollback) action shown under the primary one. */
+  secondaryLabel?: string;
+  onSecondary?: () => void;
 }
 
-function TerminalSheet({ icon, iconColor, title, subtitle, fareTotal, actionLabel, onAction }: TerminalSheetProps) {
+function TerminalSheet({ icon, iconColor, title, subtitle, fareTotal, actionLabel, onAction, secondaryLabel, onSecondary }: TerminalSheetProps) {
   return (
     <View className="items-center">
       <Ionicons name={icon} size={56} color={iconColor} />
@@ -1212,6 +1407,15 @@ function TerminalSheet({ icon, iconColor, title, subtitle, fareTotal, actionLabe
       >
         <Text className="text-button text-text-inverse">{actionLabel}</Text>
       </TouchableOpacity>
+      {secondaryLabel && onSecondary && (
+        <TouchableOpacity
+          className="w-full rounded-md py-lg items-center mt-sm border border-border"
+          onPress={onSecondary}
+          activeOpacity={0.85}
+        >
+          <Text className="text-button text-text-primary">{secondaryLabel}</Text>
+        </TouchableOpacity>
+      )}
     </View>
   );
 }

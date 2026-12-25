@@ -108,20 +108,21 @@ export async function settleDelivery(
   const courierEarning = round2(fare);
   const codOwed = delivery.codAmount != null ? Number(delivery.codAmount) : 0;
 
-  // Atomic claim: only one settlement may win
-  const claimed = await prisma.delivery.updateMany({
-    where: { id: deliveryId, settledAt: null },
-    data: {
-      settledAt: new Date(),
-      merchantPayout,
-      courierEarning,
-      platformFee: commission,
-      ...(delivery.merchantOrderId ? {} : { codOwedToSender: codOwed || null }),
-    },
-  });
-  if (claimed.count === 0) return { settled: false, reason: 'ALREADY_SETTLED' };
+  // Atomic claim + credits: only one settlement may win, and no wallet can be
+  // credited unless the claim commits (and vice versa).
+  const settled = await prisma.$transaction(async (tx) => {
+    const claimed = await tx.delivery.updateMany({
+      where: { id: deliveryId, status: 'DELIVERED', settledAt: null },
+      data: {
+        settledAt: new Date(),
+        merchantPayout,
+        courierEarning,
+        platformFee: commission,
+        ...(delivery.merchantOrderId ? {} : { codOwedToSender: codOwed || null }),
+      },
+    });
+    if (claimed.count === 0) return false;
 
-  await prisma.$transaction(async (tx) => {
     // Merchant share (only for merchant orders)
     if (delivery.merchantOrderId && merchantOrder?.merchant?.userId) {
       await creditWalletTx(
@@ -132,9 +133,9 @@ export async function settleDelivery(
         `Order ${delivery.merchantOrderId.slice(-8)} payout (${round2(1 - commissionRate) * 100}% of goods)`,
         delivery.merchantOrderId,
       );
-      // Sync order lifecycle: CONFIRMED → DELIVERED
+      // Sync order lifecycle: CREATED/CONFIRMED/READY → DELIVERED
       await tx.merchantOrder.updateMany({
-        where: { id: delivery.merchantOrderId, status: { in: ['CREATED', 'CONFIRMED'] } },
+        where: { id: delivery.merchantOrderId, status: { in: ['CREATED', 'CONFIRMED', 'READY'] } },
         data: { status: 'DELIVERED' },
       });
     }
@@ -156,7 +157,9 @@ export async function settleDelivery(
         );
       }
     }
+    return true;
   });
+  if (!settled) return { settled: false, reason: 'ALREADY_SETTLED' };
 
   return { settled: true, merchantPayout, courierEarning, platformFee: commission, codOwedToSender: delivery.merchantOrderId ? undefined : codOwed };
 }

@@ -24,7 +24,22 @@ interface QueueDoc {
   status: string;
   fileUrl: string;
   createdAt: string;
-  driver: { id: string; user: { fullName: string; email: string } };
+  kind?: 'DRIVER' | 'MERCHANT';
+  driver?: { id: string; user: { fullName: string; email: string } };
+  merchant?: { id: string; name: string; kind: string; status: string; userId: string };
+  owner?: { id: string; fullName: string; email: string; phone?: string } | null;
+}
+
+/** Neutral label for merchant documents, which have no `driver.user`. */
+function docOwnerLabel(doc: QueueDoc): string {
+  return doc.driver?.user?.fullName
+    ?? doc.merchant?.name
+    ?? doc.owner?.fullName
+    ?? (doc.kind === 'MERCHANT' ? 'Merchant document' : 'Unknown applicant');
+}
+
+function docOwnerEmail(doc: QueueDoc): string | null {
+  return doc.driver?.user?.email ?? doc.owner?.email ?? null;
 }
 
 interface QueueResponse {
@@ -99,9 +114,12 @@ export default function VerificationPage() {
     setRejectReason('');
   }
 
-  const docs = (data?.documents ?? []).filter((d) =>
-    !search || d.driver.user.fullName.toLowerCase().includes(search.toLowerCase())
-  );
+  const docs = (data?.documents ?? []).filter((d) => {
+    const q = search.toLowerCase();
+    return !q
+      || docOwnerLabel(d).toLowerCase().includes(q)
+      || (docOwnerEmail(d)?.toLowerCase().includes(q) ?? false);
+  });
   const pages = data ? Math.max(1, Math.ceil(data.total / LIMIT)) : 1;
   const pendingCount = data && status === 'PENDING' ? data.total : null;
 
@@ -150,8 +168,8 @@ export default function VerificationPage() {
                   {docs.map((doc) => (
                     <TR key={doc.id} className="cursor-pointer" onClick={() => openViewer(doc)}>
                       <TD>
-                        <p className="font-medium">{doc.driver.user.fullName}</p>
-                        <p className="text-xs text-muted-foreground">{doc.driver.user.email}</p>
+                        <p className="font-medium">{docOwnerLabel(doc)}</p>
+                        {docOwnerEmail(doc) && <p className="text-xs text-muted-foreground">{docOwnerEmail(doc)}</p>}
                       </TD>
                       <TD>{docTypeLabel(doc.type)}</TD>
                       <TD className="text-xs text-muted-foreground">{new Date(doc.createdAt).toLocaleString()}</TD>
@@ -175,7 +193,7 @@ export default function VerificationPage() {
       <Modal
         open={!!viewing}
         onClose={closeViewer}
-        title={viewing ? `${docTypeLabel(viewing.type)} — ${viewing.driver.user.fullName}` : ''}
+        title={viewing ? `${docTypeLabel(viewing.type)} — ${docOwnerLabel(viewing)}` : ''}
         className="max-w-2xl"
       >
         {viewing && (

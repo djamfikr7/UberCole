@@ -1,0 +1,64 @@
+# =============================================================================
+# UberCole — ARM64 override (Oracle Cloud Always Free / Ampere A1, 2 OCPU / 12 GB)
+# =============================================================================
+# Use it as an override on top of the stack you already run:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.oci.yml up -d
+#   docker compose -f docker-compose.prod.yml -f docker-compose.oci.yml up -d
+#
+# Why it exists: Oracle's free compute is arm64, and two images in the stack
+# are published for amd64 only. Without this file `docker compose up` fails on
+# "no matching manifest for linux/arm64/v8".
+#
+#   postgis/postgis:16-3.4          amd64 only  -> imresamu/postgis:16-3.4-alpine (same PostGIS 3.4)
+#   osrm/osrm-backend:v5.25.0       amd64 only  -> ghcr.io/project-osrm/osrm-backend:v5.27.1
+#
+# Verified against the registries on 2026-12-19:
+#   docs/integration/15-oracle-oci-free-tier.md
+#
+# `platform: linux/arm64` is deliberate: if a future tag loses arm64 support the
+# container refuses to start instead of silently pulling an amd64 image that
+# runs at a third of the speed under emulation.
+# =============================================================================
+
+services:
+  # ─── PostgreSQL + PostGIS (arm64 build of the same version) ─
+  postgres:
+    image: imresamu/postgis:16-3.4-alpine
+    platform: linux/arm64
+
+  # ─── OSRM (Project OSRM publishes arm64) ────────────────────
+  # Same entrypoint as the default stack; prepare the dataset first:
+  #   scripts/prepare-osrm.sh (see the runbook for the Algeria extract)
+  osrm:
+    image: ghcr.io/project-osrm/osrm-backend:v5.27.1
+    platform: linux/arm64
+
+  # ─── Valhalla: parked on ARM ────────────────────────────────
+  # The backend speaks the OSRM HTTP API only (apps/backend/src/services/
+  # maps.service.ts), so Valhalla costs 2-3 GB of the 12 GB for nothing on a
+  # free box. Enable it with: docker compose --profile x86-only up valhalla
+  valhalla:
+    image: ghcr.io/gis-ops/docker-valhalla/valhalla:latest
+    profiles: ["x86-only"]
+
+  # ─── MinIO: no longer on Docker Hub ─────────────────────────
+  # `minio/minio` returns 404 from Docker Hub (checked 2026-12-19), so a fresh
+  # server cannot pull it. Options on the free box:
+  #   1. S3-compatible free tier (Cloudflare R2, Backblaze B2) and keep MinIO
+  #      out of the stack: set MINIO_* in .env to that endpoint.
+  #   2. A self-hosted S3 server with arm64 images (e.g. Garage, dxflrs/garage)
+  #      and point MINIO_ENDPOINT / MINIO_ACCESS_KEY / MINIO_SECRET_KEY at it.
+  # Until one of those is chosen the service stays parked, so `up` does not
+  # fail on a pull error.
+  minio:
+    image: minio/minio:latest
+    profiles: ["x86-only"]
+
+  # ─── Mailpit: fallback inbox, off by default on the server ──
+  # Any SMTP relay works on port 587 (Oracle blocks outbound port 25). Enable
+  # the local inbox with: docker compose --profile dev-inbox up mailpit
+  mailpit:
+    image: axllent/mailpit:latest
+    platform: linux/arm64
+    profiles: ["dev-inbox"]

@@ -375,6 +375,8 @@ The project already defines alert rules (`wiki/Monitoring.md` §Alerting) and he
 
 Stage 1 is the one to do first: a single small VPS, the production compose, TLS via Caddy, and **automated offsite Postgres backups**. That is enough for a one-city pilot of a few hundred concurrent users. Grow when a metric says so, not before:
 
+> For a concrete zero-cost Stage 1 on Oracle Cloud's Always Free tier — exact resources, ARM image swaps and the resulting user numbers — see `docs/integration/15-oracle-oci-free-tier.md`.
+
 | Trigger | Threshold | Action |
 |---|---|---|
 | API p95 latency | > 200 ms for 5 min | Add a backend instance, profile DB |

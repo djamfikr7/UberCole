@@ -55,6 +55,7 @@ export interface Location {
   latitude: number;
   longitude: number;
   address?: string;
+  heading?: number;
 }
 
 export interface FareEstimate {
@@ -78,6 +79,7 @@ export interface TripDriver {
     model: string;
     color: string;
     licensePlate: string;
+    type?: string;
   };
   location?: Location;
 }
@@ -110,6 +112,15 @@ const SERVER_TO_STORE: Record<string, TripStatus> = {
   IN_PROGRESS: 'in_progress',
 };
 
+/** Non-terminal server statuses mirror ACTIVE_TRIP_STATUSES on the backend. */
+const ACTIVE_SERVER_STATUSES = new Set([
+  'REQUESTED', 'MATCHING', 'SCHEDULED', 'MATCHED', 'DRIVER_ARRIVING', 'ARRIVED', 'IN_PROGRESS',
+]);
+
+function isTerminalServerStatus(status: string): boolean {
+  return !ACTIVE_SERVER_STATUSES.has(status);
+}
+
 export interface ServerTrip {
   id: string;
   status: string;
@@ -124,11 +135,10 @@ export interface ServerTrip {
   scheduledFor?: string | null;
   driver?: {
     id: string;
-    fullName: string;
     ratingAvg: number;
     currentLat: number | null;
     currentLng: number | null;
-    phone?: string | null;
+    user?: { fullName: string; phone?: string | null } | null;
     activeVehicle?: { make: string; model: string; color: string; plateNumber: string } | null;
   } | null;
 }
@@ -151,6 +161,14 @@ interface TripState {
 
   // G7: restart resilience
   rehydrateTrip: () => Promise<void>;
+
+  /**
+   * Reset local trip state AND clear any lingering non-terminal server trip
+   * for this rider. Called before retrying a ride (e.g. after NO_DRIVER_FOUND)
+   * so a stale snapshot or server-side MATCHING/IN_PROGRESS row can never
+   * block the next request with ACTIVE_TRIP_EXISTS.
+   */
+  resetTripState: () => Promise<void>;
 }
 
 export const useTripStore = create<TripState>()((set, get) => ({
@@ -170,9 +188,13 @@ export const useTripStore = create<TripState>()((set, get) => ({
 
   setTrip: (trip) => {
     set({ currentTrip: trip });
-    // G7: persist snapshot so a restart can restore the active-trip card
-    if (trip.status !== 'completed' && trip.status !== 'cancelled') {
+    // G7: persist snapshot so a restart can restore the active-trip card.
+    // Terminal states must never be persisted — otherwise a restart or a
+    // retry can resurrect a dead NO_DRIVER_FOUND / cancelled trip.
+    if (trip.status !== 'completed' && trip.status !== 'cancelled' && trip.status !== 'no_driver_found') {
       void storageSet(SNAPSHOT_KEY, JSON.stringify(trip)).catch(() => {});
+    } else {
+      void storageRemove(SNAPSHOT_KEY).catch(() => {});
     }
   },
 
@@ -204,14 +226,20 @@ export const useTripStore = create<TripState>()((set, get) => ({
   // (instant UI), then reconcile with the server's truth (/trips?status=active).
   rehydrateTrip: async () => {
     try {
-      console.log('[rehydrateTrip] starting…');
       const snapshot = await storageGet(SNAPSHOT_KEY);
-      console.log('[rehydrateTrip] snapshot:', snapshot ? 'found' : 'none');
       if (snapshot) {
         try {
           const parsed = JSON.parse(snapshot) as CurrentTrip;
-          set({ currentTrip: parsed });
-          console.log('[rehydrateTrip] snapshot restored, status:', parsed.status);
+          // Never resurrect a terminal trip from a local snapshot.
+          if (
+            parsed.status !== 'completed' &&
+            parsed.status !== 'cancelled' &&
+            parsed.status !== 'no_driver_found'
+          ) {
+            set({ currentTrip: parsed });
+          } else {
+            await storageRemove(SNAPSHOT_KEY);
+          }
         } catch {
           await storageRemove(SNAPSHOT_KEY);
         }
@@ -219,25 +247,9 @@ export const useTripStore = create<TripState>()((set, get) => ({
 
       // Reconcile with the backend — the server is the source of truth.
       // Use apiRequest (not raw fetch) so the auto-refresh handles expired tokens.
-      const token = await storageGet('ubercole_access_token');
-      if (token) {
-        const seg = token.split('.')[1];
-        if (seg) {
-          try {
-            const payload = JSON.parse(atob(seg));
-            console.log('[rehydrateTrip] token userId:', payload.userId, 'role:', payload.role);
-          } catch {
-            console.log('[rehydrateTrip] ignoring undecodable token');
-          }
-        }
-      }
       const res = await apiRequest<{ trips: ServerTrip[] }>('/trips?status=active&limit=1');
-      if (!res.ok) {
-        console.log('[rehydrateTrip] API not ok:', res.status, res.error);
-        return;
-      }
+      if (!res.ok) return;
       const trips = res.data.trips ?? [];
-      console.log('[rehydrateTrip] active trips from server:', trips.length);
       const active = trips[0];
       if (!active) {
         // Nothing active on the server — drop any stale snapshot
@@ -272,9 +284,9 @@ export const useTripStore = create<TripState>()((set, get) => ({
           ? {
               driver: {
                 id: active.driver.id,
-                fullName: active.driver.fullName,
+                fullName: active.driver.user?.fullName ?? '',
                 rating: Number(active.driver.ratingAvg ?? 0),
-                ...(active.driver.phone ? { phone: active.driver.phone } : {}),
+                ...(active.driver.user?.phone ? { phone: active.driver.user.phone } : {}),
                 vehicle: {
                   make: active.driver.activeVehicle?.make ?? '',
                   model: active.driver.activeVehicle?.model ?? '',
@@ -291,11 +303,35 @@ export const useTripStore = create<TripState>()((set, get) => ({
         ...(active.createdAt ? { createdAt: active.createdAt } : {}),
         ...(active.scheduledFor ? { scheduledFor: active.scheduledFor } : {}),
       };
-      console.log('[rehydrateTrip] setting currentTrip:', trip.tripId, trip.status);
       set({ currentTrip: trip });
       await storageSet(SNAPSHOT_KEY, JSON.stringify(trip)).catch(() => {});
-    } catch (e) {
-      console.log('[rehydrateTrip] ERROR:', e);
+    } catch {
+      /* rehydration is best-effort; the active trip screen polls the server */
+    }
+  },
+
+  resetTripState: async () => {
+    // 1. Clear local cache immediately so the UI is usable even offline.
+    get().clearTrip();
+    // 2. Cancel any non-terminal trip still on the server (the real source of
+    //    ACTIVE_TRIP_EXISTS). Only touch non-terminal statuses; terminal rows
+    //    are history and must stay untouched.
+    try {
+      const res = await apiRequest<{ trips: ServerTrip[] }>('/trips?status=active&limit=10');
+      if (!res.ok) return;
+      const active = (res.data.trips ?? []).filter(
+        (t) => !isTerminalServerStatus(t.status),
+      );
+      await Promise.all(
+        active.map((t) =>
+          apiRequest(`/trips/${t.id}/cancel`, {
+            method: 'POST',
+            body: { reason: 'Rider reset after failed match' },
+          }).catch(() => {}),
+        ),
+      );
+    } catch {
+      /* offline — local cache is already reset; request-ride will surface errors */
     }
   },
 }));

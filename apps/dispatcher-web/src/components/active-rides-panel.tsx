@@ -25,7 +25,7 @@ interface ActiveRidesPanelProps {
   selectedTripId: string | null;
   onSelectTrip: (tripId: string) => void;
   onTripsChanged?: () => void;
-  /** Latest socket driver positions, keyed by driver profile id. */
+  /** Latest socket driver positions, keyed by driver user id. */
   driverPositions?: Record<string, { lat: number; lng: number }>;
 }
 
@@ -51,9 +51,7 @@ export function ActiveRidesPanel({ trips, isLoading, selectedTripId, onSelectTri
         // Socket positions are keyed by DRIVER USER id (see driver:location
         // handler), not the driver profile id on the trip.
         const driverUserId = r.driver?.user?.id;
-        const pos =
-          (driverUserId ? driverPositions?.[driverUserId] : undefined) ??
-          (r.driverId ? driverPositions?.[r.driverId] : undefined);
+        const pos = driverUserId ? driverPositions?.[driverUserId] : undefined;
         // Fall back to the driver's persisted position: the backend writes it
         // on every driver:location, so ETA still works if the socket update
         // arrived before this panel mounted.

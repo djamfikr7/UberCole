@@ -15,22 +15,9 @@ import {
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import * as ExpoLocation from 'expo-location';
 import { useI18n } from '@ubercole/shared';
 import { apiRequest } from '../../lib/api-client';
-
-const SEARCH_CENTER = { lat: 36.7538, lng: 3.0588 }; // Center of the nearby search query below
-
-/** Haversine distance in km between two coordinates. */
-function haversineKm(aLat: number, aLng: number, bLat: number, bLng: number): number {
-  const toRad = (d: number) => (d * Math.PI) / 180;
-  const R = 6371;
-  const dLat = toRad(bLat - aLat);
-  const dLng = toRad(bLng - aLng);
-  const s =
-    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-    Math.cos(toRad(aLat)) * Math.cos(toRad(bLat)) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
-  return 2 * R * Math.asin(Math.sqrt(s));
-}
 
 interface FleetVehicle {
   id: string;
@@ -53,6 +40,35 @@ export default function FleetScreen() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [elapsedMin, setElapsedMin] = useState(0);
+  // Scooters are for short trips, so the search must follow the rider.
+  // NO hardcoded fallback: a silent "default city" centre is exactly what kept
+  // making the app point at Algiers. Last-known first, then a bounded real fix.
+  const [center, setCenter] = useState<{ lat: number; lng: number } | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const perm = await ExpoLocation.requestForegroundPermissionsAsync();
+        if (!perm.granted) return;
+        const last = await ExpoLocation.getLastKnownPositionAsync();
+        if (last && !cancelled) {
+          setCenter({ lat: last.coords.latitude, lng: last.coords.longitude });
+        }
+        const current = await Promise.race([
+          ExpoLocation.getCurrentPositionAsync({ accuracy: ExpoLocation.Accuracy.Balanced }),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 8000)),
+        ]);
+        if (current && !cancelled) {
+          setCenter({ lat: current.coords.latitude, lng: current.coords.longitude });
+        }
+      } catch {
+        /* no position available — the screen says so instead of guessing */
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const activeQuery = useQuery({
     queryKey: ['fleet-active-ride'],
@@ -64,14 +80,15 @@ export default function FleetScreen() {
   });
 
   const nearbyQuery = useQuery({
-    queryKey: ['fleet-nearby'],
+    queryKey: ['fleet-nearby', center?.lat, center?.lng],
     queryFn: async () => {
+      if (!center) return [];
       const res = await apiRequest<{ vehicles: FleetVehicle[] }>(
-        `/fleet/vehicles/nearby?lat=36.7538&lng=3.0588&radiusKm=5`,
+        `/fleet/vehicles/nearby?lat=${center.lat}&lng=${center.lng}&radiusKm=5`,
       );
       return res.ok ? res.data.vehicles : [];
     },
-    enabled: !activeQuery.data,
+    enabled: !activeQuery.data && center != null,
     refetchInterval: 5000,
   });
 
@@ -119,18 +136,14 @@ export default function FleetScreen() {
     await activeQuery.refetch();
   };
 
-  // ─── Active ride view ───
+  // ─── Active ride dashboard (kept minimal on purpose: one glance, one action) ───
   if (activeQuery.data) {
+    const runningCost = 50 + 25 * elapsedMin; // 50 DA unlock + 25 DA/min
     return (
       <View className="flex-1 bg-brand-primary items-center justify-center p-lg">
-        <View className="w-24 h-24 rounded-full bg-brand-secondary/20 items-center justify-center mb-lg">
-          <Ionicons name="bicycle" size={48} color="#0E9F7B" />
-        </View>
-        <Text className="text-heading1 text-text-inverse mb-sm">{t('fleet.riding')}</Text>
-        <Text className="text-body text-text-inverse/80 mb-xs">
-          {activeQuery.data.vehicle.qrCode} · {activeQuery.data.vehicle.type}
-        </Text>
-        <Text className="text-heading2 text-text-inverse mb-lg">{elapsedMin} min</Text>
+        <Ionicons name="bicycle" size={40} color="#0E9F7B" />
+        <Text className="text-heading1 text-text-inverse mt-md">{elapsedMin} min</Text>
+        <Text className="text-heading2 text-text-inverse">{runningCost} DA</Text>
         <Text className="text-caption text-text-inverse/60 mb-xl">
           25 DA/min · billed from wallet when you end
         </Text>
@@ -151,7 +164,7 @@ export default function FleetScreen() {
     <ScrollView className="flex-1 bg-brand-primary" contentContainerClassName="p-lg">
       <Text className="text-heading1 text-text-inverse mb-sm">{t('fleet.title')}</Text>
       <Text className="text-body text-text-inverse/70 mb-lg">
-        Wallet-only: 50 DA unlock + 25 DA/min. Find a scooter near you.
+        Bien moins cher qu'une voiture : 50 DA de déverrouillage + 25 DA/min. Idéal pour les trajets courts et les arrêts multiples.
       </Text>
 
       {error ? (
@@ -160,40 +173,27 @@ export default function FleetScreen() {
         </View>
       ) : null}
 
-      {nearbyQuery.isLoading ? (
+      {center == null ? (
+        <Text className="text-body text-text-inverse/70">{t('fleet.noNearby')}</Text>
+      ) : nearbyQuery.isLoading ? (
         <ActivityIndicator size="large" color="#FB2576" />
       ) : (nearbyQuery.data ?? []).length === 0 ? (
         <Text className="text-body text-text-inverse/70">{t('fleet.noNearby')}</Text>
       ) : (
-        (nearbyQuery.data ?? []).map((v) => (
-          <View key={v.id} className="bg-surface-card rounded-xl p-lg mb-md border border-border">
-            <View className="flex-row items-center justify-between mb-xs">
-              <View className="flex-row items-center">
-                <Ionicons name="bicycle-outline" size={20} color="#FB2576" />
-                <Text className="text-body text-text-primary ml-sm">{v.qrCode}</Text>
-              </View>
-              <View className="flex-row items-center">
-                <Ionicons name="battery-charging" size={16} color={v.batteryLevel > 30 ? '#0E9F7B' : '#FF5A6E'} />
-                <Text className="text-bodySmall text-text-secondary ml-xs">{v.batteryLevel}%</Text>
-              </View>
-            </View>
-            <Text className="text-caption text-text-tertiary mb-md">
-              {v.lat != null && v.lng != null
-                ? `${v.type} · ${haversineKm(SEARCH_CENTER.lat, SEARCH_CENTER.lng, v.lat, v.lng).toFixed(1)} km away`
-                : v.type}
+        (nearbyQuery.data ?? []).map((v: FleetVehicle) => (
+          <TouchableOpacity
+            key={v.id}
+            className="flex-row items-center bg-surface-card rounded-lg px-md py-sm mb-xs border border-border"
+            onPress={() => unlock(v.id)}
+            disabled={busy}
+          >
+            <Ionicons name="bicycle-outline" size={18} color="#FB2576" />
+            <Text className="text-bodySmall text-text-primary mx-sm flex-1" numberOfLines={1}>
+              {v.qrCode}
             </Text>
-            <TouchableOpacity
-              className="bg-brand-secondary rounded-lg py-md items-center"
-              onPress={() => unlock(v.id)}
-              disabled={busy}
-            >
-              {busy ? (
-                <ActivityIndicator size="small" color="#FFFFFF" />
-              ) : (
-                <Text className="text-button text-text-inverse">{t('fleet.unlockFee')}</Text>
-              )}
-            </TouchableOpacity>
-          </View>
+            <Text className="text-caption text-text-tertiary mr-sm">{v.batteryLevel}%</Text>
+            <Text className="text-buttonSmall text-brand-secondary">{t('fleet.unlockFee')}</Text>
+          </TouchableOpacity>
         ))
       )}
     </ScrollView>

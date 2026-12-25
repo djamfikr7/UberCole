@@ -18,6 +18,7 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { useI18n } from '@ubercole/shared';
 import { apiRequest } from '../../lib/api-client';
+import { useCurrentLocation } from '../../lib/use-current-location';
 
 interface GroceryItem { id: string; name: string; price: number; category: string | null; isAvailable?: boolean }
 interface GrocerySlot { id: string; day: number; startMin: number; endMin: number; capacity: number; booked?: number; isActive?: boolean }
@@ -35,9 +36,11 @@ export default function GroceryScreen() {
   const [selectedMerchant, setSelectedMerchant] = useState<GroceryMerchant | null>(null);
   const [selectedSlot, setSelectedSlot] = useState<GrocerySlot | null>(null);
   const [cart, setCart] = useState<Record<string, number>>({});
-  const [dropoffAddress, setDropoffAddress] = useState('1 Rue Didouche Mourad, Algiers');
+  const [dropoffAddress, setDropoffAddress] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Real position only for the delivery dropoff (audit 2026-12-23).
+  const { coords: riderCoords } = useCurrentLocation();
   const [placed, setPlaced] = useState<{ order: { id: string; total: number; status: string; pickupWindow?: { start?: string; end?: string } | null } } | null>(null);
 
   const merchantsQuery = useQuery({
@@ -77,6 +80,10 @@ export default function GroceryScreen() {
 
   const placeOrder = async () => {
     if (!selectedMerchant || cartItems.length === 0 || !selectedSlot) return;
+    if (!riderCoords) {
+      setError('Position introuvable — activez le GPS pour commander.');
+      return;
+    }
     setBusy(true);
     setError(null);
     const res = await apiRequest<{ order: { id: string; total: number; status: string; pickupWindow?: unknown } }>(
@@ -85,8 +92,8 @@ export default function GroceryScreen() {
         method: 'POST',
         body: {
           items: cartItems.map((i) => ({ itemId: i.id, qty: cart[i.id] ?? 1 })),
-          dropoffLat: 36.7538,
-          dropoffLng: 3.0588,
+          dropoffLat: riderCoords.latitude,
+          dropoffLng: riderCoords.longitude,
           dropoffAddress,
           slotId: selectedSlot.id,
         },
@@ -258,7 +265,7 @@ export default function GroceryScreen() {
       ) : (merchantsQuery.data ?? []).length === 0 ? (
         <Text className="text-bodySmall text-text-tertiary text-center mt-xl">{t('common.notAvailable')}</Text>
       ) : (
-        (merchantsQuery.data ?? []).map((m) => (
+        (merchantsQuery.data ?? []).map((m: GroceryMerchant) => (
           <TouchableOpacity
             key={m.id}
             className="bg-surface-card rounded-xl border border-border p-md mb-sm flex-row items-center"

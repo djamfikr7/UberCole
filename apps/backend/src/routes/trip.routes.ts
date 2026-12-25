@@ -25,7 +25,7 @@ import { summarizeRatings } from '../services/rating.service.js';
 import { trackEvent } from '../services/analytics.service.js';
 import { advanceQuestProgress } from '../services/quest.service.js';
 import { notifyUser } from '../services/notification.service.js';
-import { emitToTripRoom } from '../realtime/socket.handlers.js';
+import { emitToTripRoom, emitDispatchAlert } from '../realtime/socket.handlers.js';
 import { registerDemand, removeDemand } from '../services/surge.service.js';
 import { computeUserTier } from './loyalty.routes.js';
 import { getRoute, getRouteViaLatLngs } from '../services/maps.service.js';
@@ -304,6 +304,19 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
     // G3: server-side analytics
     trackEvent(prisma, { userId: riderId, eventType: 'trip_requested', eventData: { vehicleType: data.vehicleType, fareEstimate: fareResult.fareEstimate }, platform: 'SERVER' });
 
+    if (immediate) {
+      emitDispatchAlert({
+        id: `long-wait-${trip.id}`,
+        type: 'LONG_WAIT',
+        severity: 'info',
+        title: `New ${data.vehicleType} request`,
+        message: `Rider ${riderId} requested ${data.pickupAddress} → ${data.destinationAddress}`,
+        tripId: trip.id,
+        acknowledged: false,
+        createdAt: trip.createdAt.toISOString(),
+      });
+    }
+
     return reply.status(201).send({
       trip: redactStartPin(trip, { role: 'RIDER', userId: riderId }),
       fare: {
@@ -378,7 +391,7 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       where: { id },
       include: {
         rider: { select: { id: true, fullName: true, phone: true, avatarUrl: true } },
-        driver: { include: { user: { select: { fullName: true, phone: true, avatarUrl: true } }, activeVehicle: true } },
+        driver: { include: { user: { select: { id: true, fullName: true, phone: true, avatarUrl: true } }, activeVehicle: true } },
         payment: true,
         ratings: true,
         stops: { orderBy: { sequence: 'asc' } },
@@ -388,7 +401,14 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
     if (!trip) return reply.status(404).send({ error: 'NOT_FOUND', message: 'Trip not found' });
 
     const { role, userId } = request.user as { role: string; userId: string };
-    if (role === 'RIDER' && trip.riderId !== userId) {
+    const isAdminOrDispatcher = role === 'ADMIN' || role === 'DISPATCHER';
+    let isAssignedDriver = false;
+    if (role === 'DRIVER') {
+      const driverProfile = await prisma.driverProfile.findUnique({ where: { userId } });
+      isAssignedDriver = !!driverProfile && trip.driverId === driverProfile.id;
+    }
+    const isOwnerRider = role === 'RIDER' && trip.riderId === userId;
+    if (!isAdminOrDispatcher && !isOwnerRider && !isAssignedDriver) {
       return reply.status(403).send({ error: 'FORBIDDEN' });
     }
 
@@ -436,6 +456,9 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       amount: Number(completedTrip.fareEstimate),
       paymentMethod: completedTrip.paymentMethod,
     });
+    if ('error' in chargeResult) {
+      return reply.status(422).send({ error: chargeResult.error, message: chargeResult.message });
+    }
 
     // Update driver performance metrics
     if (driverProfile) {
@@ -465,13 +488,11 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
 
     return reply.send({
       trip: redactStartPin(completedTrip, { role, userId }),
-      payment: 'error' in chargeResult
-        ? { status: 'pending', note: chargeResult.message }
-        : {
-            status: chargeResult.status,
-            driverEarning: chargeResult.driverEarning,
-            requiresConfirmation: completedTrip.paymentMethod === 'CASH',
-          },
+      payment: {
+        status: chargeResult.status,
+        driverEarning: chargeResult.driverEarning,
+        requiresConfirmation: completedTrip.paymentMethod === 'CASH',
+      },
     });
   });
 
@@ -562,19 +583,25 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
     }
 
     const { role, userId } = request.user as { role: string; userId: string };
+    const isAdminOrDispatcher = role === 'ADMIN' || role === 'DISPATCHER';
+    if (!isAdminOrDispatcher && role !== 'RIDER' && role !== 'DRIVER') {
+      return reply.status(403).send({ error: 'FORBIDDEN', message: 'Not authorized to cancel trips' });
+    }
 
     // Verify ownership: riders can only cancel their own trips, drivers only assigned trips
-    if (role === 'RIDER' && trip.riderId !== userId) {
+    if (!isAdminOrDispatcher && role === 'RIDER' && trip.riderId !== userId) {
       return reply.status(403).send({ error: 'FORBIDDEN', message: 'Not your trip' });
     }
-    if (role === 'DRIVER') {
+    if (!isAdminOrDispatcher && role === 'DRIVER') {
       const driverProfile = await prisma.driverProfile.findUnique({ where: { userId } });
       if (!driverProfile || driverProfile.id !== trip.driverId) {
         return reply.status(403).send({ error: 'FORBIDDEN', message: 'Not your trip' });
       }
     }
 
-    const cancelStatus = role === 'DRIVER' ? 'CANCELLED_BY_DRIVER' : 'CANCELLED_BY_RIDER';
+    const cancelStatus = role === 'DRIVER' ? 'CANCELLED_BY_DRIVER'
+      : role === 'RIDER' ? 'CANCELLED_BY_RIDER'
+      : 'CANCELLED_BY_SYSTEM';
 
     const updated = await prisma.trip.update({
       where: { id },

@@ -156,19 +156,21 @@ function PermissionRow({ icon, tint, title, body }: PermissionRowProps) {
 function Permissions({ onDone }: { onDone: () => void }) {
   const [busy, setBusy] = useState(false);
 
+  // Bounded wait: a dismissed OS dialog leaves the promise pending forever,
+  // which used to freeze the button on a spinner.
+  const bounded = async <T,>(p: Promise<T>, ms: number): Promise<T | null> => {
+    try {
+      return await Promise.race([p, new Promise<null>((resolve) => setTimeout(() => resolve(null), ms))]);
+    } catch {
+      return null;
+    }
+  };
+
   const handleAllow = async () => {
     setBusy(true);
     // Best-effort requests — never block onboarding on a permission error.
-    try {
-      await Location.requestForegroundPermissionsAsync();
-    } catch {
-      /* ignore */
-    }
-    try {
-      await Notifications.requestPermissionsAsync();
-    } catch {
-      /* ignore */
-    }
+    await bounded(Location.requestForegroundPermissionsAsync(), 15000);
+    await bounded(Notifications.requestPermissionsAsync(), 15000);
     setBusy(false);
     onDone();
   };

@@ -187,7 +187,7 @@ export default function SharedRidesScreen() {
           ) : (ridesQuery.data ?? []).length === 0 ? (
             <Text className="text-body text-text-inverse/70">{t('shared.noDepartures')}</Text>
           ) : (
-            (ridesQuery.data ?? []).map((ride) => (
+            (ridesQuery.data ?? []).map((ride: RideResult) => (
               <View key={ride.id} className="bg-surface-card rounded-xl p-lg mb-md border border-border">
                 <Text className="text-body text-text-primary mb-xs" numberOfLines={1}>
                   {ride.route?.name ?? ride.mode}
@@ -225,7 +225,7 @@ export default function SharedRidesScreen() {
       {(bookingsQuery.data ?? []).length === 0 ? (
         <Text className="text-body text-text-inverse/70 mb-lg">{t('shared.noBookings')}</Text>
       ) : (
-        (bookingsQuery.data ?? []).map((b) => (
+        (bookingsQuery.data ?? []).map((b: MyBooking) => (
           <View key={b.id} className="bg-surface-card rounded-xl p-lg mb-md border border-border">
             <View className="flex-row justify-between mb-xs">
               <Text className="text-body text-text-primary">{b.ride?.route?.name ?? 'Shared ride'}</Text>

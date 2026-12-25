@@ -61,7 +61,12 @@ export const adminRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
     if (!user) return reply.status(404).send({ error: 'NOT_FOUND' });
 
     const recentTrips = await prisma.trip.findMany({
-      where: { OR: [{ riderId: id }, { driverId: id }] },
+      where: {
+        OR: [
+          { riderId: id },
+          ...(user.driverProfile ? [{ driver: { userId: id } }] : []),
+        ],
+      },
       take: 10,
       orderBy: { requestedAt: 'desc' },
     });
@@ -545,12 +550,22 @@ export const adminRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
     }
 
     const adminId = (request.user as any).userId;
-    const amount = Number(topUp.amount);
 
-    // Atomic: credit wallet + ledger transaction + mark top-up confirmed
+    // Atomic: credit wallet + ledger transaction + mark top-up confirmed, with
+    // a conditional PENDING status guard so double-confirm cannot double-credit.
     const confirmed = await prisma.$transaction(async (tx: any) => {
-      let wallet = await tx.wallet.findUnique({ where: { userId: topUp.userId } });
-      if (!wallet) wallet = await tx.wallet.create({ data: { userId: topUp.userId } });
+      const claimed = await tx.walletTopUp.updateMany({
+        where: { id, status: 'PENDING' },
+        data: { status: 'CONFIRMED', confirmedBy: adminId, confirmedAt: new Date() },
+      });
+      if (claimed.count !== 1) {
+        return null;
+      }
+
+      const topUpRow = await tx.walletTopUp.findUniqueOrThrow({ where: { id } });
+      const amount = Number(topUpRow.amount);
+      let wallet = await tx.wallet.findUnique({ where: { userId: topUpRow.userId } });
+      if (!wallet) wallet = await tx.wallet.create({ data: { userId: topUpRow.userId } });
 
       const newBalance = Number(wallet.balance) + amount;
       await tx.wallet.update({ where: { id: wallet.id }, data: { balance: newBalance } });
@@ -560,38 +575,39 @@ export const adminRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
           type: 'TOP_UP',
           amount,
           balanceAfter: newBalance,
-          description: `Cash top-up confirmed (ref ${topUp.reference ?? topUp.id})`,
-          reference: topUp.reference ?? topUp.id,
+          description: `Cash top-up confirmed (ref ${topUpRow.reference ?? topUpRow.id})`,
+          reference: topUpRow.reference ?? topUpRow.id,
         },
       });
       await postWalletMovement(tx, {
         walletTxId: walletTx.id,
-        userId: topUp.userId,
+        userId: topUpRow.userId,
         amount,
         type: 'TOP_UP',
         direction: LedgerDirection.CREDIT,
         refType: 'WalletTopUp',
         refId: id,
       });
-      return tx.walletTopUp.update({
-        where: { id },
-        data: { status: 'CONFIRMED', confirmedBy: adminId, confirmedAt: new Date() },
+      await tx.auditLog.create({
+        data: { adminId, action: 'CONFIRM_WALLET_TOPUP', resource: 'WalletTopUp', resourceId: id, changes: { amount, userId: topUpRow.userId } },
       });
+      return { topUp: await tx.walletTopUp.findUniqueOrThrow({ where: { id } }), amount, userId: topUpRow.userId };
     });
 
-    await prisma.auditLog.create({
-      data: { adminId, action: 'CONFIRM_WALLET_TOPUP', resource: 'WalletTopUp', resourceId: id, changes: { amount, userId: topUp.userId } },
-    });
+    if (!confirmed) {
+      const current = await prisma.walletTopUp.findUnique({ where: { id } });
+      return reply.status(409).send({ error: 'TOPUP_ALREADY_PROCESSED', message: `Top-up is ${current?.status ?? 'PROCESSED'}` });
+    }
 
     // Notify user their top-up was confirmed
-    void notifyUser(prisma, topUp.userId, {
+    void notifyUser(prisma, confirmed.userId, {
       type: 'TOPUP_CONFIRMED',
       title: 'Wallet top-up confirmed',
-      body: `Your cash top-up of $${amount.toFixed(2)} has been confirmed. Your wallet balance has been updated.`,
-      data: { topUpId: id, amount },
+      body: `Your cash top-up of $${confirmed.amount.toFixed(2)} has been confirmed. Your wallet balance has been updated.`,
+      data: { topUpId: id, amount: confirmed.amount },
     });
 
-    return reply.send({ topUp: confirmed });
+    return reply.send({ topUp: confirmed.topUp });
   });
 
   // POST /admin/wallet-topups/:id/reject — reject a top-up request (no balance change)
@@ -607,17 +623,27 @@ export const adminRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
       return reply.status(409).send({ error: 'TOPUP_ALREADY_PROCESSED', message: `Top-up is ${topUp.status}` });
     }
 
-    const updated = await prisma.walletTopUp.update({
-      where: { id },
-      data: { status: 'REJECTED', rejectionReason: reason, confirmedBy: (request.user as any).userId, confirmedAt: new Date() },
+    const adminId = (request.user as any).userId;
+    const updated = await prisma.$transaction(async (tx: any) => {
+      const claimed = await tx.walletTopUp.updateMany({
+        where: { id, status: 'PENDING' },
+        data: { status: 'REJECTED', rejectionReason: reason, confirmedBy: adminId, confirmedAt: new Date() },
+      });
+      if (claimed.count !== 1) return null;
+      const row = await tx.walletTopUp.findUniqueOrThrow({ where: { id } });
+      await tx.auditLog.create({
+        data: { adminId, action: 'REJECT_WALLET_TOPUP', resource: 'WalletTopUp', resourceId: id, changes: { reason, userId: row.userId } },
+      });
+      return row;
     });
 
-    await prisma.auditLog.create({
-      data: { adminId: (request.user as any).userId, action: 'REJECT_WALLET_TOPUP', resource: 'WalletTopUp', resourceId: id, changes: { reason, userId: topUp.userId } },
-    });
+    if (!updated) {
+      const current = await prisma.walletTopUp.findUnique({ where: { id } });
+      return reply.status(409).send({ error: 'TOPUP_ALREADY_PROCESSED', message: `Top-up is ${current?.status ?? 'PROCESSED'}` });
+    }
 
     // Notify user their top-up was rejected
-    void notifyUser(prisma, topUp.userId, {
+    void notifyUser(prisma, updated.userId, {
       type: 'TOPUP_REJECTED',
       title: 'Wallet top-up rejected',
       body: reason

@@ -23,6 +23,11 @@ const monorepoRoot = path.resolve(projectRoot, '../..');
 
 const config = getDefaultConfig(projectRoot);
 
+// Cap bundler workers: several Gradle daemons already hold memory on this
+// machine, and unbounded Metro workers ran the JS heap out during release
+// builds ("Fatal JavaScript out of memory").
+config.maxWorkers = 2;
+
 config.watchFolders = [monorepoRoot];
 
 // Per-app Metro cache: the default os.tmpdir()/metro-cache is shared by all

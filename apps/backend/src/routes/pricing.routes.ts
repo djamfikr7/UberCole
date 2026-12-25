@@ -149,7 +149,6 @@ export const pricingRoutes: FastifyPluginAsync = async (fastify: FastifyInstance
   fastify.post('/promo/validate', { preHandler: [authenticate] }, async (request, reply) => {
     const schema = z.object({
       code: z.string().min(1),
-      userId: z.string().min(1),
       tripFare: z.number().positive(),
       vehicleType: z.enum(['ECONOMY', 'COMFORT', 'PREMIUM', 'XL', 'LUX', 'BIKE']),
       isFirstTrip: z.boolean().optional().default(false),
@@ -159,7 +158,9 @@ export const pricingRoutes: FastifyPluginAsync = async (fastify: FastifyInstance
       return reply.status(400).send({ error: 'VALIDATION_ERROR', details: parseResult.error.flatten() });
     }
 
-    const { code, userId, tripFare, vehicleType, isFirstTrip } = parseResult.data;
+    // Never trust a client-supplied userId: promo eligibility belongs to the JWT user.
+    const { code, tripFare, vehicleType, isFirstTrip } = parseResult.data;
+    const userId = (request.user as { userId: string }).userId;
     const result = await validatePromo(prisma, code, userId, {
       tripFare,
       vehicleType,

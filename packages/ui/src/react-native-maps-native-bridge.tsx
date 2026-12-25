@@ -395,7 +395,7 @@ export const MapView = React.forwardRef<MapCameraHandle, MapViewProps>(function 
       draggable?: boolean;
     }> = [];
     const pls: Array<{
-      points: LatLng[];
+      points: Array<{ lat: number; lng: number }>;
       color: string;
       width: number;
     }> = [];
@@ -424,7 +424,9 @@ export const MapView = React.forwardRef<MapCameraHandle, MapViewProps>(function 
       // Polyline child
       if (cp.coordinates && Array.isArray(cp.coordinates) && cp.coordinates.length >= 2) {
         pls.push({
-          points: cp.coordinates,
+          // The WebView side reads p.lng / p.lat, so normalize here (markers
+          // already cross the bridge as {lat, lng}).
+          points: cp.coordinates.map((c: LatLng) => ({ lat: c.latitude, lng: c.longitude })),
           color: cp.strokeColor ?? '#0EA5E9',
           width: cp.strokeWidth ?? 5,
         });
@@ -433,7 +435,7 @@ export const MapView = React.forwardRef<MapCameraHandle, MapViewProps>(function 
       // Circle child → sampled ring polyline (native bridge has no fill layer)
       if (cp.center?.latitude !== undefined && typeof cp.radius === 'number') {
         pls.push({
-          points: circleRing(cp.center, cp.radius),
+          points: circleRing(cp.center, cp.radius).map((c: LatLng) => ({ lat: c.latitude, lng: c.longitude })),
           color: cp.strokeColor ?? '#FB2576',
           width: cp.strokeWidth ?? 2,
         });

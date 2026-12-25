@@ -30,10 +30,11 @@ describe('stale-state predicates', () => {
       ),
     ).toBe(true);
   });
-  it('flags old unassigned deliveries only', () => {
+  it('flags old REQUESTED and ASSIGNED deliveries', () => {
     expect(isStaleDelivery({ status: 'REQUESTED', createdAt: old }, now)).toBe(true);
     expect(isStaleDelivery({ status: 'REQUESTED', createdAt: recent }, now)).toBe(false);
-    expect(isStaleDelivery({ status: 'ASSIGNED', createdAt: old }, now)).toBe(false);
+    expect(isStaleDelivery({ status: 'ASSIGNED', createdAt: old }, now)).toBe(true);
+    expect(isStaleDelivery({ status: 'ASSIGNED', createdAt: recent }, now)).toBe(false);
     expect(isStaleDelivery({ status: 'DELIVERED', createdAt: old }, now)).toBe(false);
   });
   it('uses a stable cancel reason', () => {

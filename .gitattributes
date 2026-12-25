@@ -1,0 +1,8 @@
+# Shell scripts, systemd units and compose files must keep LF endings: CRLF
+# breaks bash and systemd on the Linux server. Windows-only .cmd files stay CRLF.
+*.sh          text eol=lf
+*.service     text eol=lf
+*.timer       text eol=lf
+*.env.example text eol=lf
+docker-compose*.yml text eol=lf
+*.cmd         text eol=crlf

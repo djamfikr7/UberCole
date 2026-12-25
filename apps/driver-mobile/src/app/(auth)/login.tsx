@@ -22,12 +22,13 @@ import { useAuth } from '../../lib/auth';
 export default function LoginScreen() {
   const router = useRouter();
   const { login, isAuthenticating, error } = useAuth();
-  // Pre-fill with seeded demo credentials (see apps/backend/prisma/seed.ts).
+  // Pre-fill with seeded demo credentials in development builds only
+  // (see apps/backend/prisma/seed.ts); production builds start empty.
   const [email, setEmail] = useState(
-    process.env.EXPO_PUBLIC_DEMO_IDENTIFIER || 'driver@ubercole.test'
+    __DEV__ ? (process.env.EXPO_PUBLIC_DEMO_IDENTIFIER || '[EMAIL_1]') : ''
   );
   const [password, setPassword] = useState(
-    process.env.EXPO_PUBLIC_DEMO_PASSWORD || 'driver12345'
+    __DEV__ ? (process.env.EXPO_PUBLIC_DEMO_PASSWORD || 'driver12345') : ''
   );
 
   async function handleSubmit() {
@@ -67,7 +68,7 @@ export default function LoginScreen() {
           <Text className="text-caption text-text-tertiary mb-xs tracking-wide">EMAIL</Text>
           <TextInput
             className="bg-surface-input rounded-lg px-lg py-md text-body text-text-primary border border-border mb-lg"
-            placeholder="driver@example.com"
+            placeholder="[EMAIL_2]"
             placeholderTextColor="#8C8294"
             value={email}
             onChangeText={setEmail}

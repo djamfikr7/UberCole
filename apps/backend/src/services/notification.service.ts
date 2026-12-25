@@ -5,7 +5,7 @@
  * flows through `notifyUser()`, which:
  *   1. Persists an in-app Notification row (Prisma)
  *   2. Pushes a realtime `notification:new` event via Socket.IO (room `user:{userId}`)
- *   3. Fans-out to external delivery channels (FCM push, SMS via Twilio, email via SES)
+ *   3. Fans-out to external delivery channels (FCM push, SMS via Twilio, email via SMTP or SES)
  *      — each channel records SKIPPED in the delivery trail when its env config
  *        is absent, so the system works fully in local dev with zero external
  *        dependencies and never claims an unsent delivery.
@@ -17,9 +17,9 @@
 
 import type { Server as SocketIOServer } from 'socket.io';
 import type { PrismaClient, Prisma } from '@prisma/client';
-import crypto from 'crypto';
 import { logger } from '../utils/logger.js';
 import { FeatureFlagService } from './feature-flags.service.js';
+import { renderEmail, sendEmail } from './email.service.js';
 
 // ─── Module-level Socket.IO holder ─────────────────────────
 // Set once at startup via initNotificationService(); routes/workers call notifyUser()
@@ -42,6 +42,16 @@ export interface NotifyPayload {
   data?: Record<string, unknown>;
 }
 
+export interface NotifyOptions {
+  /**
+   * Email channel policy:
+   *   auto  (default) honor the `email_notifications` product flag
+   *   force           always send (transactional mail such as OTP)
+   *   skip            never send by email (the caller sends it itself)
+   */
+  email?: 'auto' | 'force' | 'skip';
+}
+
 /**
  * Create + deliver a notification to a single user.
  * Never throws — delivery failures are logged and swallowed so callers
@@ -51,6 +61,7 @@ export async function notifyUser(
   prisma: PrismaClient,
   userId: string,
   payload: NotifyPayload,
+  options?: NotifyOptions,
 ): Promise<void> {
   try {
     // 1. Persist in-app notification
@@ -80,7 +91,7 @@ export async function notifyUser(
     // Each channel can reject (e.g. a prisma lookup) — always attach .catch()
     // so a failed delivery can never surface as an unhandled rejection and
     // crash the process (ResilienceAudit #4).
-    void deliverChannels(prisma, userId, notification.id, payload).catch((err) => {
+    void deliverChannels(prisma, userId, notification.id, payload, options).catch((err) => {
       logger.error({ err, userId, type: payload.type }, 'External channel delivery crashed (fire-and-forget)');
     });
 
@@ -128,6 +139,7 @@ async function deliverChannels(
   userId: string,
   notificationId: string,
   payload: NotifyPayload,
+  options?: NotifyOptions,
 ): Promise<void> {
   // Feature-flag gates (admin-toggleable). Redis failures fall back to defaults
   // via FeatureFlagService (ResilienceAudit #11).
@@ -172,8 +184,13 @@ async function deliverChannels(
     await deliverSms(ctx);
   }
 
-  // ── Email (SES) ──────────────────────────────────────────────
-  if (prefs.emailEnabled && (await flagOf('email_notifications'))) {
+  // ── Email (SMTP locally / SES or any relay in the cloud) ───────
+  const emailMode = options?.email ?? 'auto';
+  if (
+    prefs.emailEnabled &&
+    emailMode !== 'skip' &&
+    (emailMode === 'force' || (await flagOf('email_notifications')))
+  ) {
     await deliverEmail(ctx);
   }
 }
@@ -277,86 +294,36 @@ async function deliverSms(ctx: ChannelCtx): Promise<void> {
   }
 }
 
-// ─── AWS SigV4 signing (minimal, for SES REST) ──────────────
-const sha256hex = (data: string): string => crypto.createHash('sha256').update(data, 'utf8').digest('hex');
-const hmac = (key: Buffer | string, data: string): Buffer => crypto.createHmac('sha256', key).update(data, 'utf8').digest();
-
-function signV4(opts: {
-  secret: string;
-  date: Date;
-  region: string;
-  service: string;
-  canonicalRequest: string;
-}): { amzDate: string; scope: string; signature: string } {
-  const amzDate = opts.date.toISOString().replace(/[:-]|\.\d{3}/g, '');
-  const dateStamp = amzDate.slice(0, 8);
-  const scope = `${dateStamp}/${opts.region}/${opts.service}/aws4_request`;
-  const stringToSign = ['AWS4-HMAC-SHA256', amzDate, scope, sha256hex(opts.canonicalRequest)].join('\n');
-  const kDate = hmac(`AWS4${opts.secret}`, dateStamp);
-  const kRegion = hmac(kDate, opts.region);
-  const kService = hmac(kRegion, opts.service);
-  const kSigning = hmac(kService, 'aws4_request');
-  return { amzDate, scope, signature: hmac(kSigning, stringToSign).toString('hex') };
-}
-
 /**
- * Email via AWS SES REST API (real adapter, SigV4-signed, no SDK dependency).
- * Required env: AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, SES_REGION, SES_FROM_EMAIL.
+ * Email via the configured provider: SMTP (Mailpit locally, any cloud relay
+ * in production) or the AWS SES API. Provider selection lives in
+ * email.service.ts, so local → VPS is configuration only.
  */
 async function deliverEmail(ctx: ChannelCtx): Promise<void> {
-  const region = process.env.SES_REGION;
-  const fromEmail = process.env.SES_FROM_EMAIL;
-  const accessKey = process.env.AWS_ACCESS_KEY_ID;
-  const secretKey = process.env.AWS_SECRET_ACCESS_KEY;
-  if (!region || !fromEmail || !accessKey || !secretKey) {
-    await recordDelivery(ctx, 'EMAIL', 'SKIPPED', 'SES env not configured');
-    return;
-  }
   const user = await ctx.prisma.user.findUnique({ where: { id: ctx.userId }, select: { email: true } });
   if (!user?.email) {
     await recordDelivery(ctx, 'EMAIL', 'SKIPPED', 'No email on user');
     return;
   }
   try {
-    // SES Query API (SendEmail), form-encoded body signed with SigV4
-    const form = new URLSearchParams({
-      Action: 'SendEmail',
-      Version: '2010-12-01',
-      Source: fromEmail,
-      'Destination.ToAddresses.member.1': user.email,
-      'Message.Subject.Data': ctx.payload.title.slice(0, 998),
-      'Message.Body.Text.Data': ctx.payload.body.slice(0, 10_000),
+    const mail = renderEmail('notification', {
+      title: ctx.payload.title,
+      body: ctx.payload.body,
     });
-    const host = `email.${region}.amazonaws.com`;
-    const now = new Date();
-    const body = form.toString();
-    const canonicalRequest = [
-      'POST',
-      '/',
-      '',
-      `content-type:application/x-www-form-urlencoded; charset=utf-8\nhost:${host}\nx-amz-date:${now.toISOString().replace(/[:-]|\.\d{3}/g, '')}`,
-      'content-type;host;x-amz-date',
-      sha256hex(body),
-    ].join('\n');
-    const signed = signV4({ secret: secretKey, date: now, region, service: 'email', canonicalRequest });
-    const res = await fetch(`https://${host}/`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded; charset=utf-8',
-        'X-Amz-Date': signed.amzDate,
-        Authorization: `AWS4-HMAC-SHA256 Credential=${accessKey}/${signed.scope}, SignedHeaders=content-type;host;x-amz-date, Signature=${signed.signature}`,
-      },
-      body,
-      signal: AbortSignal.timeout(8000),
+    await sendEmail({
+      to: user.email,
+      subject: mail.subject,
+      text: mail.text,
+      html: mail.html,
     });
-    if (!res.ok) {
-      const detail = (await res.text().catch(() => '')).slice(0, 300);
-      throw new Error(`SES HTTP ${res.status}: ${detail}`);
-    }
     await recordDelivery(ctx, 'EMAIL', 'SENT');
-    logger.info({ userId: ctx.userId, email: user.email, type: ctx.payload.type }, 'Email: sent via SES');
   } catch (err) {
-    await recordDelivery(ctx, 'EMAIL', 'FAILED', String((err as Error).message ?? err).slice(0, 500));
-    logger.warn({ err, userId: ctx.userId }, 'Email: SES send failed');
+    const message = String((err as Error).message ?? err).slice(0, 500);
+    if (message.startsWith('No email provider configured')) {
+      await recordDelivery(ctx, 'EMAIL', 'SKIPPED', message);
+      return;
+    }
+    await recordDelivery(ctx, 'EMAIL', 'FAILED', message);
+    logger.warn({ err, userId: ctx.userId }, 'Email send failed');
   }
 }

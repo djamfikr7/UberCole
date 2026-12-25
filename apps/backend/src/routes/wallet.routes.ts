@@ -19,6 +19,8 @@ const withdrawSchema = z.object({
   destination: z.string().optional(),
 });
 
+class InsufficientFundsError extends Error {}
+
 export const walletRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) => {
   const { prisma } = fastify as any;
 
@@ -76,30 +78,59 @@ export const walletRoutes: FastifyPluginAsync = async (fastify: FastifyInstance)
     const parseResult = withdrawSchema.safeParse(request.body);
     if (!parseResult.success) return reply.status(400).send({ error: 'VALIDATION_ERROR', details: parseResult.error.flatten() });
 
-    const { amount } = parseResult.data;
-    const wallet = await prisma.wallet.findUnique({ where: { userId: (request.user as any).userId } });
-    if (!wallet) return reply.status(404).send({ error: 'WALLET_NOT_FOUND' });
-    if (Number(wallet.balance) < amount) return reply.status(422).send({ error: 'INSUFFICIENT_FUNDS' });
+    const { amount, destination } = parseResult.data;
+    const userId = (request.user as any).userId;
 
-    const newBalance = Number(wallet.balance) - amount;
+    // Atomic: conditional debit + PayoutRequest creation in a single DB
+    // transaction. Two concurrent withdrawals cannot both spend the same balance.
+    let updatedWallet;
+    try {
+      updatedWallet = await prisma.$transaction(async (tx: any) => {
+        const debited = await tx.wallet.updateMany({
+          where: { userId, balance: { gte: amount } },
+          data: { balance: { decrement: amount } },
+        });
+        if (debited.count === 0) throw new InsufficientFundsError();
 
-    // Atomic: deduct balance + create transaction in a single DB transaction
-    const updatedWallet = await prisma.$transaction(async (tx: any) => {
-      const w = await tx.wallet.update({ where: { id: wallet.id }, data: { balance: newBalance } });
-      const walletTx = await tx.walletTransaction.create({ data: { walletId: wallet.id, type: 'WITHDRAWAL', amount, balanceAfter: newBalance, description: 'Driver withdrawal' } });
-      await postWalletMovement(tx, {
-        walletTxId: walletTx.id,
-        userId: (request.user as any).userId,
-        amount,
-        type: 'WITHDRAWAL',
-        direction: LedgerDirection.DEBIT,
-        // Drivers earn into DRIVER_PAYABLE; debit that account, not USER_WALLET.
-        ownerKind: LedgerAccountKind.DRIVER_PAYABLE,
+        const w = await tx.wallet.findUniqueOrThrow({ where: { userId } });
+        const newBalance = Number(w.balance);
+        const walletTx = await tx.walletTransaction.create({
+          data: {
+            walletId: w.id,
+            type: 'WITHDRAWAL',
+            amount: -amount,
+            balanceAfter: newBalance,
+            description: 'Driver withdrawal',
+          },
+        });
+        await postWalletMovement(tx, {
+          walletTxId: walletTx.id,
+          userId,
+          amount,
+          type: 'WITHDRAWAL',
+          direction: LedgerDirection.DEBIT,
+          // Drivers earn into DRIVER_PAYABLE; debit that account, not USER_WALLET.
+          ownerKind: LedgerAccountKind.DRIVER_PAYABLE,
+        });
+        const payout = await tx.payoutRequest.create({
+          data: {
+            userId,
+            role: 'DRIVER',
+            amount,
+            method: 'CASH',
+            ...(destination ? { reference: destination } : {}),
+          },
+        });
+        return { wallet: w, payout };
       });
-      return w;
-    });
+    } catch (err) {
+      if (err instanceof InsufficientFundsError) {
+        return reply.status(422).send({ error: 'INSUFFICIENT_FUNDS' });
+      }
+      throw err;
+    }
 
-    return reply.send({ wallet: updatedWallet });
+    return reply.send({ wallet: updatedWallet.wallet, payout: updatedWallet.payout });
   });
 
   // GET /wallet/transactions

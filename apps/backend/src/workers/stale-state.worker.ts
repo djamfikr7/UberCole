@@ -8,7 +8,10 @@
  * - Trips: non-terminal, non-SCHEDULED, `requestedAt` older than 24h →
  *   CANCELLED_BY_SYSTEM (`STALE_AUTO_CANCEL`). SCHEDULED trips are only
  *   reaped once their pickup window has passed.
- * - Deliveries: unassigned REQUESTED older than 24h → CANCELLED.
+ * - Deliveries: unassigned REQUESTED older than 24h, or ASSIGNED older than
+ *   24h → CANCELLED (abandoned 74h ASSIGNED deliveries must not linger).
+ * - Fleet vehicles: IN_USE with no ACTIVE FleetRide → AVAILABLE (dangling
+ *   lock left by a failed/402 unlock settlement).
  */
 import type { PrismaClient } from '@prisma/client';
 import { logger } from '../utils/logger.js';
@@ -38,11 +41,11 @@ interface DeliveryRow {
 }
 
 export function isStaleDelivery(delivery: DeliveryRow, nowMs: number): boolean {
-  if (delivery.status !== 'REQUESTED') return false;
+  if (delivery.status !== 'REQUESTED' && delivery.status !== 'ASSIGNED') return false;
   return nowMs - delivery.createdAt.getTime() >= STALE_ACTIVE_AFTER_MS;
 }
 
-export async function reapStaleState(prisma: PrismaClient): Promise<{ trips: number; deliveries: number }> {
+export async function reapStaleState(prisma: PrismaClient): Promise<{ trips: number; deliveries: number; fleet: number }> {
   const now = new Date();
   // Concrete trips: fetch candidates, predicate decides (keeps the logic
   // identical to the unit-tested pure functions above).
@@ -61,14 +64,28 @@ export async function reapStaleState(prisma: PrismaClient): Promise<{ trips: num
     });
     trips = r.count;
   }
-  const deliveries = await prisma.delivery.updateMany({
-    where: { status: 'REQUESTED', createdAt: { lt: new Date(now.getTime() - STALE_ACTIVE_AFTER_MS) } },
-    data: { status: 'CANCELLED' },
+  const deliveryCandidates = await prisma.delivery.findMany({
+    where: { status: { in: ['REQUESTED', 'ASSIGNED'] }, createdAt: { lt: new Date(now.getTime() - STALE_ACTIVE_AFTER_MS) } },
+    select: { id: true, status: true, createdAt: true },
   });
-  if (trips > 0 || deliveries.count > 0) {
-    logger.info({ trips, deliveries: deliveries.count }, 'Stale-state reaper swept rows');
+  const staleDeliveryIds = deliveryCandidates
+    .filter((d) => isStaleDelivery(d, now.getTime()))
+    .map((d) => d.id);
+  const deliveries = staleDeliveryIds.length > 0
+    ? (await prisma.delivery.updateMany({
+        where: { id: { in: staleDeliveryIds } },
+        data: { status: 'CANCELLED' },
+      })).count
+    : 0;
+  // Free fleet vehicles stuck IN_USE without an active ride.
+  const fleet = (await prisma.fleetVehicle.updateMany({
+    where: { status: 'IN_USE', rides: { none: { status: 'ACTIVE' } } },
+    data: { status: 'AVAILABLE' },
+  })).count;
+  if (trips > 0 || deliveries > 0 || fleet > 0) {
+    logger.info({ trips, deliveries, fleet }, 'Stale-state reaper swept rows');
   }
-  return { trips, deliveries: deliveries.count };
+  return { trips, deliveries, fleet };
 }
 
 export function startStaleStateWorker(prisma: PrismaClient): NodeJS.Timeout {

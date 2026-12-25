@@ -269,7 +269,7 @@ export default function NegotiateScreen() {
   // ─── Live offer view ───────────────────────────────────────
   if (offer) {
     const open = detail ? detail.offer.status === 'OPEN' : true;
-    const responses = (detail?.responses ?? []).filter((r) => r.status === 'PENDING');
+    const responses = (detail?.responses ?? []).filter((r: OfferDetail['responses'][number]) => r.status === 'PENDING');
     return (
       <ScrollView className="flex-1 bg-brand-primary" contentContainerClassName="p-lg">
         <View className="bg-surface-card rounded-xl p-lg mb-lg border border-border">
@@ -297,7 +297,7 @@ export default function NegotiateScreen() {
           {responses.length === 0 ? 'Waiting for driver responses…' : 'Drivers who responded'}
         </Text>
 
-        {responses.map((r) => (
+        {responses.map((r: OfferDetail['responses'][number]) => (
           <View key={r.id} className="bg-surface-card rounded-xl p-lg mb-md border border-border">
             <View className="flex-row items-center mb-sm">
               <View className="w-10 h-10 rounded-full bg-brand-primary/10 items-center justify-center mr-md">

@@ -1,0 +1,14 @@
+# Daily at 03:00 server time. Randomised a little so it never collides with the
+# nightly database dump on the same minute.
+
+[Unit]
+Description=Start the UberCole CPU pulse daily at 03:00
+
+[Timer]
+OnCalendar=*-*-* 03:00:00
+RandomizedDelaySec=15min
+Persistent=true
+Unit=ubercole-busy.service
+
+[Install]
+WantedBy=timers.target

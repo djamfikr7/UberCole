@@ -35,6 +35,18 @@ services:
       timeout: 3s
       retries: 5
 
+  # ─── Mailpit (local email inbox) ───────────────────────────
+  # Catches every email sent in local development: SMTP on :1025, inbox at
+  # http://localhost:8025. In production, point SMTP_* at a relay (SES SMTP,
+  # Brevo, Mailgun…) or keep the SES API path. Nothing else changes.
+  mailpit:
+    image: axllent/mailpit:latest
+    container_name: ubercole-mailpit
+    restart: unless-stopped
+    ports:
+      - "1025:1025"
+      - "8025:8025"
+
   # ─── PgBouncer (connection pooler) ─────────────────────────
   # Hundreds of API/worker connections are multiplexed onto a few PostgreSQL
   # ones, which is what lets the backend scale horizontally without exhausting

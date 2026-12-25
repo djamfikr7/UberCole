@@ -32,13 +32,7 @@ import { MapControls, MapEtaPill } from '@ubercole/ui/maps/controls';
 import { useTripStore } from '../../store/trip-store';
 import { useAuthStore } from '../../lib/auth';
 import { apiRequest } from '../../lib/api-client';
-
-const DEFAULT_REGION: Region = {
-  latitude: 36.7538,
-  longitude: 3.0588,
-  latitudeDelta: 0.05,
-  longitudeDelta: 0.05,
-};
+import { useCurrentLocation } from '../../lib/use-current-location';
 
 /** Live driver telemetry fetched from the platform orchestrator (/status). */
 interface LiveDriverInfo {
@@ -47,13 +41,6 @@ interface LiveDriverInfo {
   lng: number;
   phase?: string;
 }
-
-/** Recent destinations (Algiers landmarks). */
-const RECENT_DESTINATIONS = [
-  { name: 'Aéroport', address: 'Aéroport Houari Boumediene', latitude: 36.691, longitude: 3.215 },
-  { name: 'Bab Ezzouar', address: 'Centre commercial Bab Ezzouar', latitude: 36.7186, longitude: 3.1773 },
-  { name: 'Université', address: 'USTHB, Bab Ezzouar', latitude: 36.7136, longitude: 3.1808 },
-];
 
 /**
  * Service tile registry — the single source of truth for the hub grid.
@@ -89,6 +76,9 @@ export default function HomeScreen() {
   const { t, formatCurrency } = useI18n();
   const { isDark } = useTheme();
   const pickup = useTripStore((s) => s.pickup);
+  // Real position only - never a demo point (audit 2026-12-23). Streams the
+  // device fix while the home screen is open.
+  const { coords: riderCoords } = useCurrentLocation();
   const dropoff = useTripStore((s) => s.dropoff);
   const currentTrip = useTripStore((s) => s.currentTrip);
   const setPickup = useTripStore((s) => s.setPickup);
@@ -135,6 +125,45 @@ export default function HomeScreen() {
     return () => { active = false; clearInterval(t); };
   }, [ORCH]);
 
+  // Seed the pickup from the device location on first mount so the map starts
+  // near the rider instead of the Algiers demo centre. Best-effort: the last
+  // known fix is instant; the precise fix is bounded so a cold GPS never hangs.
+  const autoSeededRef = useRef(false);
+  useEffect(() => {
+    if (autoSeededRef.current || pickup !== null) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const perm = await ExpoLocation.getForegroundPermissionsAsync();
+        if (perm.status !== 'granted') return;
+        const last = await ExpoLocation.getLastKnownPositionAsync();
+        const pos =
+          last ??
+          (await Promise.race([
+            ExpoLocation.getCurrentPositionAsync({ accuracy: ExpoLocation.Accuracy.Balanced }),
+            new Promise<null>((resolve) => setTimeout(() => resolve(null), 8000)),
+          ]));
+        if (cancelled || !pos) return;
+        const next = {
+          latitude: pos.coords.latitude,
+          longitude: pos.coords.longitude,
+          address: 'Current location',
+        };
+        setPickup(next);
+        autoSeededRef.current = true;
+        mapRef.current?.animateToRegion(
+          { ...next, latitudeDelta: 0.02, longitudeDelta: 0.02 },
+          600,
+        );
+      } catch {
+        /* GPS unavailable — no pickup is seeded until a real fix arrives */
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [pickup, setPickup]);
+
   // G7: restore the active-trip card after an app restart.
   // Wait until auth bootstrap finishes so the token is fresh (avoids 401 race).
   useEffect(() => {
@@ -154,9 +183,13 @@ export default function HomeScreen() {
     try {
       const perm = await ExpoLocation.requestForegroundPermissionsAsync();
       if (perm.status !== 'granted') return;
-      const pos = await ExpoLocation.getCurrentPositionAsync({
-        accuracy: ExpoLocation.Accuracy.Balanced,
-      });
+      // Explicit press: prefer a FRESH fix (bounded), fall back to last known.
+      const pos =
+        (await Promise.race([
+          ExpoLocation.getCurrentPositionAsync({ accuracy: ExpoLocation.Accuracy.Balanced }),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 8000)),
+        ])) ?? (await ExpoLocation.getLastKnownPositionAsync());
+      if (!pos) return;
       const next = {
         latitude: pos.coords.latitude,
         longitude: pos.coords.longitude,
@@ -202,25 +235,13 @@ export default function HomeScreen() {
     void pinPickupOnMap(event.nativeEvent.coordinate);
   };
 
-  // DEV: auto-navigate to trip-tracking when active trip detected (remove after demo).
-  const navScheduled = useRef(false);
-  useEffect(() => {
-    if (__DEV__ && hasActiveTrip && !navScheduled.current) {
-      navScheduled.current = true;
-      console.log('[home] will navigate to trip-tracking in 3s');
-      setTimeout(() => {
-        console.log('[home] navigating to trip-tracking now');
-        router.replace('/(tabs)/trip-tracking');
-      }, 3000);
-    }
-  }, [hasActiveTrip]);
-
   // ── Live strip: nearby scooters + open stores ────────────────────────
   const scootersQuery = useQuery({
-    queryKey: ['home', 'scooters'],
+    queryKey: ['home', 'scooters', riderCoords?.latitude, riderCoords?.longitude],
     queryFn: async () => {
+      if (!riderCoords) return 0;
       const res = await apiRequest<{ vehicles: unknown[] }>(
-        `/fleet/vehicles/nearby?lat=36.7538&lng=3.0588&radiusKm=5`,
+        `/fleet/vehicles/nearby?lat=${riderCoords.latitude}&lng=${riderCoords.longitude}&radiusKm=5`,
       );
       return res.ok ? (res.data.vehicles ?? []).length : 0;
     },
@@ -245,7 +266,7 @@ export default function HomeScreen() {
     },
     refetchInterval: 15000,
   });
-  const activeOrder = (ordersQuery.data ?? []).find((o) => ['CREATED', 'CONFIRMED', 'READY'].includes(o.status)) ?? null;
+  const activeOrder = (ordersQuery.data ?? []).find((o: MerchantOrder) => ['CREATED', 'CONFIRMED', 'READY'].includes(o.status)) ?? null;
 
   // ── Loyalty chip ─────────────────────────────────────────────────────
   const loyaltyQuery = useQuery({
@@ -257,19 +278,56 @@ export default function HomeScreen() {
     refetchInterval: 60000,
   });
 
+  // ── Recent destinations: real completed trip history (no hardcoded city) ──
+  interface RecentDestination {
+    id: string;
+    name: string;
+    address: string;
+    latitude: number;
+    longitude: number;
+  }
+  const recentQuery = useQuery({
+    queryKey: ['home', 'recent-destinations'],
+    queryFn: async (): Promise<RecentDestination[]> => {
+      const res = await apiRequest<{
+        trips: Array<{
+          id: string;
+          status: string;
+          destinationAddress?: string | null;
+          destinationLat?: number | null;
+          destinationLng?: number | null;
+        }>;
+      }>('/trips?status=COMPLETED&limit=5');
+      if (!res.ok) return [];
+      const seen = new Set<string>();
+      const out: RecentDestination[] = [];
+      for (const trip of res.data.trips ?? []) {
+        const lat = Number(trip.destinationLat);
+        const lng = Number(trip.destinationLng);
+        if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+        const address = trip.destinationAddress ?? 'Destination';
+        const key = `${lat.toFixed(5)},${lng.toFixed(5)}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push({ id: trip.id, name: address.split(',')[0] || address, address, latitude: lat, longitude: lng });
+        if (out.length >= 3) break;
+      }
+      return out;
+    },
+    refetchInterval: 60000,
+  });
+  const recentDestinations = recentQuery.data ?? [];
+
   const goBooking = () => router.push('/(tabs)/request-ride');
 
-  const handleSelectRecent = (dest: (typeof RECENT_DESTINATIONS)[number]) => {
+  const handleSelectRecent = (dest: RecentDestination) => {
     setDropoff({ latitude: dest.latitude, longitude: dest.longitude, address: dest.address });
     goBooking();
   };
 
-  const handleRequestRide = () => {
-    if (!pickup) {
-      setPickup({ latitude: DEFAULT_REGION.latitude, longitude: DEFAULT_REGION.longitude, address: 'Current Location' });
-    }
-    goBooking();
-  };
+  // No fabricated pickup here: request-ride resolves the real GPS position
+  // and shows an explicit unavailable state if there is none.
+  const handleRequestRide = () => goBooking();
 
   const firstName = (authUser?.fullName ?? 'Rider').split(' ')[0] ?? 'Rider';
 
@@ -281,7 +339,9 @@ export default function HomeScreen() {
           ref={mapRef}
           style={StyleSheet.absoluteFillObject}
           provider={PROVIDER_DEFAULT}
-          initialRegion={DEFAULT_REGION}
+          {...(riderCoords
+            ? { initialRegion: { ...riderCoords, latitudeDelta: 0.05, longitudeDelta: 0.05 } }
+            : {})}
           showsUserLocation
           onPress={handleMapPress}
         >
@@ -365,7 +425,7 @@ export default function HomeScreen() {
       </View>
 
       {/* ─── Service hub panel (floating bottom sheet) ───────────── */}
-      <View className="absolute bottom-0 left-0 right-0 bg-surface-background rounded-t-3xl border-t border-border shadow-float" style={{ maxHeight: '58%' }}>
+      <View className="absolute bottom-0 left-0 right-0 bg-surface-background rounded-t-3xl border-t border-border shadow-float" style={{ maxHeight: '50%' }}>
         {/* Drag handle */}
         <View className="items-center pt-sm">
           <View className="w-10 h-1 rounded-full bg-border" />
@@ -489,14 +549,14 @@ export default function HomeScreen() {
           </View>
 
           {/* Recent destinations (idle) */}
-          {!hasActiveTrip && !activeOrder && (
+          {!hasActiveTrip && !activeOrder && recentDestinations.length > 0 && (
             <View>
               <Text className="text-heading3 text-text-primary mb-sm">{t('trip.history')}</Text>
               <View className="bg-surface-card rounded-xl border border-border overflow-hidden">
-                {RECENT_DESTINATIONS.map((dest, i) => (
+                {recentDestinations.map((dest, i) => (
                   <TouchableOpacity
-                    key={dest.name}
-                    className={`flex-row items-center px-md py-md ${i < RECENT_DESTINATIONS.length - 1 ? 'border-b border-border' : ''}`}
+                    key={dest.id}
+                    className={`flex-row items-center px-md py-md ${i < recentDestinations.length - 1 ? 'border-b border-border' : ''}`}
                     onPress={() => handleSelectRecent(dest)}
                     activeOpacity={0.7}
                   >

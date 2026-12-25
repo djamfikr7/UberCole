@@ -92,7 +92,6 @@ export default function SupportScreen() {
     <ScrollView className="flex-1 bg-surface-background" contentContainerStyle={{ padding: 16, paddingTop: 56, paddingBottom: 40 }}>
       <Text className="text-heading1 text-text-primary mb-lg">Help &amp; Support</Text>
 
-      {/* {t('driver.quickHelp')} */}
       <View className="bg-surface-card rounded-xl p-lg mb-lg border border-border">
         <Text className="text-heading3 text-text-primary mb-md">{t('driver.quickHelp')}</Text>
         {FAQS.map((faq, i) => (

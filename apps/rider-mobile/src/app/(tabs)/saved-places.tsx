@@ -348,7 +348,7 @@ export default function SavedPlacesScreen() {
             </Text>
           </View>
         ) : (
-          places.map((place) => (
+          places.map((place: SavedPlace) => (
             <View
               key={place.id}
               className="flex-row items-center bg-surface-card rounded-xl border border-border p-md mb-sm"

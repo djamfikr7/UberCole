@@ -221,7 +221,7 @@ export default function SessionsScreen() {
             </Text>
           </View>
         ) : (
-          sessions.map((session) => (
+          sessions.map((session: Session) => (
             <View
               key={session.id}
               className="flex-row items-center bg-surface-card rounded-xl border border-border p-md mb-sm"

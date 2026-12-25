@@ -12,7 +12,7 @@ export default function LoginPage() {
   const router = useRouter();
   const { login, isLoading, error } = useAuth();
   const [email, setEmail] = useState('admin@ubercole.test');
-  const [password, setPassword] = useState('admin12345');
+  const [password, setPassword] = useState('');
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
@@ -100,6 +100,7 @@ export default function LoginPage() {
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 required
+                placeholder="[EMAIL_1]"
                 autoComplete="email"
                 className="h-11"
               />
@@ -131,7 +132,7 @@ export default function LoginPage() {
           </form>
 
           <footer className="mt-8 border-t border-border pt-6 text-xs text-muted-foreground">
-            <p>MVP seed credentials are prefilled. See wiki/Contributing for real onboarding.</p>
+            <p>MVP seed credentials are documented in wiki/KNOWLEDGE-BASE.md.</p>
           </footer>
         </div>
       </section>

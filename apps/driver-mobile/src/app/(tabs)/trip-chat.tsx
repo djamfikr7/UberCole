@@ -25,7 +25,7 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { io, type Socket } from 'socket.io-client';
 import { useI18n } from '@ubercole/shared';
-import { api, getToken } from '../../lib/api-client';
+import { api, getValidAccessToken } from '../../lib/api-client';
 import { startVoiceRecording, stopVoiceRecordingAndUpload } from '../../lib/voice-recorder';
 
 // ─── Backend shapes ──────────────────────────────────────────
@@ -146,9 +146,14 @@ export default function DriverTripChatScreen() {
     let socket: Socket | null = null;
     let cancelled = false;
     (async () => {
-      const token = await getToken();
+      const token = await getValidAccessToken();
       if (!token || cancelled) return;
-      socket = io(SOCKET_URL, { transports: ['websocket'], auth: { token } });
+      socket = io(SOCKET_URL, {
+        transports: ['websocket'],
+        auth: (cb: (data: { token: string }) => void) => {
+          void getValidAccessToken().then((fresh) => cb({ token: fresh }));
+        },
+      });
       socket.on('connect', () => socket?.emit('trip:join', tripId));
       socket.on('message:new', (msg: ChatMessage) => {
         setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
@@ -278,8 +283,13 @@ export default function DriverTripChatScreen() {
     if (!tripId) return;
     try {
       const tripRes = await api.get<{ trip: { pickupLat: number; pickupLng: number } }>(`/api/v1/trips/${tripId}`);
-      const lat = tripRes.trip?.pickupLat ?? 36.7538;
-      const lng = tripRes.trip?.pickupLng ?? 3.0588;
+      // Never send a fake pin in an SOS (audit 2026-12-23).
+      const lat = tripRes.trip?.pickupLat;
+      const lng = tripRes.trip?.pickupLng;
+      if (lat === undefined || lng === undefined) {
+        setError('Position indisponible — impossible d\'envoyer le SOS sans votre position.');
+        return;
+      }
       await api.post('/api/v1/sos', { lat, lng, type: 'SOS', tripId, note: 'SOS from driver chat' });
       setError(null);
     } catch (e) {

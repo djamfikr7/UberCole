@@ -58,7 +58,7 @@ export const authRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
   // simulator and repeated E2E runs (rider+driver+admin logins) don't hit 429.
   const isProd = process.env.NODE_ENV === 'production';
   await fastify.register(import('@fastify/rate-limit'), {
-    max: isProd ? 10 : 200,
+    max: Number(process.env.AUTH_RATE_LIMIT_MAX) || (isProd ? 10 : 200),
     timeWindow: '1 minute',
   });
 
@@ -445,7 +445,7 @@ export const authRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
 
     const user = await prisma.user.findFirst({
       where: { OR: [...(email ? [{ email }] : []), ...(phone ? [{ phone }] : [])] },
-      select: { id: true, fullName: true },
+      select: { id: true, fullName: true, email: true },
     });
 
     const genericMessage = 'If an account exists for that contact, a reset code has been sent.';
@@ -456,15 +456,34 @@ export const authRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
     const redis = (fastify as any).redis;
     await redis.set(`password_reset:${user.id}`, codeHash, 'EX', 600);
 
-    // Best-effort delivery via the notification dispatcher (gracefully skips
-    // unconfigured channels). In local dev the code is logged for testing.
-    logger.info({ userId: user.id, code }, 'Password reset code issued (dev only)');
+    // Best-effort delivery. The OTP email is transactional: it does not depend
+    // on the email_notifications product flag. In local dev the code is also
+    // logged for testing (never in production).
+    if (process.env.NODE_ENV !== 'production') {
+      logger.info({ userId: user.id, code }, 'Password reset code issued (dev only)');
+    }
+    if (user.email) {
+      const { renderEmail, sendEmail } = await import('../services/email.service.js');
+      const mail = renderEmail('otp', { code, expiresMinutes: 10 });
+      void sendEmail({ to: user.email, ...mail }).catch((err: unknown) => {
+        logger.warn(
+          { userId: user.id, err: (err as Error).message },
+          'Password reset email not delivered',
+        );
+      });
+    }
+    // In-app record (and push/SMS if enabled) — email is handled above.
     const { notifyUser } = await import('../services/notification.service.js');
-    void notifyUser(prisma, user.id, {
-      type: 'PASSWORD_RESET',
-      title: 'Password reset code',
-      body: `Your UberCole reset code is ${code}. It expires in 10 minutes.`,
-    });
+    void notifyUser(
+      prisma,
+      user.id,
+      {
+        type: 'PASSWORD_RESET',
+        title: 'Password reset code',
+        body: `Your UberCole reset code is ${code}. It expires in 10 minutes.`,
+      },
+      { email: 'skip' },
+    );
 
     return reply.send({ message: genericMessage });
   });

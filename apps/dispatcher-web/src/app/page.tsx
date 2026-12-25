@@ -2,8 +2,9 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import dynamic from 'next/dynamic';
+import { useRouter } from 'next/navigation';
 import { getSocket } from '@/lib/socket-client';
-import { api } from '@/lib/api-client';
+import { api, ApiError } from '@/lib/api-client';
 import { type ActiveTrip } from '@/lib/types';
 
 const DispatchMap = dynamic(() => import('@/components/dispatch-map').then((m) => m.DispatchMap), {
@@ -33,6 +34,12 @@ interface Metrics {
   supplyDemandRatio: number;
 }
 
+interface MeResponse {
+  user: { id: string; fullName: string; role: string };
+}
+
+const ALLOWED_ROLES = ['DISPATCHER', 'ADMIN'];
+
 function fmtWait(sec: number): string {
   if (sec <= 0) return '0s';
   const m = Math.floor(sec / 60);
@@ -41,17 +48,44 @@ function fmtWait(sec: number): string {
 }
 
 export default function DispatchDashboard() {
+  const router = useRouter();
   const [trips, setTrips] = useState<ActiveTrip[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [selectedTripId, setSelectedTripId] = useState<string | null>(null);
   const [metrics, setMetrics] = useState<Metrics | null>(null);
-  // Live driver positions from the socket, keyed by driver profile id. Shared
-  // with the active-rides panel to show a real ETA to pickup.
+  // Live driver positions from the socket, keyed by driver USER id — the
+  // backend emits driver:location with driverId = user.id.
   const [driverPositions, setDriverPositions] = useState<Record<string, { lat: number; lng: number }>>({});
+  const [authorized, setAuthorized] = useState(false);
+
+  // Server-side role enforcement: middleware only checks cookie presence.
+  useEffect(() => {
+    let cancelled = false;
+    api.get<MeResponse>('/api/v1/auth/me')
+      .then((res) => {
+        if (cancelled) return;
+        if (!ALLOWED_ROLES.includes(res.user?.role)) {
+          router.replace('/login');
+          return;
+        }
+        setAuthorized(true);
+      })
+      .catch((e: unknown) => {
+        if (cancelled) return;
+        if (e instanceof ApiError && e.status === 401) {
+          localStorage.removeItem('dispatcher_access_token');
+          localStorage.removeItem('dispatcher_refresh_token');
+          document.cookie = 'dispatcher_access_token=; path=/; max-age=0; SameSite=Lax';
+        }
+        router.replace('/login');
+      });
+    return () => { cancelled = true; };
+  }, [router]);
 
   const fetchActiveTrips = useCallback(async (): Promise<boolean> => {
     try {
-      const res = await api.get<{ trips: ActiveTrip[] }>('/api/v1/trips?status=active');
+      // Backend default limit is 20 — request 100 so trips 21+ are not hidden.
+      const res = await api.get<{ trips: ActiveTrip[] }>('/api/v1/trips?status=active&limit=100');
       setTrips(res.trips ?? []);
       return true;
     } catch {
@@ -71,6 +105,7 @@ export default function DispatchDashboard() {
   }, []);
 
   useEffect(() => {
+    if (!authorized) return;
     // Exponential poll backoff: 2s on success, double per consecutive failure
     // up to 30s, reset on success — stops hammering a downed backend.
     const POLL_MIN_MS = 2000;
@@ -109,7 +144,11 @@ export default function DispatchDashboard() {
       socket.off('trip:status');
       socket.off('driver:location', onDriverLocation);
     };
-  }, [fetchActiveTrips, fetchMetrics]);
+  }, [authorized, fetchActiveTrips, fetchMetrics]);
+
+  if (!authorized) {
+    return <div className="flex h-screen items-center justify-center text-text-tertiary">Verifying session…</div>;
+  }
 
   return (
     <main className="relative h-screen w-screen overflow-hidden">

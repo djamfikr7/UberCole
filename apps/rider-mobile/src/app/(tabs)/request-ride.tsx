@@ -32,9 +32,10 @@ import { useI18n, formatCurrency, getLocale } from '@ubercole/shared';
 import { MapControls, MapEtaPill } from '@ubercole/ui/maps/controls';
 import { apiRequest } from '../../lib/api-client';
 import { decodePolylineToLatLngs } from '../../lib/polyline';
+import { locationUnavailableMessage, useCurrentLocation } from '../../lib/use-current-location';
 import * as ExpoLocation from 'expo-location';
 import { useTripStore } from '../../store/trip-store';
-import type { Location } from '../../store/trip-store';
+import type { Location, TripStatus } from '../../store/trip-store';
 import { useAuthStore } from '../../lib/auth';
 import LocationSearchSheet, { stopIndexOf } from '../../components/booking/LocationSearchSheet';
 import type { LocationField, LocationSelection } from '../../components/booking/LocationSearchSheet';
@@ -115,13 +116,6 @@ type Step = 'locations' | 'ride' | 'confirm';
 
 const STEP_ORDER: Step[] = ['locations', 'ride', 'confirm'];
 
-const DEFAULT_REGION: Region = {
-  latitude: 36.7538,
-  longitude: 3.0588,
-  latitudeDelta: 0.05,
-  longitudeDelta: 0.05,
-};
-
 function fmtMoney(n: number): string {
   return formatCurrency(n, getLocale());
 }
@@ -160,9 +154,6 @@ function parseLaterText(text: string): Date | null {
   }
   return at;
 }
-
-/** Demo-centre fallback used when GPS is unavailable (same as fleet/dashboard). */
-const DEFAULT_RIDER_POSITION = { latitude: 36.7538, longitude: 3.0588 };
 
 function regionFor(pickup: Location, dropoff: Location | null, extra: Location[] = []): Region {
   const pts = dropoff ? [pickup, dropoff, ...extra] : [pickup, ...extra];
@@ -268,54 +259,35 @@ export default function RequestRideScreen() {
 
   const hasLocations = pickup !== null && dropoff !== null;
 
-  // Seed the pickup on entry. Device audit 2026-09-25: a rider without a GPS
-  // fix (indoors, emulator, denied permission) had no pickup → the ride
-  // options button stayed disabled with no way to proceed. Use the device
-  // position when permitted, else fall back to the demo centre — the same
-  // fallback fleet/dashboard already use. The label is refined in the
-  // background so a slow geocoder never blocks booking.
+  // Seed the pickup on entry from the REAL device position (shared hook).
+  // Audit 2026-12-23: this used to fall back to an Algiers demo centre when
+  // GPS was slow or denied, silently booking the ride from the wrong city.
+  // Now nothing is seeded until a real fix exists; the screen shows an
+  // explicit unavailable state and the confirm step stays blocked.
+  const { coords: riderCoords, status: locStatus } = useCurrentLocation();
+  const locMessage = locationUnavailableMessage(locStatus);
   const pickupSeededRef = useRef(false);
   useEffect(() => {
-    if (pickupSeededRef.current || pickup !== null) return;
+    if (pickupSeededRef.current || pickup !== null || !riderCoords) return;
     pickupSeededRef.current = true;
-    let cancelled = false;
-    (async () => {
-      let next: Location = { ...DEFAULT_RIDER_POSITION, address: 'Position actuelle' };
-      try {
-        const perm = await ExpoLocation.getForegroundPermissionsAsync();
-        if (perm.status === 'granted') {
-          const pos = await ExpoLocation.getCurrentPositionAsync({
-            accuracy: ExpoLocation.Accuracy.Balanced,
-          });
-          next = {
-            latitude: pos.coords.latitude,
-            longitude: pos.coords.longitude,
-            address: 'Position actuelle',
-          };
-        }
-      } catch {
-        // GPS hiccup — keep the fallback so booking still works.
-      }
-      if (cancelled) return;
-      setPickup(next);
+    const next: Location = { ...riderCoords, address: 'Position actuelle' };
+    setPickup(next);
+    // Refine the label in the background; a slow geocoder never blocks booking.
+    void (async () => {
       try {
         const res = await apiRequest<{ reverse: { displayName: string } }>(
           `/maps/geocode?lat=${next.latitude}&lon=${next.longitude}&reverse=1`,
         );
         const name = res.ok ? res.data.reverse?.displayName : '';
-        // The degraded reverse geocoder returns a bare "lat, lon" label —
-        // keep the friendly fallback instead.
-        if (!cancelled && name && !/^-?\d+\.\d+,\s*-?\d+\.\d+$/.test(name)) {
+        // The degraded reverse geocoder returns a bare "lat, lon" label.
+        if (name && !/^-?\d+\.\d+,\s*-?\d+\.\d+$/.test(name)) {
           setPickup({ ...next, address: name });
         }
       } catch {
-        // Non-fatal — the pickup is already usable with the fallback label.
+        /* non-fatal - the pickup stays usable with the generic label */
       }
     })();
-    return () => {
-      cancelled = true;
-    };
-  }, [pickup, setPickup]);
+  }, [riderCoords, pickup, setPickup]);
   const selectedEstimate = estimates[vehicleType];
 
   // --- Fare estimates for all vehicle types (re-run when locations change) ---
@@ -458,17 +430,25 @@ export default function RequestRideScreen() {
   };
 
   // Recenter on the device position and make it the pickup.
-  const locateMe = async () => {    try {
+  const locateMe = async () => {
+    try {
       const perm = await ExpoLocation.requestForegroundPermissionsAsync();
       if (perm.status !== 'granted') return;
-      const pos = await ExpoLocation.getCurrentPositionAsync({
-        accuracy: ExpoLocation.Accuracy.Balanced,
-      });
+      // Explicit press: prefer a FRESH fix (bounded), fall back to last known.
+      const pos =
+        (await Promise.race([
+          ExpoLocation.getCurrentPositionAsync({ accuracy: ExpoLocation.Accuracy.Balanced }),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 8000)),
+        ])) ?? (await ExpoLocation.getLastKnownPositionAsync());
+      if (!pos) return;
       const next = {
         latitude: pos.coords.latitude,
         longitude: pos.coords.longitude,
         address: 'Position actuelle',
       };
+      // The MapView is controlled by `region`; an imperative animate would be
+      // snapped back on the next render. Park an override region instead.
+      setCameraOverride({ ...next, latitudeDelta: 0.02, longitudeDelta: 0.02 });
       handlePick('pickup', next);
       mapRef.current?.animateToRegion(
         { ...next, latitudeDelta: 0.02, longitudeDelta: 0.02 },
@@ -519,15 +499,17 @@ export default function RequestRideScreen() {
 
   // ── Map tap → place pickup/dropoff pin (reverse-geocoded label) ────────
   const onMapPress = async (e: unknown) => {
-    if (!mapPickMode) return;
     const coord = (e as { nativeEvent?: { coordinate?: { latitude?: number; longitude?: number } } })
       ?.nativeEvent?.coordinate;
     if (!coord || typeof coord.latitude !== 'number' || typeof coord.longitude !== 'number') return;
-    const mode = mapPickMode;
+    // An explicit "pick on map" mode wins; otherwise a bare tap fills the next
+    // empty field (destination first) so tapping the map always responds.
+    const mode = mapPickMode ?? (!dropoff ? 'destination' : !pickup ? 'pickup' : null);
+    if (!mode) return;
+    if (mapPickMode) setMapPickMode(null);
     // Pin appears instantly; the address label is refined in the background
     // so a slow/degradaed geocoder never blocks the tap.
     handlePick(mode, { latitude: coord.latitude, longitude: coord.longitude, address: 'Pinned location' });
-    setMapPickMode(null);
     try {
       const res = await apiRequest<{ reverse: { displayName: string } }>(
         `/maps/geocode?lat=${coord.latitude}&lon=${coord.longitude}&reverse=1`,
@@ -609,6 +591,32 @@ export default function RequestRideScreen() {
   };
 
   // --- Submit trip ---
+  const applyTripResponse = (data: TripResponse, estimate: typeof selectedEstimate) => {
+    const t = data.trip;
+    setTrip({
+      tripId: t.id,
+      status: 'searching',
+      ...(t.scheduledFor ? { scheduledFor: t.scheduledFor } : {}),
+      pickup: { latitude: t.pickupLat, longitude: t.pickupLng, address: t.pickupAddress },
+      dropoff: {
+        latitude: t.destinationLat,
+        longitude: t.destinationLng,
+        address: t.destinationAddress,
+      },
+      fareEstimate: {
+        currency: estimate?.currency ?? 'DZD',
+        baseFare: 0,
+        distanceFare: 0,
+        timeFare: 0,
+        surgeMultiplier: data.fare.surge,
+        total: data.fare.estimate,
+        estimatedDuration: t.estimatedDurationSec ?? estimate?.estimatedDurationSec ?? 0,
+        estimatedDistance: estimate?.distanceMeters ?? 0,
+      },
+    });
+    router.replace('/(tabs)/trip-tracking');
+  };
+
   const confirmRide = async () => {
     if (!pickup || !dropoff) return;
     setSubmitting(true);
@@ -652,35 +660,48 @@ export default function RequestRideScreen() {
         body.scheduledFor = scheduledFor;
       }
 
+      // Rollback (audit 2026-12-23): cancel only a NON-TERMINAL previous trip
+      // so retries never stack; terminal trips (completed / cancelled /
+      // no driver found / expired) must not trigger a cancel or block the new
+      // request with 409.
+      const previous = useTripStore.getState().currentTrip;
+      if (previous) {
+        const terminal = (
+          ['completed', 'cancelled', 'no_driver_found'] as TripStatus[]
+        ).includes(previous.status);
+        if (!terminal) {
+          const cancelRes = await apiRequest(`/trips/${previous.tripId}/cancel`, {
+            method: 'POST',
+            body: { reason: 'Rider re-requested' },
+          });
+          if (!cancelRes.ok) {
+            setError('Une course est déjà en cours - terminez-la ou annulez-la avant d\'en demander une autre.');
+            return;
+          }
+        }
+        useTripStore.getState().clearTrip();
+      }
+
       const res = await apiRequest<TripResponse>('/trips', { method: 'POST', body });
       if (!res.ok) {
+        // A stale server-side active trip (left over from an aborted attempt or
+        // another device) produces 409 ACTIVE_TRIP_EXISTS. Reset the cache and
+        // the server's active trip, then retry once transparently.
+        if (res.status === 409 && res.error === 'ACTIVE_TRIP_EXISTS') {
+          await useTripStore.getState().resetTripState();
+          const retry = await apiRequest<TripResponse>('/trips', { method: 'POST', body });
+          if (!retry.ok) {
+            setError(retry.error ?? 'Failed to request ride');
+            return;
+          }
+          applyTripResponse(retry.data, selectedEstimate);
+          return;
+        }
         setError(res.error ?? 'Failed to request ride');
         return;
       }
 
-      const t = res.data.trip;
-      setTrip({
-        tripId: t.id,
-        status: 'searching',
-        ...(t.scheduledFor ? { scheduledFor: t.scheduledFor } : {}),
-        pickup: { latitude: t.pickupLat, longitude: t.pickupLng, address: t.pickupAddress },
-        dropoff: {
-          latitude: t.destinationLat,
-          longitude: t.destinationLng,
-          address: t.destinationAddress,
-        },
-        fareEstimate: {
-          currency: selectedEstimate?.currency ?? 'DZD',
-          baseFare: 0,
-          distanceFare: 0,
-          timeFare: 0,
-          surgeMultiplier: res.data.fare.surge,
-          total: res.data.fare.estimate,
-          estimatedDuration: t.estimatedDurationSec ?? selectedEstimate?.estimatedDurationSec ?? 0,
-          estimatedDistance: selectedEstimate?.distanceMeters ?? 0,
-        },
-      });
-      router.replace('/(tabs)/trip-tracking');
+      applyTripResponse(res.data, selectedEstimate);
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : 'Failed to request ride');
     } finally {
@@ -688,12 +709,24 @@ export default function RequestRideScreen() {
     }
   };
 
+  // Temporary camera override for the recenter button: the MapView is
+  // controlled by `mapRegion`, so imperative moves are snapped back unless the
+  // override feeds the prop. It clears after a few seconds so the map returns
+  // to fitting the route.
+  const [cameraOverride, setCameraOverride] = useState<Region | null>(null);
+  useEffect(() => {
+    if (!cameraOverride) return;
+    const timer = setTimeout(() => setCameraOverride(null), 8000);
+    return () => clearTimeout(timer);
+  }, [cameraOverride]);
+
   const mapRegion =
-    routeCoords.length >= 2
+    cameraOverride ??
+    (routeCoords.length >= 2
       ? regionForCoords(routeCoords)
       : pickup
         ? regionFor(pickup, dropoff, validStops)
-        : DEFAULT_REGION;
+        : null);
 
   return (
     <View className="flex-1 bg-surface-background">
@@ -703,7 +736,7 @@ export default function RequestRideScreen() {
           ref={mapRef}
           style={StyleSheet.absoluteFillObject}
           provider={PROVIDER_DEFAULT}
-          region={mapRegion}
+          {...(mapRegion ? { region: mapRegion } : {})}
           showsUserLocation
           onPress={onMapPress}
         >
@@ -745,6 +778,16 @@ export default function RequestRideScreen() {
 
         {/* Map tools: recenter on GPS + zoom, and the live ETA readout. */}
         <MapControls mapRef={mapRef} onLocate={() => void locateMe()} bottom={16} inset={16} />
+        {!pickup && (
+          <View
+            className="rounded-xl bg-surface-card px-4 py-2"
+            style={{ position: 'absolute', top: 110, left: 16, right: 16 }}
+          >
+            <Text className="text-bodySmall text-text-primary text-center">
+              {locMessage ?? 'Localisation en cours…'}
+            </Text>
+          </View>
+        )}
         {selectedEstimate && step !== 'locations' && (
           <MapEtaPill
             label={`~${Math.max(1, Math.round(selectedEstimate.estimatedDurationSec / 60))} min`}
@@ -809,12 +852,16 @@ export default function RequestRideScreen() {
       </View>
 
       {/* --- Bottom sheet --- */}
-      <View className="bg-surface-card rounded-t-xl shadow-lg border-t border-border pt-md pb-xl px-lg">
+      <View
+        className="bg-surface-card rounded-t-xl shadow-lg border-t border-border pt-md pb-xl px-lg"
+        style={{ maxHeight: '50%' }}
+      >
         {/* Drag handle */}
         <View className="items-center mb-md">
           <View className="w-10 h-1 rounded-full bg-border" />
         </View>
 
+        <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
         {/* Step indicator */}
         <StepIndicator step={step} />
 
@@ -870,6 +917,7 @@ export default function RequestRideScreen() {
             onConfirm={confirmRide}
           />
         )}
+        </ScrollView>
       </View>
 
       {/* --- Location search overlay --- */}

@@ -28,7 +28,7 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { io, type Socket } from 'socket.io-client';
 import { useI18n } from '@ubercole/shared';
-import { apiRequest, getAccessToken } from '../../lib/api-client';
+import { apiRequest, getValidAccessToken } from '../../lib/api-client';
 import { useTripStore } from '../../store/trip-store';
 import { startVoiceRecording, stopVoiceRecordingAndUpload } from '../../lib/voice-recorder';
 
@@ -170,10 +170,15 @@ export default function TripChatScreen() {
     let socket: Socket | null = null;
     let cancelled = false;
     (async () => {
-      const token = await getAccessToken();
-      if (!token || cancelled) return;
-      socket = io(SOCKET_URL, { transports: ['websocket'], auth: { token } });
+      socket = io(SOCKET_URL, {
+        transports: ['websocket'],
+        // Refresh the JWT on every (re)connect; a static token expires after 15m.
+        auth: (cb) => {
+          void getValidAccessToken().then((t) => cb({ token: t }));
+        },
+      });
       socket.on('connect', () => socket?.emit('trip:join', tripId));
+      socket.on('reconnect', () => socket?.emit('trip:join', tripId));
       socket.on('message:new', (msg: ChatMessage) => {
         setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
       });
@@ -244,11 +249,18 @@ export default function TripChatScreen() {
   const answerCall = async () => {
     if (!call || callBusy) return;
     setCallBusy(true);
-    const res = await apiRequest<{ call: CallRecord }>(`/calls/${call.id}/answer`, { method: 'POST' });
-    setCallBusy(false);
-    if (res.ok) {
-      setCall(res.data.call);
-      setCallPhase('ACTIVE');
+    try {
+      const res = await apiRequest<{ call: CallRecord }>(`/calls/${call.id}/answer`, { method: 'POST' });
+      if (res.ok) {
+        setCall(res.data.call);
+        setCallPhase('ACTIVE');
+      } else {
+        setError(res.error ?? 'Could not answer the call');
+      }
+    } catch {
+      setError('Could not answer the call. Check your connection.');
+    } finally {
+      setCallBusy(false);
     }
   };
 
@@ -270,11 +282,18 @@ export default function TripChatScreen() {
   const endCall = async () => {
     if (!call || callBusy) return;
     setCallBusy(true);
-    const res = await apiRequest<{ call: CallRecord }>(`/calls/${call.id}/end`, { method: 'POST' });
-    setCallBusy(false);
-    if (res.ok) {
-      setCall(res.data.call);
-      setCallPhase('ENDED');
+    try {
+      const res = await apiRequest<{ call: CallRecord }>(`/calls/${call.id}/end`, { method: 'POST' });
+      if (res.ok) {
+        setCall(res.data.call);
+        setCallPhase('ENDED');
+      } else {
+        setError(res.error ?? 'Could not end the call');
+      }
+    } catch {
+      setError('Could not end the call. Check your connection.');
+    } finally {
+      setCallBusy(false);
     }
   };
 
@@ -285,34 +304,49 @@ export default function TripChatScreen() {
       role: m.senderId === myUserId ? 'rider' : 'driver',
       text: m.content,
     }));
-    const res = await apiRequest<AssistResult>('/chat/assist', {
-      method: 'POST',
-      body: { tripId, messages: recent },
-    });
-    setAssistBusy(false);
-    if (res.ok) {
-      setAssist(res.data);
-      setAssistOpen(true);
-    } else {
-      setError(res.error ?? 'AI assist unavailable');
+    try {
+      const res = await apiRequest<AssistResult>('/chat/assist', {
+        method: 'POST',
+        body: { tripId, messages: recent },
+      });
+      if (res.ok) {
+        setAssist(res.data);
+        setAssistOpen(true);
+      } else {
+        setError(res.error ?? 'AI assist unavailable');
+      }
+    } catch {
+      setError('AI assist unavailable. Check your connection.');
+    } finally {
+      setAssistBusy(false);
     }
   };
 
   const triggerSos = async () => {
     if (!tripId) return;
-    // Use the trip's pickup coordinates as the reported position.
-    const tripRes = await apiRequest<{ trip: { pickupLat: number; pickupLng: number } }>(`/trips/${tripId}`);
-    const lat = tripRes.ok ? tripRes.data.trip.pickupLat : 36.7538;
-    const lng = tripRes.ok ? tripRes.data.trip.pickupLng : 3.0588;
-    const res = await apiRequest('/sos', {
-      method: 'POST',
-      body: { lat, lng, type: 'SOS', tripId, note: 'SOS from rider chat' },
-    });
-    if (res.ok) {
-      setError(null);
-      router.push('/(tabs)/safety');
-    } else {
-      setError(res.error ?? 'SOS failed');
+    // Use the trip's pickup coordinates as the reported position - and never
+    // send a fake pin: without a real position the SOS is refused instead
+    // (audit 2026-12-23).
+    try {
+      const tripRes = await apiRequest<{ trip: { pickupLat: number; pickupLng: number } }>(`/trips/${tripId}`);
+      if (!tripRes.ok) {
+        setError('Position indisponible — impossible d\'envoyer le SOS sans votre position.');
+        return;
+      }
+      const lat = tripRes.data.trip.pickupLat;
+      const lng = tripRes.data.trip.pickupLng;
+      const res = await apiRequest('/sos', {
+        method: 'POST',
+        body: { lat, lng, type: 'SOS', tripId, note: 'SOS from rider chat' },
+      });
+      if (res.ok) {
+        setError(null);
+        router.push('/(tabs)/safety');
+      } else {
+        setError(res.error ?? 'SOS failed');
+      }
+    } catch {
+      setError('SOS failed. Check your connection and dial emergency services.');
     }
   };
 

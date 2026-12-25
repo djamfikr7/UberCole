@@ -46,13 +46,7 @@ interface GeocodeResponse {
   hits: GeocodeHit[];
 }
 
-/** Recent destinations shortcut (Algiers market — template R1). */
-const RECENT_DESTINATIONS: LocationSelection[] = [
-  { address: 'Place des Martyrs, Casbah, Alger', latitude: 36.7848, longitude: 3.0609 },
-  { address: 'Bab Ezzouar Mall, Bab Ezzouar', latitude: 36.7186, longitude: 3.1773 },
-  { address: "Aéroport d'Alger — Houari Boumediene", latitude: 36.691, longitude: 3.2154 },
-  { address: 'Grande Poste, Alger Centre', latitude: 36.7762, longitude: 3.0585 },
-];
+/** Recent destinations shortcut populated from the rider's own trip history. */
 
 function hitToSelection(hit: GeocodeHit): LocationSelection {
   const [lng, lat] = hit.geometry.coordinates;
@@ -90,9 +84,41 @@ export default function LocationSearchSheet({
   const [active, setActive] = useState<LocationField>(target);
   const [results, setResults] = useState<LocationSelection[]>([]);
   const [searching, setSearching] = useState(false);
+  const [realRecents, setRealRecents] = useState<LocationSelection[]>([]);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Re-sync when the sheet is re-opened with a different target / values.
+  // Recent destinations from the rider's own trip history.
+  useEffect(() => {
+    if (!visible || active !== 'destination' || realRecents.length > 0) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await apiRequest<{
+          trips: Array<{
+            destinationAddress?: string | null;
+            destinationLat: number;
+            destinationLng: number;
+          }>;
+        }>('/trips?limit=10');
+        if (!res.ok) return;
+        const seen = new Set<string>();
+        const recents: LocationSelection[] = [];
+        for (const trip of res.data.trips ?? []) {
+          const address = trip.destinationAddress?.trim();
+          if (!address || seen.has(address) || typeof trip.destinationLat !== 'number' || typeof trip.destinationLng !== 'number') continue;
+          seen.add(address);
+          recents.push({ address, latitude: trip.destinationLat, longitude: trip.destinationLng });
+          if (recents.length >= 5) break;
+        }
+        if (!cancelled) setRealRecents(recents);
+      } catch {
+        /* no history available */
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [visible, active, realRecents.length]);
   useEffect(() => {
     if (visible) {
       setActive(target);
@@ -256,24 +282,33 @@ export default function LocationSearchSheet({
                 <Text className="text-caption text-text-tertiary mt-md">{t('loc.searching')}</Text>
               </View>
             ) : showRecents ? (
-              <View>
-                <Text className="text-overline text-text-tertiary mb-sm">{t('loc.recent')}</Text>
-                {RECENT_DESTINATIONS.map((loc) => (
-                  <TouchableOpacity
-                    key={loc.address}
-                    className="flex-row items-center py-md border-b border-border"
-                    onPress={() => handleSelect(loc)}
-                    activeOpacity={0.7}
-                  >
-                    <View className="w-9 h-9 rounded-full bg-surface-input items-center justify-center mr-md">
-                      <Ionicons name="time-outline" size={18} color="#FB2576" />
-                    </View>
-                    <Text className="flex-1 text-body text-text-primary" numberOfLines={1}>
-                      {loc.address}
-                    </Text>
-                  </TouchableOpacity>
-                ))}
-              </View>
+              realRecents.length > 0 ? (
+                <View>
+                  <Text className="text-overline text-text-tertiary mb-sm">{t('loc.recent')}</Text>
+                  {realRecents.map((loc) => (
+                    <TouchableOpacity
+                      key={loc.address}
+                      className="flex-row items-center py-md border-b border-border"
+                      onPress={() => handleSelect(loc)}
+                      activeOpacity={0.7}
+                    >
+                      <View className="w-9 h-9 rounded-full bg-surface-input items-center justify-center mr-md">
+                        <Ionicons name="time-outline" size={18} color="#FB2576" />
+                      </View>
+                      <Text className="flex-1 text-body text-text-primary" numberOfLines={1}>
+                        {loc.address}
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+              ) : (
+                <View className="items-center py-2xl">
+                  <Ionicons name="search-outline" size={32} color="#C9BFC9" />
+                  <Text className="text-bodySmall text-text-tertiary mt-md">
+                    {t('loc.searchHint')}
+                  </Text>
+                </View>
+              )
             ) : results.length > 0 ? (
               <View>
                 {results.map((loc, i) => (

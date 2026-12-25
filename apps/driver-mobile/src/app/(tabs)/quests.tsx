@@ -75,7 +75,7 @@ export default function DriverQuestsScreen() {
           <Text className="text-slate-400 mt-3">{t('quests.noActive')}</Text>
         </View>
       ) : (
-        quests.map((q) => {
+        quests.map((q: DriverQuest) => {
           const pct = Math.min(100, Math.round((q.completedTrips / q.targetTrips) * 100));
           const done = q.isCompleted && !q.bonusPaid;
           return (

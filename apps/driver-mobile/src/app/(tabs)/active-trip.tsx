@@ -19,6 +19,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { View, Text, TextInput, TouchableOpacity, ActivityIndicator, Linking, StyleSheet } from 'react-native';
+import * as Location from 'expo-location';
 import MapView, { PROVIDER_DEFAULT, Marker, Polyline } from 'react-native-maps';
 import type { LatLng, Region } from 'react-native-maps';
 import { useRouter } from 'expo-router';
@@ -26,7 +27,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useI18n, formatCurrency, getLocale } from '@ubercole/shared';
 import { MapControls } from '@ubercole/ui/maps/controls';
 import { api } from '../../lib/api-client';
-import { emitTripStatusUpdate } from '../../store/driver-store';
+import { emitTripStatusUpdate, reportDriverLocation, useDriverStore } from '../../store/driver-store';
 import { decodePolylineToLatLngs } from '../../lib/polyline';
 
 type TripPhase = 'TO_PICKUP' | 'ARRIVED' | 'IN_PROGRESS' | 'COMPLETED';
@@ -58,6 +59,7 @@ interface Trip {
   distanceMeters?: number | null;
   estimatedDurationSec?: number | null;
   paymentMethod: string;
+  paymentStatus?: string;
   vehicleType: string;
   rider?: { fullName: string; phone?: string | null } | null;
 }
@@ -144,10 +146,15 @@ export default function ActiveTripScreen() {
   const [ratingBusy, setRatingBusy] = useState(false);
   const [ratingDone, setRatingDone] = useState(false);
   const [ratingError, setRatingError] = useState<string | null>(null);
+  const [cashConfirmed, setCashConfirmed] = useState(false);
+  const [cashConfirming, setCashConfirming] = useState(false);
   const [waitSec, setWaitSec] = useState(0);
   const [navPoint, setNavPoint] = useState<LatLng | null>(null);
   const mapRef = useRef<MapView>(null);
   const completedRef = useRef(false);
+  // Live rider position streamed by the rider app every 2 s.
+  // Must be read before any early return to keep the hook order stable.
+  const riderLocation = useDriverStore((s) => s.riderLocation);
 
   // ── Multi-stop progress: first un-arrived stop else destination ─────────
   const orderedStops = [...(trip?.stops ?? [])].sort((a, b) => a.sequence - b.sequence);
@@ -186,12 +193,22 @@ export default function ActiveTripScreen() {
     try {
       const res = await api.get<ActiveResponse>('/api/v1/trips?status=active');
       const current = res.trips[0] ?? null;
+      // `status=active` excludes COMPLETED trips. Once the driver completes a
+      // trip, keep the completed frame (cash confirmation + rating) on screen
+      // until they tap Continue instead of falling back to "no active trip".
+      if (!current && completedRef.current) {
+        setError(null);
+        return;
+      }
       setTrip(current);
       if (current) {
+        if (current.status !== 'COMPLETED') completedRef.current = false;
         setPhase(phaseForStatus(current.status));
         if (current.status === 'COMPLETED' && !completedRef.current) {
           completedRef.current = true;
+          useDriverStore.setState({ riderLocation: null });
         }
+        setCashConfirmed(current.paymentStatus === 'SUCCESS');
       }
       setError(null);
     } catch (e) {
@@ -207,17 +224,64 @@ export default function ActiveTripScreen() {
     return () => clearInterval(timer);
   }, [loadTrip]);
 
+  // ── Stream live GPS while a trip is active ──────────────────────────────
+  // The dashboard already reports while ONLINE, but the driver must keep
+  // moving on the rider's map during pickup and after the rider is picked up
+  // (IN_PROGRESS) even if the dashboard screen is detached or the background
+  // task was not granted permission. This stream is independent of it.
+  useEffect(() => {
+    if (!trip) return;
+    let cancelled = false;
+    let sub: Location.LocationSubscription | null = null;
+    void (async () => {
+      try {
+        const perm = await Location.getForegroundPermissionsAsync();
+        const granted =
+          perm.status === 'granted' ||
+          (await Location.requestForegroundPermissionsAsync()).status === 'granted';
+        if (!granted || cancelled) return;
+        const last = await Location.getLastKnownPositionAsync().catch(() => null);
+        if (last && !cancelled) {
+          reportDriverLocation(
+            last.coords.latitude,
+            last.coords.longitude,
+            last.coords.heading ?? undefined,
+          );
+        }
+        sub = await Location.watchPositionAsync(
+          { accuracy: Location.Accuracy.Balanced, timeInterval: 3000, distanceInterval: 0 },
+          (pos) => {
+            reportDriverLocation(
+              pos.coords.latitude,
+              pos.coords.longitude,
+              pos.coords.heading ?? undefined,
+            );
+          },
+        );
+        if (cancelled) sub.remove();
+      } catch {
+        /* GPS hiccup — keep the last real position reported earlier */
+      }
+    })();
+    return () => {
+      cancelled = true;
+      sub?.remove();
+    };
+  }, [trip?.id]);
+
   // ── Fetch drivable route geometry for the map ──────────────────────────
   useEffect(() => {
     if (!trip) return;
     let cancelled = false;
     const viaCoords = pendingStops.map((s) => ({ lat: Number(s.lat), lon: Number(s.lng) }));
-    const from =
-      phase === 'IN_PROGRESS'
-        ? { lat: trip.destinationLat, lon: trip.destinationLng } // best-effort: draw remaining leg
-        : { lat: trip.pickupLat, lon: trip.pickupLng };
+    // Route anchor: always the trip's pickup → destination (plus stops). The
+    // IN_PROGRESS branch used to anchor on the destination itself, producing a
+    // degenerate zero-length route that left the optimistic straight line on
+    // screen for the whole ride. The driver's live position is the map's
+    // user-location dot, not the route anchor.
+    const from = { lat: trip.pickupLat, lon: trip.pickupLng };
     const to = { lat: trip.destinationLat, lon: trip.destinationLng };
-    if (phase !== 'IN_PROGRESS' && from.lat === to.lat && from.lon === to.lon) return;
+    if (from.lat === to.lat && from.lon === to.lon) return;
 
     // Optimistic track (2026-09-04): paint the straight pickup→destination
     // line IMMEDIATELY so the map always shows a trace to the rider position,
@@ -247,12 +311,10 @@ export default function ActiveTripScreen() {
       })
       .then((r) => {
         if (cancelled) return;
-        console.log('[Route] ok, geom len=', r.geometry?.length ?? 0, 'dist=', r.distanceMeters);
         setRoute(decodePolylineToLatLngs(r.geometry));
         setRouteMeta({ distanceMeters: r.distanceMeters, durationSeconds: r.durationSeconds });
       })
       .catch((e) => {
-        console.log('[Route] FAILED:', e instanceof Error ? `${e.name}:${e.message}` : String(e));
         // Guaranteed visible trace: real route preferred, straight line
         // between the two pins when routing fails (2026-09-04 — the map
         // must never render without a track).
@@ -362,15 +424,33 @@ export default function ActiveTripScreen() {
     try {
       const res = await api.post<CompleteResult>(`/api/v1/trips/${trip.id}/complete`);
       setEarning(res.payment.driverEarning ?? null);
+      setCashConfirmed(res.payment.status === 'SUCCESS');
       completedRef.current = true;
       setPhase('COMPLETED');
       setTrip(res.trip);
+      useDriverStore.setState({ riderLocation: null });
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to complete trip');
     } finally {
       setBusy(false);
     }
   }, [trip]);
+
+  // ── Confirm cash receipt (settles the PENDING cash payment) ─────────────
+  const confirmCashPayment = useCallback(async () => {
+    if (!trip || cashConfirming || cashConfirmed) return;
+    setCashConfirming(true);
+    setError(null);
+    try {
+      await api.post(`/api/v1/payments/${trip.id}/confirm`);
+      setCashConfirmed(true);
+      await loadTrip();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not confirm cash payment');
+    } finally {
+      setCashConfirming(false);
+    }
+  }, [trip, cashConfirming, cashConfirmed, loadTrip]);
 
   // ── Rate the rider (two-sided rating: POST /trips/:id/rate as DRIVER) ───
   const submitRiderRating = useCallback(async () => {
@@ -438,9 +518,32 @@ export default function ActiveTripScreen() {
     if (!trip) return;
     setError(null);
     try {
+      // Prefer the driver's live GPS; never fabricate a position.
+      // Pickup coordinates are NOT a valid SOS location mid-trip.
+      const perm = await Location.getForegroundPermissionsAsync().catch(() => null);
+      if (perm?.status !== 'granted') {
+        setError('Position indisponible — activez le GPS pour envoyer le SOS.');
+        return;
+      }
+      const pos =
+        (await Location.getLastKnownPositionAsync().catch(() => null)) ??
+        (await Promise.race([
+          Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced }),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 4000)),
+        ]).catch(() => null));
+      if (!pos) {
+        setError('Position indisponible — activez le GPS pour envoyer le SOS.');
+        return;
+      }
+      const lat = pos.coords.latitude;
+      const lng = pos.coords.longitude;
+      if (!Number.isFinite(Number(lat)) || !Number.isFinite(Number(lng))) {
+        setError('Position indisponible — impossible d\'envoyer le SOS sans votre position.');
+        return;
+      }
       await api.post('/api/v1/sos', {
-        lat: trip.pickupLat,
-        lng: trip.pickupLng,
+        lat: Number(lat),
+        lng: Number(lng),
         type: 'SOS',
         tripId: trip.id,
         note: 'SOS from driver active trip',
@@ -517,6 +620,14 @@ export default function ActiveTripScreen() {
             title="Destination"
             pinColor="#FF5A6E"
           />
+          {riderLocation && (
+            <Marker
+              coordinate={{ latitude: riderLocation.lat, longitude: riderLocation.lng }}
+              title={riderName}
+              description="Live rider position"
+              pinColor="#3B82F6"
+            />
+          )}
           {route ? <Polyline coordinates={route} strokeColor={GREEN} strokeWidth={5} /> : null}
         </MapView>
 
@@ -627,6 +738,25 @@ export default function ActiveTripScreen() {
                 {earning !== null ? `+${money(earning)}` : money(trip.fareEstimate)}
               </Text>
             </View>
+            {trip.paymentMethod === 'CASH' && (
+              <View className="bg-surface-input rounded-lg p-md mb-md">
+                {cashConfirmed ? (
+                  <Text className="text-bodySmall text-status-success">Cash payment confirmed ✓</Text>
+                ) : (
+                  <TouchableOpacity
+                    className="bg-brand-secondary rounded-lg py-md items-center"
+                    onPress={() => void confirmCashPayment()}
+                    disabled={cashConfirming}
+                  >
+                    {cashConfirming ? (
+                      <ActivityIndicator color="#fff" />
+                    ) : (
+                      <Text className="text-button text-text-inverse">Confirm cash received</Text>
+                    )}
+                  </TouchableOpacity>
+                )}
+              </View>
+            )}
             {/* Rate the rider (two-sided rating) */}
             <View className="bg-surface-input rounded-lg p-md mb-md">
               <Text className="text-bodySmall text-text-primary mb-sm">Rate the rider</Text>
@@ -725,6 +855,9 @@ export default function ActiveTripScreen() {
                   maxLength={4}
                   placeholder="Pickup PIN from rider"
                   editable={!busy}
+                  autoFocus
+                  returnKeyType="done"
+                  onSubmitEditing={() => void startWithPin()}
                 />
                 <ActionButton label="Start trip" color="bg-brand-secondary" busy={busy} onPress={() => void startWithPin()} />
               </View>

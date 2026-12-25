@@ -2,7 +2,8 @@
 # Start all 3 Expo Metro servers with CI explicitly cleared.
 # Run via:  bash scripts/start-expo.sh
 set -e
-ROOT="/media/fi/NewVolume10/project01/UberCole 03"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 mkdir -p /tmp/ubercole
 
 # Kill old
@@ -12,7 +13,7 @@ sleep 2
 start_one() {
   local name=$1 dir=$2 port=$3
   echo "[$name] starting on :$port ..."
-  cd "$ROOT/$dir"
+  cd "$ROOT/apps/$dir"
   # Use setsid to detach from controlling terminal; clear CI
   setsid env -u CI bash -c "exec npx expo start --port $port > /tmp/expo-$name.log 2>&1" </dev/null &
   echo $! > /tmp/ubercole/expo-$name.pid

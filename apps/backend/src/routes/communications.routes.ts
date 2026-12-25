@@ -27,12 +27,13 @@
 import type { FastifyInstance, FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { emitDispatchAlert } from '../realtime/socket.handlers.js';
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const RECORDINGS_DIR = join(__dirname, '..', '..', 'uploads', 'recordings');
+// Resolved from the working directory so it works both under tsx (ESM dev)
+// and in the compiled CommonJS build. The backend runs from apps/backend.
+const RECORDINGS_DIR = join(process.cwd(), 'uploads', 'recordings');
 
 const initiateCallSchema = z.object({
   tripId: z.string().min(1),
@@ -284,6 +285,16 @@ export const communicationsRoutes: FastifyPluginAsync = async (fastify: FastifyI
         ...(data.tripId !== undefined ? { tripId: data.tripId } : {}),
         ...(data.note !== undefined ? { note: data.note } : {}),
       },
+    });
+    emitDispatchAlert({
+      id: `sos-${sos.id}`,
+      type: 'SOS',
+      severity: 'critical',
+      title: `🚨 ${data.type} alert`,
+      message: `Emergency at ${data.lat.toFixed(5)}, ${data.lng.toFixed(5)}${data.tripId ? ` (trip ${data.tripId})` : ''}`,
+      tripId: data.tripId,
+      acknowledged: false,
+      createdAt: sos.createdAt.toISOString(),
     });
     return reply.status(201).send({ sos });
   });

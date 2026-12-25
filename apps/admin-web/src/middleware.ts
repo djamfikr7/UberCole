@@ -1,10 +1,13 @@
-import type { NextRequest} from 'next/server';
 import { NextResponse } from 'next/server';
+import type { NextRequest } from 'next/server';
 
 /**
- * Middleware to protect dashboard routes — redirects to /login if no token.
- * Note: middleware only checks token existence. Real auth check happens client-side
- * via API call to /auth/me.
+ * Middleware provides a fast cookie-presence gate for dashboard routes.
+ *
+ * It deliberately does NOT trust the JWT payload: base64-decoding an unverified
+ * `role` claim is forgeable. Actual signature/expiry/role enforcement happens
+ * server-side via /api/v1/auth/me in the dashboard auth guard (and on every API
+ * route through authorize(['ADMIN'])).
  */
 export function middleware(req: NextRequest) {
   const token = req.cookies.get('access_token')?.value;
@@ -20,5 +23,5 @@ export function middleware(req: NextRequest) {
 }
 
 export const config = {
-  matcher: ['/((?!api|_next/static|_next/image).*)'],
+  matcher: ['/((?!api|_next/static|_next/image|favicon.ico|forbidden|.*\\..*).*)'],
 };

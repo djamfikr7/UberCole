@@ -174,7 +174,6 @@ export default function VehicleScreen() {
         </View>
       )}
 
-      {/* {t('driver.verification')} documents */}
       <View className="flex-row items-center justify-between mb-md">
         <Text className="text-heading3 text-text-primary">{t('driver.verification')}</Text>
         <TouchableOpacity

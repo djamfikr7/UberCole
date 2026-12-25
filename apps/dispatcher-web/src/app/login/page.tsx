@@ -17,8 +17,8 @@ const ALLOWED_ROLES = ['DISPATCHER', 'ADMIN'];
 
 export default function DispatcherLoginPage() {
   const router = useRouter();
-  const [email, setEmail] = useState('dispatcher@ubercole.test');
-  const [password, setPassword] = useState('dispatcher12345');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
@@ -50,7 +50,7 @@ export default function DispatcherLoginPage() {
 
       localStorage.setItem('dispatcher_access_token', res.accessToken);
       localStorage.setItem('dispatcher_refresh_token', res.refreshToken);
-      // Set cookie for Next.js middleware auth guard
+      // Set cookie for Next.js middleware presence gate
       document.cookie = `dispatcher_access_token=${res.accessToken}; path=/; max-age=${60 * 60 * 24 * 7}; SameSite=Lax`;
       router.push('/');
     } catch (e) {

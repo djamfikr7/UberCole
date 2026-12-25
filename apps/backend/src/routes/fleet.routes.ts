@@ -23,6 +23,8 @@ import { isPointInZone } from '../utils/geo.js';
 const PER_MINUTE_DZD = 25; // fleet pricing (wallet-only)
 const UNLOCK_FEE_DZD = 50;
 
+class InsufficientBalanceError extends Error {}
+
 const vehicleSchema = z.object({
   type: z.enum(['SCOOTER', 'BICYCLE']),
   qrCode: z.string().min(3).max(50),
@@ -241,42 +243,63 @@ export const fleetRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
     const minutes = Math.max(1, Math.ceil((Date.now() - ride.startedAt.getTime()) / 60000));
     const fare = minutes * PER_MINUTE_DZD;
 
-    const wallet = await prisma.wallet.findUnique({ where: { userId } });
-    if (!wallet || Number(wallet.balance) < fare) {
-      return reply.status(402).send({ error: 'INSUFFICIENT_BALANCE', message: `Top up wallet (need ${fare} DA)` });
-    }
-
-    const result = await prisma.$transaction(async (tx) => {
-      const updatedWallet = await tx.wallet.update({
-        where: { userId },
-        data: { balance: { decrement: fare } },
-      });
-      const walletTx = await tx.walletTransaction.create({
-        data: {
-          walletId: updatedWallet.id,
+    try {
+      const result = await prisma.$transaction(async (tx) => {
+        // Atomic claim: only one end request may transition this ride (double-
+        // debit / vehicle-release race otherwise).
+        const claimed = await tx.fleetRide.updateMany({
+          where: { id, userId, status: { in: ['ACTIVE', 'IN_PROGRESS'] } },
+          data: { status: 'ENDED', endedAt: new Date(), minutes, fare },
+        });
+        if (claimed.count === 0) {
+          throw new ConflictError('Ride already ended', 'ALREADY_ENDED');
+        }
+        const debited = await tx.wallet.updateMany({
+          where: { userId, balance: { gte: fare } },
+          data: { balance: { decrement: fare } },
+        });
+        if (debited.count === 0) {
+          throw new InsufficientBalanceError(`Top up wallet (need ${fare} DA)`);
+        }
+        const updatedWallet = await tx.wallet.findUniqueOrThrow({ where: { userId } });
+        const walletTx = await tx.walletTransaction.create({
+          data: {
+            walletId: updatedWallet.id,
+            type: 'FLEET_RIDE',
+            amount: -fare,
+            balanceAfter: Number(updatedWallet.balance),
+            description: `Fleet ride ${ride.vehicle.qrCode} (${minutes} min)`,
+            reference: ride.id,
+          },
+        });
+        await postWalletMovement(tx, {
+          walletTxId: walletTx.id,
+          userId,
+          amount: fare,
           type: 'FLEET_RIDE',
-          amount: -fare,
-          balanceAfter: Number(updatedWallet.balance),
-          description: `Fleet ride ${ride.vehicle.qrCode} (${minutes} min)`,
-          reference: ride.id,
-        },
+          direction: LedgerDirection.DEBIT,
+          refType: 'FleetRide',
+          refId: ride.id,
+        });
+        await tx.fleetVehicle.update({ where: { id: ride.vehicleId }, data: { status: 'AVAILABLE' } });
+        return tx.fleetRide.update({
+          where: { id },
+          // paymentId links the ride to the wallet charge that was just made
+          // (there is no Payment row for fleet rides - Payment is trip-only).
+          // Without it the ride looked unpaid even though the wallet was debited.
+          data: { paymentId: walletTx.id },
+        });
       });
-      await postWalletMovement(tx, {
-        walletTxId: walletTx.id,
-        userId,
-        amount: fare,
-        type: 'FLEET_RIDE',
-        direction: LedgerDirection.DEBIT,
-        refType: 'FleetRide',
-        refId: ride.id,
-      });
-      await tx.fleetVehicle.update({ where: { id: ride.vehicleId }, data: { status: 'AVAILABLE' } });
-      return tx.fleetRide.update({
-        where: { id },
-        data: { status: 'ENDED', endedAt: new Date(), minutes, fare },
-      });
-    });
-    return reply.send({ ride: result });
+      return reply.send({ ride: result });
+    } catch (err) {
+      if (err instanceof ConflictError) {
+        return reply.status(409).send({ error: err.code, message: err.message });
+      }
+      if (err instanceof InsufficientBalanceError) {
+        return reply.status(402).send({ error: 'INSUFFICIENT_BALANCE', message: err.message });
+      }
+      throw err;
+    }
   });
 
   // POST /fleet/admin/vehicles — admin adds a vehicle

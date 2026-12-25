@@ -216,7 +216,7 @@ export default function DriverJobsScreen() {
           ) : (deliveriesQuery.data ?? []).length === 0 ? (
             <Text className="text-body text-text-inverse/70">{t('driver.noDeliveries')}</Text>
           ) : (
-            (deliveriesQuery.data ?? []).map((d) => (
+            (deliveriesQuery.data ?? []).map((d: Delivery) => (
               <View key={d.id} className="bg-surface-card rounded-xl p-lg mb-md border border-border">
                 <View className="flex-row items-center mb-xs">
                   <Ionicons name={d.serviceType === 'FOOD' ? 'restaurant-outline' : 'cube-outline'} size={18} color="#FB2576" />
@@ -269,7 +269,7 @@ export default function DriverJobsScreen() {
               ) : (jobsQuery.data ?? []).length === 0 ? (
                 <Text className="text-body text-text-inverse/70">{t('driver.noJobs')}</Text>
               ) : (
-                (jobsQuery.data ?? []).map((j) => (
+                (jobsQuery.data ?? []).map((j: ServiceJob) => (
                   <View key={j.id} className="bg-surface-card rounded-xl p-lg mb-md border border-border">
                     <View className="flex-row items-center mb-xs">
                       <Ionicons name="car-outline" size={18} color="#FB2576" />

@@ -13,7 +13,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { View, Text, Switch, TouchableOpacity, ScrollView, ActivityIndicator, RefreshControl } from 'react-native';
+import { View, Text, Switch, TouchableOpacity, ScrollView, ActivityIndicator, RefreshControl, Alert } from 'react-native';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useQuery } from '@tanstack/react-query';
@@ -23,6 +23,7 @@ import { useTheme } from '@ubercole/ui';
 import { useDriverStore, reportDriverLocation } from '../../store/driver-store';
 import { useAuth } from '../../lib/auth';
 import { api } from '../../lib/api-client';
+import { startDriverTracking, stopDriverTracking } from '../../lib/background-location';
 
 interface Earnings {
   totalEarnings: number;
@@ -63,7 +64,7 @@ const tripStatusLabel = (t: (k: string) => string, status: string): string => {
 export default function DashboardScreen() {
   const router = useRouter();
   const { user } = useAuth();
-  const { status, setStatus, currentOffer, acceptOffer, declineOffer, negotiationOffer } = useDriverStore();
+  const { status, setStatus, currentOffer, offerExpiresAt, acceptOffer, declineOffer, negotiationOffer, statusRejection, clearStatusRejection } = useDriverStore();
   const isOnline = status === 'ONLINE';
   const { isDark } = useTheme();
   const { t, formatCurrency } = useI18n();
@@ -81,6 +82,10 @@ export default function DashboardScreen() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [suspension, setSuspension] = useState<{ isSuspended: boolean; reason: string | null } | null>(null);
+  const isSuspended = suspension?.isSuspended === true;
+  // Set while a toggleOnline PATCH is in flight so loadStats never reverts an
+  // optimistic status with a stale DB snapshot.
+  const toggleInFlightRef = useRef(false);
 
   const loadStats = useCallback(async () => {
     try {
@@ -92,7 +97,22 @@ export default function DashboardScreen() {
       ]);
       if (earnRes) setEarnings(earnRes);
       if (walletRes) setBalance(Number(walletRes.wallet.balance));
-      if (meRes) setProfile(meRes.driver);
+      if (meRes) {
+        setProfile(meRes.driver);
+        // Authoritative DB status on cold start: the store defaults to OFFLINE
+        // before anything loads, so without this sync an ONLINE driver emits
+        // OFFLINE at socket connect and disappears from matching ("driver not
+        // found"). Calling setStatus also re-seeds GEO and requeues pending
+        // trips on the backend. Skip while a toggle is in flight (or after a
+        // suspension rejection) so a stale GET cannot undo the local status.
+        const serverStatus = meRes.driver.status;
+        if (serverStatus === 'ONLINE' || serverStatus === 'OFFLINE') {
+          const localStatus = useDriverStore.getState().status;
+          if (!toggleInFlightRef.current && !useDriverStore.getState().statusRejection && localStatus !== serverStatus) {
+            await useDriverStore.getState().setStatus(serverStatus);
+          }
+        }
+      }
       if (suspRes) setSuspension({ isSuspended: suspRes.isSuspended, reason: suspRes.activeSuspension?.reason ?? null });
     } finally {
       setLoading(false);
@@ -124,13 +144,16 @@ export default function DashboardScreen() {
 
   // Stream location to the backend while ONLINE so the driver is visible to
   // GEO-based matching and negotiation fan-out. Uses real device GPS
-  // (expo-location, permission requested once); falls back to the Algiers
-  // demo position when permission is denied or GPS fails.
+  // (expo-location, permission requested once). Never invent a position: if
+  // GPS gives nothing we keep the last real fix the server already has, so
+  // matching can never send us a ride from a made-up location.
   const permRef = useRef<'granted' | 'denied' | null>(null);
   useEffect(() => {
     if (!isOnline) return;
     let cancelled = false;
-    const fallback = { lat: 36.7538, lng: 3.0588 };
+    // Foreground service: keeps the process (and the socket) alive while the
+    // app is backgrounded so the driver stays visible to matching.
+    void startDriverTracking();
     const locate = async () => {
       try {
         if (permRef.current === null) {
@@ -139,32 +162,71 @@ export default function DashboardScreen() {
           permRef.current = req.status === 'granted' ? 'granted' : 'denied';
         }
         if (permRef.current === 'granted') {
-          const pos = await Location.getCurrentPositionAsync({
-            accuracy: Location.Accuracy.Balanced,
-          });
-          if (!cancelled) {
+          // Last known fix is instant; the precise fix is bounded so a cold
+          // GPS never blocks the position stream (matching needs a GEO entry).
+          const last = await Location.getLastKnownPositionAsync();
+          const pos =
+            last ??
+            (await Promise.race([
+              Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced }),
+              new Promise<null>((resolve) => setTimeout(() => resolve(null), 6000)),
+            ]));
+          if (!cancelled && pos) {
             reportDriverLocation(pos.coords.latitude, pos.coords.longitude);
-            return;
           }
         }
       } catch {
-        /* GPS hiccup — fall through to the last-known/demo position */
+        /* GPS hiccup — keep the last real position reported earlier */
       }
-      if (!cancelled) reportDriverLocation(fallback.lat, fallback.lng);
     };
     void locate();
     const timer = setInterval(() => void locate(), 5000);
     return () => {
       cancelled = true;
       clearInterval(timer);
+      void stopDriverTracking();
     };
   }, [isOnline]);
 
   function toggleOnline() {
+    if (isSuspended) return;
     const next = isOnline ? 'OFFLINE' : 'ONLINE';
+    toggleInFlightRef.current = true;
+    clearStatusRejection();
     void setStatus(next);
-    void api.patch('/api/v1/drivers/me', { status: next }).catch(() => undefined);
+    void api
+      .patch('/api/v1/drivers/me', { status: next })
+      .then(() => {
+        // PATCH settled: reconcile with the server's authoritative status only
+        // if the toggle was not already rolled back by a socket rejection.
+        const state = useDriverStore.getState();
+        if (state.statusRejection) return;
+        const serverStatus = next === 'ONLINE' ? 'ONLINE' : 'OFFLINE';
+        if (state.status !== serverStatus) void state.setStatus(serverStatus);
+      })
+      .catch(() => {
+        // PATCH failed (e.g. 409 DRIVER_SUSPENDED): undo the optimistic status.
+        const state = useDriverStore.getState();
+        if (!state.statusRejection) {
+          void state.setStatus(isOnline ? 'ONLINE' : 'OFFLINE');
+        }
+      })
+      .finally(() => {
+        toggleInFlightRef.current = false;
+      });
   }
+
+  // Surface a backend driver:status:rejected reason to the driver (in addition
+  // to the store's local status rollback).
+  useEffect(() => {
+    if (!statusRejection) return;
+    const reason = statusRejection.reason;
+    Alert.alert(
+      t('driver.accountSuspended', 'Account suspended'),
+      reason === 'DRIVER_SUSPENDED' ? 'Your account is suspended — contact support to go online.' : `Status change rejected: ${reason}`,
+    );
+    void loadStats();
+  }, [statusRejection, t, loadStats]);
 
   const firstName = (user?.fullName ?? 'Driver').split(' ')[0] ?? 'Driver';
   const rating = profile?.ratingAvg != null ? Number(profile.ratingAvg).toFixed(1) : '—';
@@ -248,6 +310,7 @@ export default function DashboardScreen() {
           </View>
           <Switch
             value={isOnline}
+            disabled={isSuspended}
             onValueChange={toggleOnline}
             trackColor={{ true: '#37E0AE', false: '#3A3145' }}
             thumbColor="#FFFFFF"
@@ -377,6 +440,11 @@ export default function DashboardScreen() {
             <Text className="text-bodySmall text-text-secondary ml-xs" numberOfLines={1}>
               {currentOffer.pickupAddress ?? 'Nearby'}
             </Text>
+            {offerExpiresAt !== null && (
+              <Text className="text-caption text-text-tertiary ml-sm">
+                {Math.max(0, Math.ceil((offerExpiresAt - Date.now()) / 1000))}s
+              </Text>
+            )}
           </View>
           <View className="flex-row gap-md">
             <TouchableOpacity
@@ -389,8 +457,8 @@ export default function DashboardScreen() {
             <TouchableOpacity
               className="flex-1 bg-brand-secondary rounded-lg py-md items-center"
               onPress={() => {
-                acceptOffer();
-                router.push('/(tabs)/active-trip');
+                if (acceptOffer()) router.push('/(tabs)/active-trip');
+                else Alert.alert(t('driver.offerExpired', 'Offer expired'), 'This ride request has expired.');
               }}
               activeOpacity={0.85}
             >

@@ -46,6 +46,7 @@ export interface JWTPayload {
 // ─── Trip ──────────────────────────────────────────────────
 
 export enum TripStatus {
+  SCHEDULED = 'SCHEDULED',
   REQUESTED = 'REQUESTED',
   MATCHING = 'MATCHING',
   MATCHED = 'MATCHED',

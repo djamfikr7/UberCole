@@ -29,10 +29,11 @@ const ASSIGNABLE = ['REQUESTED', 'MATCHING', 'NO_DRIVER_FOUND'];
 /** Statuses where an admin may force-cancel (mirrors the dispatch override guard). */
 const CANCELLABLE = ['REQUESTED', 'MATCHING', 'SCHEDULED', 'MATCHED', 'DRIVER_ARRIVING', 'ARRIVED', 'IN_PROGRESS'];
 
-interface DispatchDriver {
+interface FleetDriver {
   id: string;
+  userId?: string;
   status: string;
-  user: { fullName: string; phone: string | null };
+  user: { id?: string; fullName: string; phone: string | null };
   vehicle: { make: string; model: string; plate: string } | null;
   rating: number;
   totalTrips: number;
@@ -63,10 +64,11 @@ export default function TripsPage() {
     },
   });
 
-  // Online fleet for the assign modal (dispatcher console endpoint, ADMIN-allowed)
+  // Online fleet for the assign modal (ADMIN-allowed); /admin/drivers includes
+  // userId, which /dispatch/trips/:id/assign requires (it queries by userId).
   const { data: fleet } = useQuery({
-    queryKey: ['dispatch-drivers'],
-    queryFn: () => api.get<{ drivers: DispatchDriver[] }>('/api/v1/dispatch/drivers'),
+    queryKey: ['admin-drivers-for-assign'],
+    queryFn: () => api.get<{ drivers: FleetDriver[] }>('/api/v1/admin/drivers?status=ONLINE&limit=100'),
   });
 
   const assignDriver = useMutation({
@@ -90,7 +92,14 @@ export default function TripsPage() {
   });
 
   const trips = data?.trips ?? [];
-  const onlineDrivers = (fleet?.drivers ?? []).filter((d) => d.status === 'ONLINE');
+  const onlineDrivers = (fleet?.drivers ?? [])
+    .filter((d) => d.status === 'ONLINE')
+    .map((d) => ({
+      // DriverProfile.userId is the identifier /dispatch/trips/:id/assign expects.
+      ...d,
+      userId: d.userId ?? d.user?.id,
+    }))
+    .filter((d): d is FleetDriver & { userId: string } => typeof d.userId === 'string' && d.userId.length > 0);
 
   return (
     <div className="space-y-4 p-6">
@@ -214,10 +223,10 @@ export default function TripsPage() {
             <select
               id="dispatch-driver-select"
               className="h-10 w-full rounded-md border border-border bg-white px-3 text-sm dark:border-border dark:bg-card"
-              defaultValue={onlineDrivers[0]?.id}
+              defaultValue={onlineDrivers[0]?.userId}
             >
               {onlineDrivers.map((d) => (
-                <option key={d.id} value={d.id}>
+                <option key={d.id} value={d.userId}>
                   {d.user.fullName} · {d.vehicle ? `${d.vehicle.make} ${d.vehicle.model} (${d.vehicle.plate})` : 'no vehicle'} · ★{d.rating.toFixed(1)} · {d.totalTrips} trips
                 </option>
               ))}

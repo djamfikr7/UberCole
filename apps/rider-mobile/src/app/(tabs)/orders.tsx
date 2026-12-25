@@ -92,7 +92,7 @@ export default function OrdersScreen() {
       ) : orders.length === 0 ? (
         <Text className="text-bodySmall text-text-tertiary text-center mt-xl">{t('notif.empty')}</Text>
       ) : (
-        orders.map((o) => (
+        orders.map((o: Order) => (
           <TouchableOpacity
             key={o.id}
             className="bg-surface-card rounded-xl border border-border p-md mb-sm"

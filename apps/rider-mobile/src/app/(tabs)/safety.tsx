@@ -12,6 +12,7 @@ import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useI18n } from '@ubercole/shared';
 import { apiRequest } from '../../lib/api-client';
+import { useCurrentLocation } from '../../lib/use-current-location';
 import { useTripStore } from '../../store/trip-store';
 
 // Algeria emergency numbers (P02/P06): Police 17, Civil Protection 14,
@@ -21,6 +22,8 @@ const EMERGENCY_NUMBER = '17';
 export default function SafetyScreen() {
   const router = useRouter();
   const currentTrip = useTripStore((s) => s.currentTrip);
+  // Real position only: SOS must never pin a made-up location (audit 2026-12-23).
+  const { coords: riderCoords } = useCurrentLocation();
   const { t } = useI18n();
   const [note, setNote] = useState<string | null>(null);
   const [sendingSos, setSendingSos] = useState(false);
@@ -31,25 +34,39 @@ export default function SafetyScreen() {
     : null;
 
   // In-app SOS: creates a backend SOSEvent (dispatcher/admin acknowledge it),
-  // then falls back to dialing the local emergency number (P02/P06).
+  // then always dials the local emergency number (P02/P06). Only the rider's
+  // live GPS fix is reported — a pickup pin from an earlier trip is never a
+  // valid emergency location.
   const onSos = async () => {
     if (sendingSos) return;
     setSendingSos(true);
-    const lat = currentTrip?.pickup?.latitude ?? 36.7538;
-    const lng = currentTrip?.pickup?.longitude ?? 3.0588;
+    const lat = riderCoords?.latitude;
+    const lng = riderCoords?.longitude;
+    if (lat === undefined || lng === undefined) {
+      // No real position available — still dial the emergency number, and the
+      // in-app SOS event is sent without a pin instead of a fake one.
+      setNote('Position indisponible — appel du numéro d\'urgence.');
+      void Linking.openURL(`tel:${EMERGENCY_NUMBER}`).catch(() => undefined);
+      return;
+    }
     const body: Record<string, unknown> = { lat, lng, type: 'SOS' };
     if (currentTrip?.tripId) {
       body.tripId = currentTrip.tripId;
       body.note = 'SOS from safety screen';
     }
-    const res = await apiRequest('/sos', { method: 'POST', body });
-    setSendingSos(false);
-    if (res.ok) {
-      setNote(t('sos.sent'));
-    } else {
-      setNote(`${t('sos.sent')} (${res.error ?? 'offline'})`);
+    try {
+      const res = await apiRequest('/sos', { method: 'POST', body });
+      if (res.ok) {
+        setNote(t('sos.sent'));
+      } else {
+        setNote(`${t('sos.sent')} (${res.error ?? 'offline'})`);
+      }
+    } catch {
+      setNote('SOS non transmis — appel du numéro d\'urgence.');
+    } finally {
+      setSendingSos(false);
+      void Linking.openURL(`tel:${EMERGENCY_NUMBER}`).catch(() => undefined);
     }
-    void Linking.openURL(`tel:${EMERGENCY_NUMBER}`).catch(() => undefined);
   };
 
   const onShareTrip = async () => {

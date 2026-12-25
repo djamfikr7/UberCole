@@ -60,8 +60,9 @@ export default function MerchantsPage() {
         `/api/v1/admin/merchants/${m.id}/suspend`,
         { suspended: suspend },
       );
-      if (res.merchant) {
-        setMerchants(prev => prev.map(x => (x.id === m.id ? { ...x, status: res.merchant!.status } : x)));
+      const updated = res.merchant;
+      if (updated) {
+        setMerchants(prev => prev.map(x => (x.id === m.id ? { ...x, status: updated.status } : x)));
       } else {
         setMsg(res.message ?? 'Failed to update merchant');
       }
@@ -86,8 +87,9 @@ export default function MerchantsPage() {
         `/api/v1/admin/merchants/${m.id}/commission`,
         { commissionRate: rate },
       );
-      if (res.merchant) {
-        setMerchants(prev => prev.map(x => (x.id === m.id ? { ...x, commissionRate: res.merchant!.commissionRate } : x)));
+      const updated = res.merchant;
+      if (updated) {
+        setMerchants(prev => prev.map(x => (x.id === m.id ? { ...x, commissionRate: updated.commissionRate } : x)));
       } else {
         setMsg(res.message ?? 'Failed to update commission');
       }

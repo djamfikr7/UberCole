@@ -1,9 +1,9 @@
 'use client';
 
+import { useEffect, useState } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { useAuth } from '@/hooks/use-auth';
-import { logout } from '@/lib/session';
 import { ThemeToggle } from '@ubercole/ui';
 import { Banknote, Bell, Car, CreditCard, DollarSign, Flag, FileText, Gift, HandCoins, LifeBuoy, LogOut, MapPin, Route, Settings, ShieldAlert, ShieldCheck, Star, Store, Trophy, UserCog, Users, Wallet, Zap, BarChart3 } from 'lucide-react';
 import { cn } from '@/lib/cn';
@@ -70,10 +70,40 @@ function initials(name: string | undefined): string {
     .join('');
 }
 
+/** Server-verified session guard: middleware only checks cookie presence. */
+export function useServerAuthGuard(): { user: ReturnType<typeof useAuth.getState>['user']; checked: boolean } {
+  const router = useRouter();
+  const { user, logout, hydrate } = useAuth();
+  const [checked, setChecked] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const verifiedUser = await hydrate();
+        if (!cancelled && verifiedUser?.role !== 'ADMIN') {
+          await logout();
+          router.replace('/forbidden');
+        }
+      } catch {
+        if (!cancelled) {
+          await logout();
+          router.replace('/login');
+        }
+      } finally {
+        if (!cancelled) setChecked(true);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [hydrate, logout, router]);
+
+  return { user, checked };
+}
+
 export function Sidebar() {
   const router = useRouter();
   const pathname = usePathname();
-  const { user } = useAuth();
+  const { user, logout } = useAuth();
 
   return (
     <aside className="hidden h-screen w-64 shrink-0 flex-col border-r border-border bg-card lg:flex dark:bg-card">
@@ -128,7 +158,7 @@ export function Sidebar() {
           </span>
           <div className="min-w-0 flex-1">
             <p className="truncate text-sm font-medium text-foreground">{user?.fullName ?? 'Administrator'}</p>
-            <p className="truncate text-xs text-muted-foreground">{user?.email ?? 'admin@ubercole.test'}</p>
+            <p className="truncate text-xs text-muted-foreground">{user?.email ?? '—'}</p>
           </div>
           <button
             type="button"
@@ -137,7 +167,7 @@ export function Sidebar() {
             className="rounded-md p-2 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
             onClick={async () => {
               await logout();
-              router.push('/login');
+              router.replace('/login');
             }}
           >
             <LogOut size={16} />
@@ -157,7 +187,7 @@ export function Topbar({ title }: { title: string }) {
         <ThemeToggle className="border-border text-muted-foreground hover:bg-muted dark:border-border dark:text-muted-foreground dark:hover:bg-elevated" />
         <div className="hidden items-center gap-2 rounded-full border border-border bg-card px-3 py-1.5 text-sm text-muted-foreground sm:flex">
           <span className="h-2 w-2 rounded-full bg-secondary" />
-          {user?.email ?? 'admin@ubercole.test'}
+          {user?.email ?? '—'}
         </div>
       </div>
     </header>

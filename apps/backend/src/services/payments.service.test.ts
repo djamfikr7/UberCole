@@ -153,12 +153,19 @@ function createMockPrisma(overrides: {
     },
     $transaction: vi.fn().mockImplementation(async (fn: any) => {
       // For simple mock, just call the function with the same prisma-like object
+      const txWallet = {
+        findUnique: vi.fn().mockResolvedValue(overrides.wallet ?? null),
+        findUniqueOrThrow: vi.fn().mockResolvedValue(overrides.wallet ?? { id: 'w', balance: 0 }),
+        create: vi.fn().mockResolvedValue({ id: 'w', balance: 0 }),
+        update: vi.fn().mockResolvedValue({}),
+        updateMany: vi.fn().mockResolvedValue({ count: 0 }),
+      };
       return fn({
         ...ledger,
-        wallet: { findUnique: vi.fn().mockResolvedValue(overrides.wallet ?? null), create: vi.fn().mockResolvedValue({ id: 'w', balance: 0 }), update: vi.fn().mockResolvedValue({}) },
+        wallet: txWallet,
         walletTransaction: { create: vi.fn().mockImplementation(async ({ data }: any) => ({ id: `wt-${Math.random().toString(36).slice(2)}`, ...data })) },
         driverProfile: { findUnique: vi.fn().mockResolvedValue({ id: 'driver-1', userId: 'driver-user-1' }), update: vi.fn().mockResolvedValue({}) },
-        payment: { update: vi.fn().mockResolvedValue({}) },
+        payment: { findUnique: vi.fn().mockResolvedValue(overrides.payment ?? null), update: vi.fn().mockResolvedValue({}), updateMany: vi.fn().mockResolvedValue({ count: 1 }), upsert: vi.fn().mockImplementation((args: { where: { tripId: string }; create: Payment; update: Partial<Payment> }) => ({ ...(args.create ?? {}), ...(args.update ?? {}) })) },
         trip: { update: vi.fn().mockResolvedValue({}) },
       });
     }),

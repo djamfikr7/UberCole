@@ -1,0 +1,14 @@
+# Runs the keep-alive watchdog every 10 minutes (health probe + tiny CPU/disk
+# activity + capacity numbers in /var/log/ubercole-keepalive.log).
+#
+# Install: infrastructure/oracle/bootstrap.sh, or:
+#   cp infrastructure/oracle/*.service infrastructure/oracle/*.timer /etc/systemd/system/
+#   systemctl daemon-reload && systemctl enable --now ubercole-keepalive.timer
+
+[Unit]
+Description=UberCole keep-alive (health probe + activity)
+
+[Service]
+Type=oneshot
+Nice=19
+ExecStart=/usr/local/bin/ubercole-keepalive

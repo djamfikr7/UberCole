@@ -6,7 +6,7 @@ import type { ReactNode } from 'react';
 import { I18nManager, View, Text } from 'react-native';
 import { I18nProvider } from '@ubercole/shared';
 import { ThemeProvider, useTheme } from '@ubercole/ui';
-import { initDriverSocket } from '../store/driver-store';
+import { initDriverSocket, startOfferExpiryWatcher } from '../store/driver-store';
 import { useAuth } from '../lib/auth';
 import '../global.css';
 
@@ -16,15 +16,21 @@ export default function RootLayout() {
   const restore = useAuth((s) => s.restore);
 
   useEffect(() => {
+    const stopExpiryWatcher = startOfferExpiryWatcher();
+    let stopSocket: (() => void) | undefined;
     // Restore the persisted session FIRST so the socket handshake carries a
     // valid JWT (the backend rejects token-less connections). After restore,
     // connect the socket only when a user is actually signed in.
     (async () => {
       await restore();
       const { user: u } = useAuth.getState();
-      if (u) await initDriverSocket();
+      if (u) stopSocket = await initDriverSocket();
       setReady(true);
     })();
+    return () => {
+      stopExpiryWatcher();
+      stopSocket?.();
+    };
   }, [restore]);
 
   if (!ready) {

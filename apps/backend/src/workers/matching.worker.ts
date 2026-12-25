@@ -119,9 +119,15 @@ export function startMatchingWorker(io: SocketIOServer, prisma: PrismaClient, re
         // Determine the specific reason: were there drivers nearby but with wrong vehicle?
         let reason = 'No drivers available';
         for (const radiusKm of SEARCH_RADII_KM) {
-          const nearbyDriverIds = await redis.georadius(
-            'drivers:locations', pickupLng, pickupLat, radiusKm, 'km', 'ASC'
-          ) as string[];
+          let nearbyDriverIds: string[] = [];
+          try {
+            nearbyDriverIds = await redis.georadius(
+              'drivers:locations', pickupLng, pickupLat, radiusKm, 'km', 'ASC'
+            ) as string[];
+          } catch (err) {
+            logger.error({ tripId, radiusKm, err: (err as Error).message }, 'Matching: GEO reason query failed');
+            continue;
+          }
           if (nearbyDriverIds && nearbyDriverIds.length > 0) {
             // Drivers exist nearby but none matched the vehicle filter
             reason = `No drivers with ${vehicleType} vehicle nearby (${nearbyDriverIds.length} drivers in ${radiusKm}km, wrong vehicle type)`;
@@ -154,17 +160,24 @@ export function startMatchingWorker(io: SocketIOServer, prisma: PrismaClient, re
       for (const driver of eligibleDrivers) {
         const accepted = await offerTripToDriver(io, redis, tripId, driver.userId, OFFER_TIMEOUT_MS, tripDetails);
         if (accepted) {
-          await prisma.trip.update({
-            where: { id: tripId },
+          // Atomic conditional update: only the first accept can claim a
+          // still-MATCHING trip, so a second concurrent accept cannot overwrite
+          // an already matched trip.
+          const assignment = await prisma.trip.updateMany({
+            where: { id: tripId, status: 'MATCHING' },
             data: { status: 'MATCHED', driverId: driver.id, matchedAt: new Date() },
           });
+          if (assignment.count !== 1) {
+            logger.info({ tripId, driverId: driver.userId }, 'Matching: assignment lost race, skipping emit');
+            return;
+          }
 
           // Remove from surge demand set
           void removeDemand(redis, tripId);
 
           const trip = await prisma.trip.findUnique({ where: { id: tripId }, select: { riderId: true, pickupAddress: true } });
           if (trip) {
-            io.to(`user:${trip.riderId}`).emit('match:found', { tripId, driverId: driver.userId });
+            io.to(`user:${trip.riderId}`).to(`trip:${tripId}`).emit('match:found', { tripId, driverId: driver.userId });
             // Persistent notification to rider
             void notifyUser(prisma, trip.riderId, {
               type: 'RIDE_MATCHED',
@@ -293,7 +306,7 @@ async function markNoDriverFound(prisma: PrismaClient, io: SocketIOServer, redis
   if (updated.count > 0) {
     const trip = await prisma.trip.findUnique({ where: { id: tripId }, select: { riderId: true } });
     if (trip) {
-      io.to(`user:${trip.riderId}`).emit('match:failed', { tripId, reason });
+      io.to(`user:${trip.riderId}`).to(`trip:${tripId}`).emit('match:failed', { tripId, reason });
       void notifyUser(prisma, trip.riderId, {
         type: 'NO_DRIVER_FOUND',
         title: 'No drivers available',

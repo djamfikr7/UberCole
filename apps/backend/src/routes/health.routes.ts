@@ -6,6 +6,11 @@
 import { FastifyInstance, FastifyPluginAsync } from 'fastify';
 
 export const healthRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) => {
+  // GET /health (and /api/v1/health alias) — simple liveness root
+  fastify.get('/', async (_request, reply) => {
+    return reply.send({ status: 'alive', timestamp: new Date().toISOString() });
+  });
+
   // GET /health/live — process is running
   fastify.get('/live', async (_request, reply) => {
     return reply.send({ status: 'alive', timestamp: new Date().toISOString() });

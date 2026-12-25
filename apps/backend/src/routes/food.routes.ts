@@ -24,6 +24,7 @@ import { FeatureFlagService } from '../services/feature-flags.service.js';
 import { notifyUser } from '../services/notification.service.js';
 import { canMerchantCancel, shouldCascadeCancel } from './food-cancel.js';
 import { computeMerchantNet } from '../services/settlement.service.js';
+import { forwardGeocode } from '../services/maps.service.js';
 import { randomUUID } from 'node:crypto';
 
 const merchantSchema = z.object({
@@ -55,6 +56,42 @@ const orderSchema = z.object({
 });
 
 const DELIVERY_FEE_DZD = 150;
+
+// Configured merchant pickup coordinates for the single-city pilot (lat, lng).
+// When unset, no merchant pickup coords are known (sentinel nulls, never the
+// customer's dropoff coords).
+const NO_PICKUP_COORDS = { lat: null, lng: null } as unknown as { lat: number; lng: number };
+function configuredMerchantPickup(): { lat: number; lng: number } | null {
+  const lat = process.env.MERCHANT_PICKUP_LAT;
+  const lng = process.env.MERCHANT_PICKUP_LNG;
+  if (lat == null || lng == null || lat.trim() === '' || lng.trim() === '') return null;
+  const parsedLat = Number(lat);
+  const parsedLng = Number(lng);
+  if (!Number.isFinite(parsedLat) || !Number.isFinite(parsedLng)) return null;
+  if (parsedLat < -90 || parsedLat > 90 || parsedLng < -180 || parsedLng > 180) return null;
+  return {
+    lat: parsedLat,
+    lng: parsedLng,
+  };
+}
+
+async function resolveMerchantPickup(): Promise<{ lat: number; lng: number }> {
+  const configured = configuredMerchantPickup();
+  if (configured) return configured;
+  // Fall back to geocoding the merchant's configured address, if available.
+  const address = process.env.MERCHANT_PICKUP_ADDRESS?.trim();
+  if (!address) return NO_PICKUP_COORDS;
+  try {
+    const result = await forwardGeocode(address, { limit: 1 });
+    const hit = result.hits[0];
+    if (!hit) return NO_PICKUP_COORDS;
+    const [lng, lat] = hit.geometry.coordinates;
+    if (typeof lat !== 'number' || typeof lng !== 'number') return NO_PICKUP_COORDS;
+    return { lat, lng };
+  } catch {
+    return NO_PICKUP_COORDS;
+  }
+}
 
 export const foodRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) => {
   const { prisma, redis } = fastify as unknown as {
@@ -346,6 +383,7 @@ export const foodRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
     }
 
     // Order + COD delivery (customer pays the courier on delivery)
+    const merchantPickup = await resolveMerchantPickup();
     const { order, delivery } = await prisma.$transaction(async (tx) => {
       const createdOrder = await tx.merchantOrder.create({
         data: {
@@ -364,8 +402,8 @@ export const foodRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
         data: {
           senderId: merchant.userId, // merchant is the sender; courier collects COD from customer
           serviceType: 'FOOD',
-          pickupLat: data.dropoffLat, // simplified MVP: merchant location = pickup (single-city pilot)
-          pickupLng: data.dropoffLng,
+          pickupLat: merchantPickup.lat,
+          pickupLng: merchantPickup.lng,
           pickupAddress: merchant.name,
           dropoffLat: data.dropoffLat,
           dropoffLng: data.dropoffLng,

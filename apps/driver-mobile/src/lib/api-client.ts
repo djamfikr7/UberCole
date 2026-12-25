@@ -54,6 +54,34 @@ export async function getToken(): Promise<string> {
   return (await SecureStore.getItemAsync('driver_access_token')) ?? '';
 }
 
+/** JWT expiry (epoch ms) read without verifying the signature, or null. */
+function jwtExpiresAt(token: string): number | null {
+  try {
+    const payload = token.split('.')[1];
+    if (!payload) return null;
+    const json = JSON.parse(atob(payload.replace(/-/g, '+').replace(/_/g, '/')));
+    return typeof json.exp === 'number' ? json.exp * 1000 : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Access token guaranteed usable for a socket handshake. The Socket.IO
+ * client keeps its handshake auth for every reconnect attempt, so a token
+ * captured once at startup expires after 15 minutes and every later
+ * reconnect is rejected while the REST client (which refreshes on 401)
+ * keeps working. Refresh shortly before expiry instead.
+ */
+export async function getValidAccessToken(): Promise<string> {
+  const token = await getToken();
+  const expiresAt = token ? jwtExpiresAt(token) : null;
+  if (!token || (expiresAt !== null && expiresAt - Date.now() < 60_000)) {
+    return (await refreshAccessToken()) ?? token;
+  }
+  return token;
+}
+
 async function getRefreshToken(): Promise<string> {
   if (typeof window !== 'undefined' && window.localStorage) {
     return localStorage.getItem('driver_refresh_token') ?? '';

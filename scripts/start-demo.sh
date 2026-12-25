@@ -2,13 +2,17 @@
 # start-demo.sh — Launch the full UberCole demo stack on a single Android device.
 #
 # Brings up:
-#   - socat proxy on host :3001 → :3005  (so old native APKs reach the live backend)
 #   - platform-orchestrator.js  (driver+merchant+admin+dispatcher personas + control API on :8787)
 #   - HTTP server on :8788 serving the demo control HTML page
 #
 # All processes are backgrounded with logs in /tmp/ubercole/.
 set -e
-ROOT="/media/fi/NewVolume10/project01/UberCole 03"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+API_BASE="${API_BASE:-http://localhost:3001}"
+SOCKET_BASE="${SOCKET_BASE:-http://localhost:3002}"
+API_PORT="${API_PORT:-3001}"
+SOCKET_PORT="${SOCKET_PORT:-3002}"
 mkdir -p /tmp/ubercole
 
 # 0. Make sure the 4 tokens exist (refresh if older than 10 min)
@@ -22,16 +26,17 @@ else
 fi
 if [ $NEED_REFRESH -eq 1 ]; then
   echo "[demo] refreshing auth tokens…"
-  python3 <<'PY'
-import re, json, urllib.request
+  API_BASE="$API_BASE" python3 <<'PY'
+import os, json, urllib.request
+api_base = os.environ.get('API_BASE', 'http://localhost:3001')
 out = []
-for u in [("rider@ubercole.test","rider12345","rider"),
-          ("driver@ubercole.test","driver12345","driver"),
-          ("merchant@ubercole.test","merchant12345","merchant"),
-          ("admin@ubercole.test","admin12345","admin"),
-          ("dispatcher@ubercole.test","dispatcher12345","dispatcher")]:
+for u in [('[EMAIL_3]','rider12345','rider'),
+          ('[EMAIL_4]','driver12345','driver'),
+          ('[EMAIL_5]','merchant12345','merchant'),
+          ('[EMAIL_1]','admin12345','admin'),
+          ('[EMAIL_2]','dispatcher12345','dispatcher')]:
     email, pw, name = u
-    req = urllib.request.Request('http://localhost:3005/api/v1/auth/login',
+    req = urllib.request.Request(api_base + '/api/v1/auth/login',
         data=json.dumps({"email":email,"password":pw}).encode(),
         headers={'Content-Type':'application/json'}, method='POST')
     r = json.loads(urllib.request.urlopen(req).read())
@@ -44,32 +49,25 @@ fi
 
 # 1. Kill any previous instances
 pkill -9 -f "platform-orchestrator.js" 2>/dev/null || true
-pkill -9 -f "socat TCP-LISTEN:3001" 2>/dev/null || true
 pkill -9 -f "demo-control.html" 2>/dev/null || true
 sleep 1
 
-# 2. Start socat on :3001 → :3005
-nohup socat TCP-LISTEN:3001,reuseaddr,fork TCP:localhost:3005 > /tmp/ubercole/socat-3001.log 2>&1 &
-echo $! > /tmp/ubercole/socat.pid
-echo "[demo] socat :3001 -> :3005 (pid $(cat /tmp/ubercole/socat.pid))"
-
-# 3. Start orchestrator (driver+merchant+admin+dispatcher)
-nohup node "$ROOT/scripts/platform-orchestrator.js" > /tmp/ubercole/orchestrator.log 2>&1 &
+# 2. Start orchestrator (driver+merchant+admin+dispatcher)
+API_BASE="$API_BASE" SOCKET_BASE="$SOCKET_BASE" nohup node "$ROOT/scripts/platform-orchestrator.js" > /tmp/ubercole/orchestrator.log 2>&1 &
 echo $! > /tmp/ubercole/orchestrator.pid
 echo "[demo] platform-orchestrator.js (pid $(cat /tmp/ubercole/orchestrator.pid))"
 sleep 3
 
-# 4. Start a tiny HTTP server for the demo-control HTML
+# 3. Start a tiny HTTP server for the demo-control HTML
 nohup python3 -m http.server 8788 --directory "$ROOT/scripts" > /tmp/ubercole/demo-http.log 2>&1 &
 echo $! > /tmp/ubercole/demo-http.pid
 echo "[demo] demo control HTML on http://localhost:8788/demo-control.html  (pid $(cat /tmp/ubercole/demo-http.pid))"
 
-# 5. Set up ADB reverse so the device can reach the orchestrator + backend
-adb reverse tcp:3001 tcp:3005  >/dev/null 2>&1
-adb reverse tcp:3005 tcp:3005  >/dev/null 2>&1
-adb reverse tcp:3006 tcp:3006  >/dev/null 2>&1
-adb reverse tcp:8787 tcp:8787  >/dev/null 2>&1
-adb reverse tcp:8788 tcp:8788  >/dev/null 2>&1
+# 4. Set up ADB reverse so the device can reach the orchestrator + backend
+adb reverse "tcp:$API_PORT" "tcp:$API_PORT" >/dev/null 2>&1
+adb reverse "tcp:$SOCKET_PORT" "tcp:$SOCKET_PORT" >/dev/null 2>&1
+adb reverse tcp:8787 tcp:8787 >/dev/null 2>&1
+adb reverse tcp:8788 tcp:8788 >/dev/null 2>&1
 adb reverse --list | sed 's/^/  adb: /'
 echo
 echo "[demo] ✓ all up"
@@ -81,4 +79,3 @@ echo "  open the rider app on the device -> Demo tab"
 echo
 echo "Logs:"
 echo "  tail -f /tmp/ubercole/orchestrator.log"
-echo "  tail -f /tmp/ubercole/socat-3001.log"

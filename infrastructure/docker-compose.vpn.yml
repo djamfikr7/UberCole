@@ -1,0 +1,85 @@
+# =============================================================================
+# UberCole — Private access (WireGuard + websocket fallback)
+# =============================================================================
+# Optional layer that gives YOU a private door into the platform: the admin and
+# dispatcher consoles are refused to the open internet and answer only inside
+# this VPN. WireGuard is also how you reach the server from a restrictive
+# network (e.g. China), where plain UDP is often blocked: the same tunnel runs
+# over TLS on port 443 through Caddy (wstunnel), which looks like ordinary
+# HTTPS traffic to that domain.
+#
+# Use it on top of the production stack:
+#
+#   docker compose --profile vpn \
+#     -f docker-compose.prod.yml -f docker-compose.oci.yml -f docker-compose.vpn.yml up -d
+#
+# Required values in /opt/ubercole/.env (see .env.example §Private access):
+#   WG_HOST           public IP or vpn.<domain> that clients dial
+#   WG_PASSWORD_HASH  bcrypt hash for the wg-easy web UI
+#   WSTUNNEL_SECRET   random secret that authorises the websocket path
+#   WG_ALLOWED_IPS    which networks the tunnel carries (10.8.0.0/24 default)
+#
+# Ports: 51820/udp public (WireGuard), the web UI only on 127.0.0.1:51821
+# (reach it with `ssh -L 51821:127.0.0.1:51821 ubuntu@<server>`).
+# =============================================================================
+
+services:
+  # ─── WireGuard server with a small web UI (peer + QR code per device) ──
+  wireguard:
+    image: ghcr.io/wg-easy/wg-easy:13
+    platform: linux/arm64
+    container_name: ubercole-wireguard
+    profiles: ["vpn"]
+    restart: unless-stopped
+    cap_add:
+      - NET_ADMIN
+      - SYS_MODULE
+    sysctls:
+      net.ipv4.ip_forward: 1
+      net.ipv4.conf.all.src_valid_mark: 1
+    environment:
+      # Host clients dial. A DNS name is better than an IP: it survives a
+      # rebuild of the instance.
+      WG_HOST: ${WG_HOST:?set WG_HOST in .env}
+      # `docker run --rm ghcr.io/wg-easy/wg-easy:13 wgpw 'your-password'`
+      PASSWORD_HASH: ${WG_PASSWORD_HASH:?set WG_PASSWORD_HASH in .env}
+      WG_PORT: "51820"
+      WG_DEFAULT_ADDRESS: 10.8.0.x
+      WG_DEFAULT_DNS: 1.1.1.1
+      # Full tunnel by default: everything the device does goes through the
+      # platform, which is what keeps admin.<domain> reachable from a network
+      # that has no direct route to it. Set 10.8.0.0/24 for a split tunnel
+      # (then add <server-public-ip>/32, or admin.<domain> resolves outside
+      # the tunnel and the console answers 403).
+      WG_ALLOWED_IPS: ${WG_ALLOWED_IPS:-0.0.0.0/0}
+      # 1280 keeps WireGuard packets inside the tunnel path's MTU (wstunnel,
+      # mobile networks). Raise to 1420 only if you never use the fallback.
+      WG_MTU: ${WG_MTU:-1280}
+      PORT: "51821"
+    ports:
+      - "51820:51820/udp"
+      - "127.0.0.1:51821:51821/tcp"
+    volumes:
+      - wireguard-data:/etc/wireguard
+
+  # ─── wstunnel: the same WireGuard tunnel over TLS/443 (restrictive nets) ──
+  # Caddy terminates TLS for vpn.<domain> and proxies the websocket here; the
+  # shared secret is what separates you from a scanner hitting that domain.
+  wstunnel:
+    image: ghcr.io/erebe/wstunnel:v7.7.1
+    platform: linux/arm64
+    container_name: ubercole-wstunnel
+    profiles: ["vpn"]
+    restart: unless-stopped
+    depends_on:
+      - wireguard
+    command:
+      - server
+      - --restrict-to
+      - wireguard:51820
+      - --restrict-http-upgrade-path-prefix
+      - ${WSTUNNEL_SECRET:?set WSTUNNEL_SECRET in .env}
+      - ws://0.0.0.0:8080
+
+volumes:
+  wireguard-data:

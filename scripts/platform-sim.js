@@ -37,8 +37,8 @@ if (fs.existsSync(envFile)) {
     if (m) process.env[m[1]] = m[2].replace(/^['"]|['"]$/g, '');
   }
 }
-const API = process.env.API_BASE || 'http://localhost:3005';
-const SOCKET = process.env.SOCKET_BASE || 'http://localhost:3006';
+const API = process.env.API_BASE || 'http://localhost:3001';
+const SOCKET = process.env.SOCKET_BASE || 'http://localhost:3002';
 const DRV = process.env.DRIVER_TOKEN;
 const MCH = process.env.MERCHANT_TOKEN;
 if (!DRV || !MCH) {

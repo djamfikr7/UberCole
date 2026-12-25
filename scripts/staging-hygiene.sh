@@ -11,8 +11,7 @@
 # Usage: PGPASSWORD=... STAGING_DSN="postgresql://user@host:port/db" bash scripts/staging-hygiene.sh
 set -euo pipefail
 DSN="${STAGING_DSN:-postgresql://ubercole:ubercole_stg_pw@localhost:5433/ubercole_staging}"
-export PGPASSWORD="${PGPASSWORD:-ubercole_stg_pw}"
-PSQL="psql -h localhost -p 5433 -U ubercole -d ubercole_staging -t -A"
+PSQL="psql \"$DSN\" -t -A"
 
 echo "=== BEFORE ==="
 $PSQL -c "SELECT 'trips_total=' || count(*) FROM \"Trip\";"

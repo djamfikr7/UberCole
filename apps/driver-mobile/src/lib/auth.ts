@@ -1,7 +1,8 @@
 import { create } from 'zustand';
 import { api, ApiError, registerDeviceToken, unregisterDeviceToken } from './api-client';
 import { secureGet, secureSet, secureDelete } from './secure-storage';
-import { disconnectDriverSocket, initDriverSocket } from '../store/driver-store';
+import { disconnectDriverSocket, initDriverSocket, useDriverStore } from '../store/driver-store';
+import { stopDriverTracking } from './background-location';
 
 export type DriverRole = 'RIDER' | 'DRIVER' | 'ADMIN' | 'DISPATCHER';
 interface User { id: string; email: string; phone?: string; fullName: string; role: DriverRole; }
@@ -50,8 +51,28 @@ export const useAuth = create<AuthState>((set) => ({
     } catch {
       // Fire-and-forget — clear local state even if server call fails
     }
+    // Leave ONLINE and stop the foreground GPS service BEFORE tearing down the
+    // socket, so the backend records the driver offline and no background task
+    // resurrects the socket after sign-out.
+    const state = useDriverStore.getState();
+    if (state.status !== 'OFFLINE') {
+      await state.setStatus('OFFLINE');
+    }
+    await stopDriverTracking();
     // Tear down the socket singleton so the next login starts clean
     disconnectDriverSocket();
+    // Clear all driver session state so negotiationOffer/chosenTripId from the
+    // previous account cannot leak into the next login.
+    useDriverStore.setState({
+      status: 'OFFLINE',
+      currentOffer: null,
+      offerExpiresAt: null,
+      negotiationOffer: null,
+      chosenTripId: null,
+      riderLocation: null,
+      statusRejection: null,
+    });
+    // disconnectDriverSocket() clears the last reported GPS fix.
     await secureDelete('driver_access_token');
     await secureDelete('driver_refresh_token');
     set({ user: null });
@@ -68,8 +89,16 @@ export const useAuth = create<AuthState>((set) => ({
       const res = await api.get<{ user: User }>('/api/v1/auth/me');
       set({ user: res.user, isLoading: false });
       void registerDeviceToken(); // G2: re-attach this install's push token
-    } catch {
-      // Token invalid/expired — clear and show login
+    } catch (err) {
+      // Only clear tokens on an auth failure. Transient NETWORK_ERROR / 5xx
+      // must keep the persisted session so the driver can restore offline.
+      const unauthorized =
+        (err instanceof ApiError && (err.status === 401 || err.status === 403)) ||
+        (err instanceof ApiError && err.code === 'UNAUTHORIZED');
+      if (!unauthorized) {
+        set({ isLoading: false });
+        return;
+      }
       await secureDelete('driver_access_token');
       await secureDelete('driver_refresh_token');
       set({ user: null, isLoading: false });

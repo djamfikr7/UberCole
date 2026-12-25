@@ -86,7 +86,12 @@ export default function RateDriverScreen() {
             setScore(res.data.trip.riderRating);
             setDone(true);
           }
+        } else {
+          setError(res.error ?? 'Failed to load trip details');
         }
+      })
+      .catch(() => {
+        if (!cancelled) setError('Could not load trip details. Check your connection.');
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -110,19 +115,24 @@ export default function RateDriverScreen() {
     if (comment.trim() !== '') parts.push(comment.trim());
     const finalComment = parts.length > 0 ? parts.join(' — ') : undefined;
 
-    const res = await apiRequest(`/trips/${id}/rate`, {
-      method: 'POST',
-      body: { score, ...(finalComment !== undefined ? { comment: finalComment } : {}) },
-    });
+    try {
+      const res = await apiRequest(`/trips/${id}/rate`, {
+        method: 'POST',
+        body: { score, ...(finalComment !== undefined ? { comment: finalComment } : {}) },
+      });
 
-    setSubmitting(false);
-    if (res.ok) {
-      setDone(true);
-    } else if (res.status === 409) {
-      setError('You have already rated this trip');
-      setDone(true);
-    } else {
-      setError(res.error ?? 'Failed to submit rating');
+      if (res.ok) {
+        setDone(true);
+      } else if (res.status === 409) {
+        setError('You have already rated this trip');
+        setDone(true);
+      } else {
+        setError(res.error ?? 'Failed to submit rating');
+      }
+    } catch {
+      setError('Could not submit rating. Check your connection and try again.');
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -136,14 +146,23 @@ export default function RateDriverScreen() {
     }
     setTipSending(true);
     setTipError('');
-    const res = await apiRequest(`/trips/${id}/tip`, { method: 'POST', body: { amount } });
-    setTipSending(false);
-    if (res.ok) {
-      setTipSent(amount);
-    } else if (res.status === 409) {
-      setTipSent(amount); // already tipped in a previous session — show as sent
-    } else {
-      setTipError(res.error === 'INSUFFICIENT_WALLET_BALANCE' ? 'Insufficient wallet balance for this tip' : (res.error ?? 'Failed to send tip'));
+    try {
+      const res = await apiRequest(`/trips/${id}/tip`, { method: 'POST', body: { amount } });
+      if (res.ok) {
+        setTipSent(amount);
+      } else if (res.status === 409) {
+        setTipSent(amount); // already tipped in a previous session — show as sent
+      } else {
+        setTipError(
+          res.error === 'INSUFFICIENT_WALLET_BALANCE'
+            ? 'Insufficient wallet balance for this tip'
+            : (res.error ?? 'Failed to send tip'),
+        );
+      }
+    } catch {
+      setTipError('Could not send tip. Check your connection and try again.');
+    } finally {
+      setTipSending(false);
     }
   };
 

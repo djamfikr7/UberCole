@@ -11,8 +11,8 @@
 
 import '../global.css';
 
-import { useEffect, useState } from 'react';
-import type { ReactNode } from 'react';
+import type { ComponentType, ReactNode } from 'react';
+import { Component, useEffect, useState } from 'react';
 import { ActivityIndicator, I18nManager, Text, View } from 'react-native';
 import { Slot, SplashScreen } from 'expo-router';
 import * as SystemUI from 'expo-status-bar';
@@ -35,17 +35,32 @@ const queryClient = new QueryClient({
   },
 });
 
-// Error boundary — surfaces render errors instead of a blank screen.
-function DiagBoundary({ children }: { children: ReactNode }) {
-  const [error] = useState<Error | null>(null);
-  if (error) {
-    return (
-      <View style={{ flex: 1, padding: 20, justifyContent: 'center' }}>
-        <Text>Something went wrong: {String(error)}</Text>
-      </View>
-    );
+// Error boundary — catches render errors in descendants and shows a fallback
+// instead of a blank screen.
+class DiagBoundary extends Component<
+  { children: ReactNode },
+  { error: Error | null }
+> {
+  state: { error: Error | null } = { error: null };
+
+  static getDerivedStateFromError(error: Error): { error: Error | null } {
+    return { error };
   }
-  return children;
+
+  componentDidCatch(error: Error, info: { componentStack?: string | null }): void {
+    console.error('[DiagBoundary] render error:', error, info.componentStack);
+  }
+
+  render(): ReactNode {
+    if (this.state.error) {
+      return (
+        <View style={{ flex: 1, padding: 20, justifyContent: 'center' }}>
+          <Text>Something went wrong: {String(this.state.error)}</Text>
+        </View>
+      );
+    }
+    return this.props.children;
+  }
 }
 
 export default function RootLayout() {

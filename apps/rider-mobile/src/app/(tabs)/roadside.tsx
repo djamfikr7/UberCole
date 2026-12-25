@@ -18,6 +18,7 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { useI18n } from '@ubercole/shared';
 import { apiRequest } from '../../lib/api-client';
+import { useCurrentLocation } from '../../lib/use-current-location';
 
 const SERVICE_LABEL: Record<string, { label: string; icon: keyof typeof Ionicons.glyphMap }> = {
   TIRE_CHANGE: { label: 'Tire change', icon: 'car-outline' },
@@ -49,10 +50,12 @@ interface ServiceJob {
 export default function RoadsideScreen() {
   const { t } = useI18n();
   const [selected, setSelected] = useState<string | null>(null);
-  const [address, setAddress] = useState('1 Rue Didouche Mourad, Algiers');
+  const [address, setAddress] = useState('');
   const [description, setDescription] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Real position only for the service request (audit 2026-12-23).
+  const { coords: riderCoords } = useCurrentLocation();
 
   const jobsQuery = useQuery({
     queryKey: ['my-service-jobs'],
@@ -65,14 +68,18 @@ export default function RoadsideScreen() {
 
   const request = async () => {
     if (!selected) return;
+    if (!riderCoords) {
+      setError('Position introuvable — activez le GPS avant de demander une assistance.');
+      return;
+    }
     setBusy(true);
     setError(null);
     const res = await apiRequest<{ job: ServiceJob }>('/services/jobs', {
       method: 'POST',
       body: {
         serviceCode: selected,
-        locationLat: 36.7538,
-        locationLng: 3.0588,
+        locationLat: riderCoords.latitude,
+        locationLng: riderCoords.longitude,
         locationAddress: address,
         ...(description ? { description } : {}),
         paymentMethod: 'CASH',
@@ -144,7 +151,7 @@ export default function RoadsideScreen() {
       {(jobsQuery.data ?? []).length === 0 ? (
         <Text className="text-body text-text-inverse/70">{t('roadside.noRequests')}</Text>
       ) : (
-        (jobsQuery.data ?? []).map((j) => (
+        (jobsQuery.data ?? []).map((j: ServiceJob) => (
           <View key={j.id} className="bg-surface-card rounded-xl p-lg mb-md border border-border">
             <View className="flex-row items-center justify-between mb-xs">
               <Text className="text-body text-text-primary">

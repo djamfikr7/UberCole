@@ -28,7 +28,7 @@ const documentSchema = z.object({
 });
 
 export const driverRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) => {
-  const { prisma } = fastify as any;
+  const { prisma, redis } = fastify as any;
 
   // GET /drivers/me
   fastify.get('/me', { preHandler: [(fastify as any).authenticate] }, async (request, reply) => {
@@ -67,6 +67,16 @@ export const driverRoutes: FastifyPluginAsync = async (fastify: FastifyInstance)
     }
 
     const driver = await prisma.driverProfile.update({ where: { userId: (request.user as any).userId }, data: status ? { status } : {} });
+
+    // Keep the matching GEO index in sync when the status arrives over REST
+    // instead of the driver socket (stale handshake, backgrounded app). The
+    // matching worker still filters by DB status, so a stale entry is
+    // harmless, but the reverse (ONLINE without a GEO entry) hides the
+    // driver from every ride request.
+    if ((status === 'ONLINE' || status === 'BUSY') && driver.currentLat != null && driver.currentLng != null) {
+      await redis.geoadd('drivers:locations', driver.currentLng, driver.currentLat, driver.userId);
+    }
+
     return reply.send({ driver });
   });
 

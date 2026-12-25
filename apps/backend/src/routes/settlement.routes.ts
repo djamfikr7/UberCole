@@ -32,6 +32,8 @@ const payoutSchema = z.object({
 
 const round2 = (n: number): number => Math.round(n * 100) / 100;
 
+class InsufficientFundsError extends Error {}
+
 export const settlementRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) => {
   const { prisma, authenticate, authorize } = fastify as unknown as {
     prisma: import('@prisma/client').PrismaClient;
@@ -109,46 +111,59 @@ export const settlementRoutes: FastifyPluginAsync = async (fastify: FastifyInsta
     if (!payout) return reply.status(404).send({ error: 'NOT_FOUND', message: 'Payout not found' });
     if (payout.status !== 'PENDING') return reply.status(409).send({ error: 'ALREADY_PROCESSED', message: `Payout is ${payout.status}` });
 
-    const wallet = await prisma.wallet.findUnique({ where: { userId: payout.userId } });
-    if (!wallet || Number(wallet.balance) < Number(payout.amount)) {
-      return reply.status(422).send({ error: 'INSUFFICIENT_FUNDS', message: 'Wallet balance is lower than the payout amount' });
-    }
+    try {
+      const confirmed = await prisma.$transaction(async (tx) => {
+        const claimed = await tx.payoutRequest.updateMany({
+          where: { id, status: 'PENDING' },
+          data: { status: 'CONFIRMED', confirmedBy: adminId, confirmedAt: new Date() },
+        });
+        if (claimed.count === 0) return false;
 
-    await prisma.$transaction(async (tx) => {
-      const newBalance = round2(Number(wallet.balance) - Number(payout.amount));
-      await tx.wallet.update({ where: { id: wallet.id }, data: { balance: newBalance } });
-      const walletTx = await tx.walletTransaction.create({
-        data: {
-          walletId: wallet.id,
+        const amount = Number(payout.amount);
+        const debited = await tx.wallet.updateMany({
+          where: { userId: payout.userId, balance: { gte: amount } },
+          data: { balance: { decrement: amount } },
+        });
+        if (debited.count === 0) throw new InsufficientFundsError();
+
+        const updatedWallet = await tx.wallet.findUniqueOrThrow({ where: { userId: payout.userId } });
+        const newBalance = Number(updatedWallet.balance);
+        const walletTx = await tx.walletTransaction.create({
+          data: {
+            walletId: updatedWallet.id,
+            type: 'WITHDRAWAL',
+            amount: -round2(amount),
+            balanceAfter: newBalance,
+            description: `${payout.role} payout (${payout.method})`,
+            reference: payout.id,
+          },
+        });
+        await postWalletMovement(tx, {
+          walletTxId: walletTx.id,
+          userId: payout.userId,
+          amount,
           type: 'WITHDRAWAL',
-          amount: payout.amount,
-          balanceAfter: newBalance,
-          description: `${payout.role} payout (${payout.method})`,
-          reference: payout.id,
-        },
+          direction: LedgerDirection.DEBIT,
+          // Debit the account the money was actually earned into.
+          ownerKind:
+            payout.role === 'MERCHANT'
+              ? LedgerAccountKind.MERCHANT_PAYABLE
+              : payout.role === 'DRIVER'
+                ? LedgerAccountKind.DRIVER_PAYABLE
+                : LedgerAccountKind.USER_WALLET,
+          refType: 'PayoutRequest',
+          refId: payout.id,
+        });
+        return true;
       });
-      await postWalletMovement(tx, {
-        walletTxId: walletTx.id,
-        userId: payout.userId,
-        amount: Number(payout.amount),
-        type: 'WITHDRAWAL',
-        direction: LedgerDirection.DEBIT,
-        // Debit the account the money was actually earned into.
-        ownerKind:
-          payout.role === 'MERCHANT'
-            ? LedgerAccountKind.MERCHANT_PAYABLE
-            : payout.role === 'DRIVER'
-              ? LedgerAccountKind.DRIVER_PAYABLE
-              : LedgerAccountKind.USER_WALLET,
-        refType: 'PayoutRequest',
-        refId: payout.id,
-      });
-      await tx.payoutRequest.update({
-        where: { id },
-        data: { status: 'CONFIRMED', confirmedBy: adminId, confirmedAt: new Date() },
-      });
-    });
-    return reply.send({ confirmed: true, payoutId: id });
+      if (!confirmed) return reply.status(409).send({ error: 'ALREADY_PROCESSED', message: `Payout is ${payout.status}` });
+      return reply.send({ confirmed: true, payoutId: id });
+    } catch (err) {
+      if (err instanceof InsufficientFundsError) {
+        return reply.status(422).send({ error: 'INSUFFICIENT_FUNDS', message: 'Wallet balance is lower than the payout amount' });
+      }
+      throw err;
+    }
   });
 
   fastify.post('/admin/payouts/:id/reject', { preHandler: [authorize(['ADMIN'])] }, async (request, reply) => {
@@ -210,22 +225,25 @@ export const settlementRoutes: FastifyPluginAsync = async (fastify: FastifyInsta
     if (!delivery.codOwedToSender || delivery.senderPaidAt) {
       return reply.status(409).send({ error: 'INVALID_STATE', message: 'No outstanding COD obligation for this delivery' });
     }
-    const updated = await prisma.delivery.updateMany({
-      where: { id, senderPaidAt: null },
-      data: { senderPaidAt: new Date() },
-    });
-    if (updated.count === 0) return reply.status(409).send({ error: 'ALREADY_PAID' });
-    await prisma.$transaction(async (tx) => {
+    const amount = Number(delivery.codOwedToSender);
+    const paid = await prisma.$transaction(async (tx) => {
+      const claimed = await tx.delivery.updateMany({
+        where: { id, senderPaidAt: null, codOwedToSender: { not: null } },
+        data: { senderPaidAt: new Date() },
+      });
+      if (claimed.count === 0) return false;
       await creditWalletTx(
         tx,
         delivery.senderId,
-        Number(delivery.codOwedToSender),
+        amount,
         'COD_EARNING',
         `COD collected for delivery ${id.slice(-8)}`,
         id,
       );
+      return true;
     });
-    return reply.send({ paid: true, amount: Number(delivery.codOwedToSender) });
+    if (!paid) return reply.status(409).send({ error: 'ALREADY_PAID' });
+    return reply.send({ paid: true, amount });
   });
 
   // ── Admin: merchant registry & management ──────────────────────────────

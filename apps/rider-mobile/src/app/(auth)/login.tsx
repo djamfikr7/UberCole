@@ -6,7 +6,7 @@
  * On success the splash redirect handles navigation.
  */
 
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import {
   View,
   Text,
@@ -22,35 +22,14 @@ import { Ionicons } from '@expo/vector-icons';
 import { useAuthStore } from '../../lib/auth';
 
 export default function LoginScreen() {
-  // Inputs are pre-filled with the seeded demo credentials from .env so the
-  // user can sign in immediately. Production builds would start empty.
-  // See apps/backend/prisma/seed.ts for the canonical demo accounts.
-  const [identifier, setIdentifier] = useState(
-    process.env.EXPO_PUBLIC_DEMO_IDENTIFIER || 'rider@ubercole.test'
-  );
-  const [password, setPassword] = useState(
-    process.env.EXPO_PUBLIC_DEMO_PASSWORD || 'rider12345'
-  );
+  const [identifier, setIdentifier] = useState('');
+  const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const login = useAuthStore((s) => s.login);
   const isAuthenticating = useAuthStore((s) => s.isAuthenticating);
   const error = useAuthStore((s) => s.error);
   const clearError = useAuthStore((s) => s.clearError);
   const router = useRouter();
-
-  // DEV auto-login for on-device testing (remove after demo).
-  useEffect(() => {
-    if (!__DEV__) return undefined;
-    const timer = setTimeout(async () => {
-      const id = process.env.EXPO_PUBLIC_DEMO_IDENTIFIER || 'rider@ubercole.test';
-      const pass = process.env.EXPO_PUBLIC_DEMO_PASSWORD || 'rider12345';
-      const isEmail = id.includes('@');
-      const payload = isEmail ? { email: id, password: pass } : { phone: id, password: pass };
-      const ok = await login(payload);
-      if (ok) router.replace('/(tabs)/home');
-    }, 1500);
-    return () => clearTimeout(timer);
-  }, []);
 
   // Detect if identifier looks like email (has @) or phone (digits)
   const isEmail = identifier.includes('@');

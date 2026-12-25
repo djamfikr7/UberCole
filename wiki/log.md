@@ -1,6 +1,105 @@
 
 ---
 
+## 2026-12-23 (day) — Recurring "driver not found" root causes fixed + two-device E2E setup
+
+**Context:** The rider kept seeing "No driver found" even with the driver app showing online, and the driver intermittently vanished from `drivers:locations`.
+
+- **Multi-device GEO wipe (backend):** the deferred-OFFLINE timer armed when ANY driver socket disconnected and `zrem`'d the shared `drivers:locations` member, so a frozen phone app wiped the emulator driver's position. `socket.handlers.ts` now arms the timer only when the user's LAST socket is gone (`io.in('user:'+userId).fetchSockets()`) and re-checks inside the timer.
+- **Stale socket token (driver app):** Socket.IO keeps its handshake auth for every reconnect, and the driver app captured the access token once at startup; 15 minutes later every reconnect was rejected while REST (which refreshes on 401) kept working. `driverSocket()` now passes an auth callback that uses `getValidAccessToken()` (refreshes 60 s before expiry).
+- **REST ONLINE without GEO seed (backend):** `PATCH /drivers/me` now geoadds the last known position when going ONLINE/BUSY, so the index stays correct even when the socket is down.
+- **Build:** `android/local.properties` needed `sdk.dir` for Gradle this session.
+- **Verified** on the emulator: driver present in `drivers:locations` at t0 and t+12 s; matching delivered a real offer to the emulator driver (4,91 DA).
+
+---
+
+## 2026-12-21 (night) — VPS hardening: reserved IP, compiled build, mail relay, backups
+
+**Context:** Follow-up on the Oracle VPS deployment: the public IP was ephemeral, the backend ran via `tsx`, email only reached Mailpit, and there were no database backups.
+
+- **Reserved public IP:** the ephemeral `129.151.255.190` was released and the reserved address **144.24.199.189** (`ubercole-ip`, RESERVED lifetime) was assigned to the primary VNIC via Cloud Shell CLI. Verified: `http://144.24.199.189:3001/health/live` → alive; the old address no longer responds. SSH: `ubuntu@144.24.199.189` (key `C:\Users\me\.ssh\oracle_cloud`); Tailscale `100.64.106.30` unchanged.
+- **Backend build fixed:** dedicated `apps/backend/tsconfig.build.json` (CommonJS, tests excluded, composite/incremental off) after the root tsconfig inherited Expo's `noEmit`; `communications.routes.ts` now resolves the recordings dir from `process.cwd()`. `ubercole-api` runs `/usr/bin/node dist/index.js`; health + readiness verified.
+- **Email relay:** VPS `.env` SMTP → Gmail relay on 587 (Oracle blocks 25); a live send was accepted.
+- **Backups:** `ubercole-backup.service` + `ubercole-backup.timer` (daily 03:00, 7-day retention) writing `pg_dump` snapshots to `/mnt/data/backups/ubercole`; first snapshot captured. Off-box copies still recommended.
+- **HTTPS via DuckDNS + Caddy:** `djamel-ubercole.duckdns.org` → 144.24.199.189. Caddy (Let's Encrypt, HTTP-01; TLS-ALPN impossible because sing-box owns :443) serves admin on **:8443**, dispatcher on **:8444**, and API + `/socket.io` on **:8445**. OCI security list gained ingress TCP 80 and 8443-8445; host iptables opened the same and persisted. Port 80 stays open because certificate renewals need it.
+- **App configs pointed at the domain:** admin-web and dispatcher-web were rebuilt with `NEXT_PUBLIC_API_URL/SOCKET_URL=https://djamel-ubercole.duckdns.org:8445` (verified: no old IP left in the bundles); backend `CORS_ORIGIN` now lists the `:8443`/`:8444` origins (preflight verified). Login over HTTPS 200, Socket.IO handshake through Caddy 200.
+
+---
+
+## 2026-12-22 — Mobile apps built and installed on a physical Android device
+
+**Context:** The user wanted the rider/driver apps as real installed apps (not Expo Go) on a USB-connected Honor BKQ-AN10, talking directly to the VPS.
+
+- **Expo Go was unusable:** the installed Expo Go is SDK 58 while the project is SDK 51. `npx expo install --fix` aligned the packages first.
+- **Native release builds:** `expo prebuild --platform android`, then `gradlew app:assembleRelease`. Gradle's dependency-accessors step failed with `AccessDeniedException` on the first builds (Windows/Defender file-lock race); passing `--project-cache-dir` outside the repo fixed it. Release APKs are signed with the debug keystore (Expo template default).
+- **Installed:** `com.ubercole.rider` and `com.ubercole.driver` via adb (debug installs), both configured with the VPS HTTPS API/socket.
+- **Rider location bug fixed:** the pickup seed used a one-shot `getCurrentPositionAsync` with no timeout, so indoors it silently fell back to the Algiers demo centre. Now it prefers `getLastKnownPositionAsync` and bounds the precise fix (8 s) in `home.tsx` and `request-ride.tsx`.
+- **Polyline bug fixed:** the native map bridge sent Polyline points as `{latitude, longitude}` while the MapLibre WebView reads `{lat, lng}`, so route lines never drew. `packages/ui/src/react-native-maps-native-bridge.tsx` now normalizes points (markers already did).
+- **Driver location stream fixed:** the driver dashboard's 5 s GPS loop could hang forever on a cold fix, so `drivers:locations` (Redis GEO) stayed empty and matching found no drivers. Now last-known-first with a 6 s bound, like the rider app. Driver socket verified connected and ONLINE in the API logs.
+- **E2E against the deployed VPS: 137/137 passed**, p95 77.6 ms over 233 calls (the full ride cycle plus every vertical and the stress suite: negotiation flood, seat/unlock/assign races, location flood, status flapping, trip burst). Fixes made to get there: the test used the dev-only `sim-advance` route, so it now drives the production flow (`arrive` → `start` with the rider's pickup PIN → `complete`); Redis feature flags were still at defaults on the VPS and were enabled; the global and auth rate limits are now env-overridable (`RATE_LIMIT_MAX`, `AUTH_RATE_LIMIT_MAX`) so the suite could run without weakening production limits (overrides removed afterwards).
+
+---
+
+## 2026-12-21 (later) — Deployed the UberCole platform to the Oracle Always Free VPS
+
+**Context:** The user asked to deploy the whole project on the Oracle VPS created from the esphub01 session (instance `private-cloud`, Marseille, VM.Standard.A1.Flex, 4 OCPU / 24 GB RAM, Ubuntu 24.04 aarch64, public IP 129.151.255.190, SSH key `C:\Users\me\.ssh\oracle_cloud`).
+
+**What was deployed (verified live):**
+- Project tree copied to `/opt/ubercole` (170 MB, excludes node_modules/.git), `npm ci` → 2,002 packages.
+- Infra via Docker Compose + the ARM64 override: PostgreSQL/PostGIS (`imresamu/postgis:16-3.4-alpine`), Redis 7, Mailpit. Ports are reachable as before; Nextcloud stack on :8080 untouched.
+- Backend `.env` written on the server with strong generated JWT secrets, `NODE_ENV=production`, CORS for the VPS origins, SMTP → local Mailpit.
+- `prisma migrate deploy` applied all 22 migrations; seed loaded demo users, Algiers city, pricing rules, wallets, merchant, promo.
+- Three systemd units enabled at boot: `ubercole-api` (:3001 API + :3002 Socket.IO, runs via tsx), `ubercole-admin-web` (:3000), `ubercole-dispatcher-web` (:3010).
+- OCI Default Security List: added ingress TCP 3000-3010 from 0.0.0.0/0. Host iptables (OCI Ubuntu default rejects all but SSH) opened for 3000/3001/3002/3010 and persisted with netfilter-persistent.
+
+**Live checks from the laptop:** `http://129.151.255.190:3001/health/live` 200; `/health/ready` → postgres ok, redis ok; admin login 200; `/admin/stats` and `/cities` 200; admin web :3000 and dispatcher web :3010 both HTTP 200.
+
+**Known gaps (honest):** backend `npm run build` emits nothing because the root tsconfig (via `expo/tsconfig.base`) sets `noEmit: true` — the API runs via `tsx` on the server until that is fixed; email only lands in the server-local Mailpit (no external relay configured); MinIO/OSRM not deployed (optional layers); Expo mobile apps are not hosted (phones point at the API); plain HTTP on open ports (no TLS/reverse proxy yet).
+
+**Repo fix made along the way:** `apps/admin-web/src/app/(dashboard)/merchants/page.tsx` used two non-null assertions that failed `next build` lint; replaced with a narrowed const.
+
+---
+
+## 2026-12-21 — Consolidation verification: workspace typechecks, all-in-one E2E 135/135, OTP/Mailpit loop
+
+**Context:** Picked up the pending verification items after the map/email consolidation. Re-confirmed the toolchain is green, then ran the full cross-vertical journey and the real email/OTP loop against the local stack.
+
+**Toolchain:**
+- `lightningcss` platform binary (`lightningcss.win32-x64-msvc.node`, v1.27.0) is present and works — load + minify smoke-tested. The earlier "lightningcss false" was transient.
+- `npm run typecheck` clean for the root **and all six workspaces** (backend, admin-web, dispatcher-web, rider-mobile, driver-mobile, merchant-mobile).
+
+**Local stack:** Postgres (PostGIS 16), Redis 7 and Mailpit up via compose; schema current (22 migrations); seeded users present (rider/driver/admin/dispatcher/merchant/negdriver).
+
+**All-in-one E2E (`tests/e2e/all-in-one-e2e.ts`): 135/135 passed.** Covers negotiation→trip→cash settlement, dispatcher manual assign, shared rides, courier+COD, food, roadside, fleet, trip chat / AI assist / voice calls / SOS, loyalty tiers + distance gate, grocery slots, merchant-app flow, G1 settlement engine (merchant/courier splits, payouts, COD sender obligation), G2 push, G6 chat bridge, G3 analytics, G4 parking zones, G5 quests, r4 voice recording, plus the stress suite (negotiation flood, seat/unlock/assign races, 300-location flood, status flapping, trip burst). p95 **107.7 ms** across 228 calls; backend stable after the run.
+
+**Email/OTP loop (Mailpit):** restored the `apps/backend/.env` SMTP block to local Mailpit (`localhost:1025`, no auth) — matching the existing comment and the local-first principle — and removed the Gmail app password left over from the earlier relay test. Verified end-to-end with a throwaway user: register → `POST /auth/forgot-password` → OTP email lands in Mailpit (subject "Your UberCole code: …") → code extracted → `POST /auth/reset-password` → login succeeds with the new password and the old one is rejected (401). **7/7 checks pass.**
+
+**Cleanup:** backend process stopped; Docker infra (postgres/redis/mailpit) left running. Only change on disk is the untracked `.env` SMTP block.
+
+---
+
+## 2026-12-19 — Oracle Always Free capacity plan (local → OCI)
+
+**Context:** Answered "how much does a free Oracle Cloud VPS cost in resources, and how many users fit?" with a documented plan instead of guesses.
+
+**Findings (verified today):**
+- Oracle Always Free gives **2 ARM OCPU + 12 GB RAM** (1,500 OCPU-h + 9,000 GB-h per month), 200 GB block storage, 20 GB object storage, 10 TB/month egress, two 1/8-OCPU AMD micro VMs. Older blog posts claiming 4 OCPU / 24 GB are stale.
+- Outbound **port 25 is blocked** by default (SMTP must use 587 — matches `email.service.ts`), and an A1 instance is **reclaimed if idle** (7-day p95 CPU < 20 %, network < 20 %, memory < 20 %).
+- ARM image audit against the registries: `postgis/postgis` and `osrm/osrm-backend` are **amd64 only**; `ghcr.io/project-osrm/osrm-backend:v5.27.1` and `imresamu/postgis:16-3.4-alpine` publish **arm64**; `minio/minio` now **404 on Docker Hub** (use `dxflrs/garage` or hosted S3); mailpit, pgbouncer and redis are multi-arch; Valhalla has arm64 but the backend only speaks OSRM (`maps.service.ts`).
+- Algeria routing extract is **303 MB** (`algeria-latest.osm.pbf`).
+
+**Docs:** `docs/integration/15-oracle-oci-free-tier.md` — resource budget (~8.5–10 GB of 12 GB with routing on the box), ARM image audit and override, OSRM dataset preparation, capacity table (**~250–500 concurrent apps, ~200–400 riders, 40–80 drivers online, ≈4,000–8,000 registered riders**), migration checklist and honest limits. Cross-linked from `11-deployment-capacity.md` §5.
+
+**Code:** `infrastructure/docker-compose.oci.yml` — arm64 override (PostGIS and OSRM swapped, Valhalla/MinIO/Mailpit parked behind profiles, `platform: linux/arm64` so a lost arm64 tag fails loudly). Verified with `docker compose config --images` for both the dev and prod stacks: the merged image list contains `imresamu/postgis:16-3.4-alpine` and `ghcr.io/project-osrm/osrm-backend:v5.27.1`, and the parked services are excluded.
+
+**Keep-alive (the "free VPS switches off" question):** the reclaim rule needs **all three** of p95 CPU < 20 %, network < 20 % and memory < 20 % over 7 days; the stack uses 8–10 GB of 12 GB, so memory alone rules it out. Added `infrastructure/oracle/`: `bootstrap.sh` (Docker, 4 GB swap, ufw 22/80/443, units), `ubercole.service` (compose on boot), `keepalive.sh` + 10-minute timer (readiness probe, two failures → `compose up -d`, 2 s CPU burst, 8 MB write, mem/load/disk/socket metrics), `busy.sh` + daily 03:00 timer (90 min of one core at nice 19, enough to move a 95th percentile), and `.gitattributes` forcing LF on shell/systemd files. Documented in `15-oracle-oci-free-tier.md` §6, including the Pay-As-You-Go upgrade as the guaranteed option ($0 inside the free limits).
+
+**Private access VPN (for travel, incl. China):** `infrastructure/docker-compose.vpn.yml` adds `wireguard` (wg-easy 13, arm64, UI on 127.0.0.1:51821) and `wstunnel` v7.7.1 (arm64) behind `--profile vpn`. `Caddyfile`: admin. and dispatch. now answer only from `10.8.0.0/24`, the compose network or localhost (403 otherwise); new `vpn.<domain>` proxies to wstunnel so the same WireGuard tunnel can run over TLS/443 when UDP is blocked. Added `infrastructure/oracle/stack.sh` (`ubercole-stack`) so boot and keep-alive keep the VPN layer when it was enabled. `.env.example` gained `WG_HOST`, `WG_PASSWORD_HASH`, `WSTUNNEL_SECRET`, `WG_ALLOWED_IPS`, `WG_MTU`; bootstrap opens `51820/udp`. Verified: `bash -n` on all scripts; merged compose config renders WSTUNNEL secret/restrict args, WG env, and a single-quoted bcrypt hash survives Compose interpolation ($ signs stay literal). Documented in `15-oracle-oci-free-tier.md` §7 with the China fallback, the full-tunnel loop caveat and the no-loop SSH-over-wstunnel path. Not tested against a live tunnel (no server yet).
+
+**Status:** planning only — nothing deployed on Oracle yet; all capacity numbers are estimates derived from `11-deployment-capacity.md` §2.3, not a load test.
+
+---
+
 ## 2026-12-15 — Real-DB baseline, immutable audit chain, double-entry ledger, dependency triage
 
 **Context:** Continued the consolidation: brought up a real PostgreSQL 16 instance and worked the P0 integrity backlog instead of documenting it.
@@ -975,4 +1074,12 @@ Previously required a manual `psql` step + `read -r` pause. Now:
 - Map preview follow-up: the first dispatcher PNG was unreadable (measured 98.2% near-black in dark theme) and was regenerated in light theme; the active ride card then showed **ETA ~1 min** with a live/persisted driver position. The driver offer map was re-checked pixel-wise: the green route polyline is present, with ~13 min / 6.0 km and 6.84 DA shown. A dispatcher ETA preview now drives the real stack without the driver app (driver socket for GPS + `/dispatcher/assign`).
 - Industry cross-check written to `docs/integration/12-map-features-coverage.md` (Uber, Bolt, Lyft, Yassir, inDrive): confirmed pickup pin drag-within-circle + Confirm, live ETA sharing, traffic-aware ETA, heading/animated car, offline maps, dispatcher clustering and trip replay as the main remaining gaps; ETA accuracy (use the route duration for driver→pickup) is ranked first.
 - Map gap follow-up: pickup/stop/drop-off markers are draggable (web stub and native WebView bridge forward `dragend`) and reverse-geocode on drop; the rider en-route ETA now uses the routed driver→pickup duration (throttled to 200 m / 15 s) with the straight-line estimate only as fallback. Browser-verified: dragging the pickup marker moved it and set the pinned label; on a real trip the driver→pickup route (423 s) displayed as **7 min** in the status header and driver sheet. Bounded drag circle + confirm step and live ETA sharing remain open.
+
+## 2026-12-18 - Local email system + auth hardening
+- Platform email service (`apps/backend/src/services/email.service.ts`): SMTP first (Mailpit locally, any cloud relay on a VPS), AWS SES API fallback (SigV4), shared OTP/notification templates with text + HTML, and 3-attempt retry. `notification.service.ts` sends through it and `NotifyOptions.email` is `auto | force | skip`.
+- OTP: the password-reset email is transactional (independent of the `email_notifications` flag) and uses the OTP template; the code is never logged in production. Reset codes stay SHA-256-hashed in Redis (10 min TTL, single use) and a successful reset revokes every refresh token.
+- Auth: the backend now refuses to boot in production with the development JWT secret fallbacks.
+- Local deployment: Mailpit in compose, `local:db` / `local:mail` / `local:health` scripts, `scripts/local-health.mjs`, `docs/integration/13-local-deployment.md`, `docs/integration/14-auth-local-to-vps.md`; `.env.example` gained SMTP, `DIRECT_URL`, CORS and worker/adapter flags.
+- Verified: backend typecheck clean; backend suite **26 files / 239 tests**; a message to fikrdjam@gmail.com was accepted by SMTP and stored in Mailpit ("UberCole consolidated") — local inbox only, not Gmail delivery (needs relay credentials); PostGIS 3.4.3 confirmed available in the compose image. T: copy pending (drive disconnected).
+- Real delivery confirmed afterwards: with a Gmail app password for neronedjam@gmail.com the platform email service sent "UberCole consolidated" to fikrdjam@gmail.com and Gmail SMTP accepted it (provider smtp, attempt 1); the recipient confirmed receipt. The app password lives only in the untracked `apps/backend/.env` and should be revoked after testing.
 

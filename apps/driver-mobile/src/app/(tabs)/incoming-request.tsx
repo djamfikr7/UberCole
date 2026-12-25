@@ -7,7 +7,7 @@
  */
 
 import { useEffect, useMemo, useState, useRef } from 'react';
-import { View, Text, TouchableOpacity, Animated, StyleSheet } from 'react-native';
+import { View, Text, TouchableOpacity, Animated, StyleSheet, Alert } from 'react-native';
 import MapView, { Marker, Polyline, PROVIDER_DEFAULT } from 'react-native-maps';
 import type { LatLng, Region } from 'react-native-maps';
 import { useRouter } from 'expo-router';
@@ -43,6 +43,7 @@ export default function IncomingRequestScreen() {
   const { t, formatCurrency } = useI18n();
   const router = useRouter();
   const offer = useDriverStore((s) => s.currentOffer);
+  const offerExpiresAt = useDriverStore((s) => s.offerExpiresAt);
   const acceptOffer = useDriverStore((s) => s.acceptOffer);
   const declineOffer = useDriverStore((s) => s.declineOffer);
   const [countdown, setCountdown] = useState(OFFER_SECONDS);
@@ -52,16 +53,15 @@ export default function IncomingRequestScreen() {
 
   useEffect(() => {
     if (!offer) return;
-    setCountdown(OFFER_SECONDS);
+    const deadline = offerExpiresAt ?? Date.now() + OFFER_SECONDS * 1000;
+    setCountdown(Math.max(0, Math.ceil((deadline - Date.now()) / 1000)));
     const timer = setInterval(() => {
-      setCountdown((prev) => {
-        if (prev <= 1) {
-          clearInterval(timer);
-          declineOffer();
-          return 0;
-        }
-        return prev - 1;
-      });
+      const left = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+      setCountdown(left);
+      if (left <= 0) {
+        clearInterval(timer);
+        declineOffer();
+      }
     }, 1000);
 
     const loop = Animated.loop(
@@ -77,7 +77,7 @@ export default function IncomingRequestScreen() {
       loop.stop();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [offer?.tripId, offer?.id]);
+  }, [offer?.tripId, offer?.id, offerExpiresAt]);
 
   // ── Coordinates carried by the offer payload ───────────────────────────
   const pickupCoord = useMemo<LatLng | null>(
@@ -154,8 +154,8 @@ export default function IncomingRequestScreen() {
       : undefined;
 
   const handleAccept = () => {
-    acceptOffer();
-    router.replace('/(tabs)/active-trip');
+    if (acceptOffer()) router.replace('/(tabs)/active-trip');
+    else Alert.alert(t('driver.offerExpired', 'Offer expired'), 'This ride request has expired.');
   };
 
   return (

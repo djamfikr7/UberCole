@@ -265,10 +265,14 @@ waited = 0;
 while (!received.chosen && waited < 5000) { await new Promise((r) => setTimeout(r, 300)); waited += 300; }
 ok('A1', !!received.chosen, 'driver socket received negotiation:chosen');
 
-// Trip lifecycle via simulator advance + complete
-for (const st of ['DRIVER_ARRIVING', 'ARRIVED', 'IN_PROGRESS']) {
-  await api('POST', `/trips/${journeyTripId}/sim-advance`, driverT, { status: st });
-}
+// Trip lifecycle via the production driver flow (sim-advance is dev-only):
+// driver marks arrival, starts with the rider's pickup PIN, then completes.
+const arrive = await api('POST', `/trips/${journeyTripId}/arrive`, negToken, {});
+ok('A2', arrive.status === 200 && arrive.json.trip?.status === 'ARRIVED', `driver arrived (${arrive.status})`);
+const riderView = await api('GET', `/trips/${journeyTripId}`, riderT);
+const startPin = riderView.json.trip?.startPin;
+const start = await api('POST', `/trips/${journeyTripId}/start`, negToken, startPin ? { pin: startPin } : {});
+ok('A2', start.status === 200 && start.json.trip?.status === 'IN_PROGRESS', `trip started (${start.status})`);
 const complete = await api('POST', `/trips/${journeyTripId}/complete`, negToken, {});
 ok('A2', complete.status === 200 && complete.json.trip?.status === 'COMPLETED', `trip COMPLETED (${complete.status})`);
 

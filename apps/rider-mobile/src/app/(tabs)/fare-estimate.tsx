@@ -9,6 +9,7 @@ import { useState } from 'react';
 import { View, Text, TextInput, TouchableOpacity, ScrollView, ActivityIndicator, StyleSheet } from 'react-native';
 import { formatCurrency, useI18n } from '@ubercole/shared';
 import { apiRequest } from '../../lib/api-client';
+import { locationUnavailableMessage, useCurrentLocation } from '../../lib/use-current-location';
 
 interface FareLineItem {
   label: string;
@@ -32,16 +33,30 @@ type VehicleType = typeof VEHICLE_TYPES[number];
 
 export default function FareEstimateScreen() {
   const { t, locale } = useI18n();
-  const [pickupLat, setPickupLat] = useState('36.7538');
-  const [pickupLng, setPickupLng] = useState('3.0588');
-  const [destLat, setDestLat] = useState('36.7739');
-  const [destLng, setDestLng] = useState('3.0886');
+  const { coords: riderCoords, status: locationStatus } = useCurrentLocation();
+  const locMessage = locationUnavailableMessage(locationStatus);
+  const [pickupLat, setPickupLat] = useState('');
+  const [pickupLng, setPickupLng] = useState('');
+  const [destLat, setDestLat] = useState('');
+  const [destLng, setDestLng] = useState('');
   const [vehicleType, setVehicleType] = useState<VehicleType>('ECONOMY');
   const [result, setResult] = useState<FareEstimateResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
   async function getEstimate() {
+    if (!riderCoords) {
+      setError(locMessage ?? 'Position introuvable — vérifiez votre GPS.');
+      return;
+    }
+    const fromLat = pickupLat.trim() ? parseFloat(pickupLat) : riderCoords.latitude;
+    const fromLng = pickupLng.trim() ? parseFloat(pickupLng) : riderCoords.longitude;
+    const toLat = parseFloat(destLat);
+    const toLng = parseFloat(destLng);
+    if (![fromLat, fromLng, toLat, toLng].every((n) => Number.isFinite(n))) {
+      setError('Enter valid pickup and destination coordinates.');
+      return;
+    }
     setLoading(true);
     setError(null);
     setResult(null);
@@ -49,10 +64,10 @@ export default function FareEstimateScreen() {
       const res = await apiRequest<FareEstimateResult>('/pricing/estimate', {
         method: 'POST',
         body: {
-          pickupLat: parseFloat(pickupLat),
-          pickupLng: parseFloat(pickupLng),
-          destinationLat: parseFloat(destLat),
-          destinationLng: parseFloat(destLng),
+          pickupLat: fromLat,
+          pickupLng: fromLng,
+          destinationLat: toLat,
+          destinationLng: toLng,
           vehicleType,
         },
       });
@@ -72,11 +87,27 @@ export default function FareEstimateScreen() {
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
       <Text style={styles.title}>{t('ride.breakdown')}</Text>
 
+      {locMessage ? <Text style={styles.error}>{locMessage}</Text> : null}
+
       <Text style={styles.label}>{t('ride.pickupLat')}</Text>
-      <TextInput style={styles.input} value={pickupLat} onChangeText={setPickupLat} keyboardType="numeric" />
+      <TextInput
+        style={styles.input}
+        value={pickupLat}
+        onChangeText={setPickupLat}
+        keyboardType="numeric"
+        placeholder={riderCoords ? String(riderCoords.latitude) : 'GPS unavailable'}
+        placeholderTextColor="#8C8294"
+      />
 
       <Text style={styles.label}>{t('ride.pickupLng')}</Text>
-      <TextInput style={styles.input} value={pickupLng} onChangeText={setPickupLng} keyboardType="numeric" />
+      <TextInput
+        style={styles.input}
+        value={pickupLng}
+        onChangeText={setPickupLng}
+        keyboardType="numeric"
+        placeholder={riderCoords ? String(riderCoords.longitude) : 'GPS unavailable'}
+        placeholderTextColor="#8C8294"
+      />
 
       <Text style={styles.label}>{t('ride.destLat')}</Text>
       <TextInput style={styles.input} value={destLat} onChangeText={setDestLat} keyboardType="numeric" />
@@ -97,7 +128,7 @@ export default function FareEstimateScreen() {
         ))}
       </View>
 
-      <TouchableOpacity style={styles.button} onPress={getEstimate} disabled={loading}>
+      <TouchableOpacity style={styles.button} onPress={getEstimate} disabled={loading || !riderCoords}>
         {loading ? <ActivityIndicator color="#fff" /> : <Text style={styles.buttonText}>{t('ride.getEstimate')}</Text>}
       </TouchableOpacity>
 

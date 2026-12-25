@@ -16,6 +16,8 @@
  */
 
 import type { PrismaClient } from '@prisma/client';
+import type Redis from 'ioredis';
+import type { Server as SocketIOServer } from 'socket.io';
 import {
   LOW_RATING_THRESHOLD,
   UNCONFIRMED_PAYMENT_SUSPENSION_THRESHOLD,
@@ -138,6 +140,11 @@ export async function evaluateSuspension(
 
 /**
  * Applies a suspension to a driver. Sets driver status and creates suspension record.
+ *
+ * Optional `redis`/`io` (audit 2026-12-25 S08): after commit, removes the driver
+ * from the matching GEO index and emits `driver:status:rejected` to `user:{userId}`
+ * so an in-flight accept cannot succeed and the driver app sees the rejection.
+ * Existing callers that pass only the first 4 args keep working unchanged.
  */
 export async function applySuspension(
   prisma: PrismaClient,
@@ -145,10 +152,12 @@ export async function applySuspension(
   type: 'TEMPORARY' | 'PERMANENT',
   reason: string,
   triggeredBy: string, // userId or 'SYSTEM'
+  redis?: Redis,
+  io?: SocketIOServer,
 ): Promise<{ suspensionId: string }> {
   const driver = await prisma.driverProfile.findUnique({
     where: { id: driverProfileId },
-    select: { ratingAvg: true, complaintCount: true },
+    select: { ratingAvg: true, complaintCount: true, userId: true },
   });
 
   const expiresAt = type === 'TEMPORARY'
@@ -177,6 +186,22 @@ export async function applySuspension(
 
     return s;
   });
+
+  // Post-commit availability cleanup: a suspended driver must disappear from
+  // the matching GEO index immediately and be told why their status changed.
+  if (redis && driver?.userId) {
+    try {
+      await redis.zrem('drivers:locations', driver.userId);
+    } catch {
+      // Redis failure must not fail the suspension commit.
+    }
+  }
+  if (io && driver?.userId) {
+    io.to(`user:${driver.userId}`).emit('driver:status:rejected', {
+      status: type === 'PERMANENT' ? 'SUSPENDED_PERMANENT' : 'SUSPENDED_TEMPORARY',
+      reason: 'DRIVER_SUSPENDED',
+    });
+  }
 
   return { suspensionId: suspension.id };
 }

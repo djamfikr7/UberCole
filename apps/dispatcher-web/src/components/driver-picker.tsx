@@ -20,11 +20,13 @@ interface DriverPickerProps {
   pickupLng: number;
   vehicleType: string;
   mode: 'assign' | 'reassign';
+  /** Optional search radius in km; omitted lets backend default apply. */
+  radius?: number;
   onClose: () => void;
   onDone: () => void;
 }
 
-export function DriverPicker({ tripId, pickupLat, pickupLng, vehicleType, mode, onClose, onDone }: DriverPickerProps) {
+export function DriverPicker({ tripId, pickupLat, pickupLng, vehicleType, mode, radius, onClose, onDone }: DriverPickerProps) {
   const [drivers, setDrivers] = useState<DriverOption[]>([]);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState<string | null>(null);
@@ -34,8 +36,13 @@ export function DriverPicker({ tripId, pickupLat, pickupLng, vehicleType, mode, 
     setLoading(true);
     setError(null);
     try {
+      const params = new URLSearchParams({ lat: String(pickupLat), lng: String(pickupLng) });
+      // No hardcoded radius: let the backend default apply unless the caller
+      // supplies one from state/fare configuration.
+      if (radius !== undefined && Number.isFinite(radius)) params.set('radius', String(radius));
+      if (vehicleType) params.set('vehicleType', vehicleType);
       const res = await api.get<{ drivers: DriverOption[] }>(
-        `/api/v1/dispatcher/available-drivers?lat=${pickupLat}&lng=${pickupLng}&radius=20&vehicleType=${vehicleType}`,
+        `/api/v1/dispatcher/available-drivers?${params}`,
       );
       setDrivers(res.drivers ?? []);
     } catch (e: unknown) {
@@ -43,7 +50,7 @@ export function DriverPicker({ tripId, pickupLat, pickupLng, vehicleType, mode, 
     } finally {
       setLoading(false);
     }
-  }, [pickupLat, pickupLng, vehicleType]);
+  }, [pickupLat, pickupLng, vehicleType, radius]);
 
   useEffect(() => {
     fetchDrivers();
@@ -86,7 +93,7 @@ export function DriverPicker({ tripId, pickupLat, pickupLng, vehicleType, mode, 
         )}
 
         {!loading && drivers.length === 0 && !error && (
-          <p className="text-sm text-text-tertiary py-4 text-center">No available drivers within 20 km</p>
+          <p className="text-sm text-text-tertiary py-4 text-center">No available drivers nearby</p>
         )}
 
         <ul className="space-y-2">

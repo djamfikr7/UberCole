@@ -10,6 +10,15 @@ export class ApiError extends Error {
   constructor(public code: string, message: string, public status: number) { super(message); }
 }
 
+/** Called when the access token cannot be refreshed (F12: no handshake loop). */
+let onSessionExpired: (() => void) | null = null;
+export function setSessionExpiredHandler(handler: (() => void) | null): void {
+  onSessionExpired = handler;
+}
+function signalSessionExpired(): void {
+  onSessionExpired?.();
+}
+
 /** fetch() with a hard timeout. RN has no AbortSignal.timeout, so use an
  *  AbortController + setTimeout (cleared once the request settles). */
 async function fetchWithTimeout(
@@ -77,7 +86,12 @@ export async function getValidAccessToken(): Promise<string> {
   const token = await getToken();
   const expiresAt = token ? jwtExpiresAt(token) : null;
   if (!token || (expiresAt !== null && expiresAt - Date.now() < 60_000)) {
-    return (await refreshAccessToken()) ?? token;
+    const refreshed = await refreshAccessToken();
+    if (!refreshed) {
+      signalSessionExpired();
+      throw new ApiError('SESSION_EXPIRED', 'Session expired — please sign in again.', 401);
+    }
+    return refreshed;
   }
   return token;
 }

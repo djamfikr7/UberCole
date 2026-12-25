@@ -162,6 +162,7 @@ See [[../../RiskRegister]] — entity-specific risks documented inline.
 
 ## Related
 
+- [[../../docs/integration/16-ride-state-flow-contract]]
 - [[../../Architecture]]
 - [[../../APIStandards]]
 - [[Matching]]

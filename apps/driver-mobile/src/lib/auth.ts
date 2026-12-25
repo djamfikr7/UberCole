@@ -1,7 +1,8 @@
 import { create } from 'zustand';
-import { api, ApiError, registerDeviceToken, unregisterDeviceToken } from './api-client';
+import { api, ApiError, getValidAccessToken, registerDeviceToken, setSessionExpiredHandler, unregisterDeviceToken } from './api-client';
 import { secureGet, secureSet, secureDelete } from './secure-storage';
-import { disconnectDriverSocket, initDriverSocket, useDriverStore } from '../store/driver-store';
+import { disconnectDriverSocket, initDriverSocket, loadPendingPayments, useDriverStore } from '../store/driver-store';
+import { getDriverSocket } from '../store/driver-socket';
 import { stopDriverTracking } from './background-location';
 
 export type DriverRole = 'RIDER' | 'DRIVER' | 'ADMIN' | 'DISPATCHER';
@@ -19,7 +20,6 @@ interface AuthState {
 
 export const useAuth = create<AuthState>((set) => ({
   user: null, isLoading: true, isAuthenticating: false, error: null,
-
   async login(email, password) {
     set({ isAuthenticating: true, error: null });
     try {
@@ -34,6 +34,7 @@ export const useAuth = create<AuthState>((set) => ({
       // with the fresh JWT so trip:offer / negotiation:offer / driver:location
       // start flowing immediately after sign-in (the root layout only inits
       // once at cold start when there may be no token yet).
+      void loadPendingPayments().catch(() => undefined);
       void initDriverSocket();
     } catch (e) {
       const msg = e instanceof ApiError ? e.message : 'Login failed';
@@ -56,8 +57,20 @@ export const useAuth = create<AuthState>((set) => ({
     // resurrects the socket after sign-out.
     const state = useDriverStore.getState();
     if (state.status !== 'OFFLINE') {
-      await state.setStatus('OFFLINE');
+      await state.setStatus('OFFLINE').catch(() => undefined);
     }
+    // F05/F12: emit OFFLINE over the socket, wait briefly for delivery, and
+    // use REST PATCH as a fallback so no OFFLINE ghost remains on the server.
+    try {
+      const socket = getDriverSocket();
+      if (socket.connected) {
+        socket.emit('driver:status', { status: 'OFFLINE' }, () => undefined);
+        await new Promise((r) => setTimeout(r, 250));
+      }
+    } catch {
+      /* socket already gone */
+    }
+    await api.patch('/api/v1/drivers/me', { status: 'OFFLINE' }).catch(() => undefined);
     await stopDriverTracking();
     // Tear down the socket singleton so the next login starts clean
     disconnectDriverSocket();
@@ -105,3 +118,10 @@ export const useAuth = create<AuthState>((set) => ({
     }
   },
 }));
+
+// F12: on refresh failure, disconnect the socket and expose "Session expired"
+// instead of looping socket handshakes with an empty token.
+setSessionExpiredHandler(() => {
+  disconnectDriverSocket();
+  useDriverStore.getState().setSessionExpired(true);
+});

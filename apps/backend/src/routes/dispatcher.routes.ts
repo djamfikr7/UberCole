@@ -8,11 +8,17 @@
  *
  * These complement the automated matching worker: when the algorithm fails or a
  * dispatcher wants to override, these endpoints provide full manual control.
+ * All status mutations use the canonical `transitionTrip` CAS (audit 2026-12-25 S09).
  */
 
 import type { FastifyInstance, FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
 import { notifyUser } from '../services/notification.service.js';
+import { claimTripDriver, reassignTripDriver, transitionTrip, REASSIGNABLE_TRIP_STATUSES } from '../services/trip-state-machine.js';
+import { removeDemand } from '../services/surge.service.js';
+import { emitDriverStatus, emitMatchFound, emitTripStatus } from '../realtime/socket.handlers.js';
+
+const ACTIVE_TRIP_STATUSES = ['MATCHED', 'DRIVER_ARRIVING', 'ARRIVED', 'IN_PROGRESS'] as const;
 
 const availableDriversSchema = z.object({
   lat: z.coerce.number().min(-90).max(90),
@@ -36,6 +42,27 @@ export const dispatcherRoutes: FastifyPluginAsync = async (fastify: FastifyInsta
     prisma: import('@prisma/client').PrismaClient;
     redis: import('ioredis').default;
     authorize: (roles: string[]) => (req: unknown) => void;
+  };
+
+  /** Verify target driver is ONLINE, not suspended and has no active trip. */
+  const checkDriverEligible = async (driverProfileId: string) => {
+    const driver = await prisma.driverProfile.findUnique({
+      where: { id: driverProfileId },
+      include: {
+        user: { select: { id: true, fullName: true, status: true } },
+        suspensions: { where: { liftedAt: null }, take: 1, select: { id: true } },
+      },
+    });
+    if (!driver) return { driver: null, error: 'DRIVER_NOT_FOUND' as const };
+    if (driver.status !== 'ONLINE' || driver.suspensions.length > 0 || driver.user?.status !== 'ACTIVE') {
+      return { driver, error: 'DRIVER_NOT_ONLINE' as const };
+    }
+    const busyTrip = await prisma.trip.findFirst({
+      where: { driverId: driverProfileId, status: { in: [...ACTIVE_TRIP_STATUSES] as any } },
+      select: { id: true },
+    });
+    if (busyTrip) return { driver, error: 'DRIVER_BUSY' as const };
+    return { driver, error: null };
   };
 
   // GET /dispatcher/available-drivers — nearby ONLINE drivers
@@ -114,39 +141,56 @@ export const dispatcherRoutes: FastifyPluginAsync = async (fastify: FastifyInsta
       return reply.status(400).send({ error: 'VALIDATION_ERROR', details: parseResult.error.flatten() });
     }
     const { tripId, driverProfileId } = parseResult.data;
+    const dispatcherId = (request as { user: { userId: string } }).user.userId;
 
     const trip = await prisma.trip.findUnique({ where: { id: tripId } });
     if (!trip) return reply.status(404).send({ error: 'NOT_FOUND', message: 'Trip not found' });
 
-    const assignableStatuses = ['MATCHING', 'REQUESTED', 'NO_DRIVER_FOUND'];
-    if (!assignableStatuses.includes(trip.status)) {
+    const { driver, error } = await checkDriverEligible(driverProfileId);
+    if (error === 'DRIVER_NOT_FOUND') {
+      return reply.status(404).send({ error, message: 'Driver profile not found' });
+    }
+    if (error === 'DRIVER_BUSY') {
+      return reply.status(409).send({ error, message: 'Driver already has an active trip' });
+    }
+    if (error) {
+      return reply.status(422).send({ error, message: `Driver is ${driver?.status ?? 'unavailable'}` });
+    }
+
+    if (trip.status === 'REQUESTED') {
+      const matching = await transitionTrip({
+        prisma,
+        tripId,
+        from: ['REQUESTED'],
+        to: 'MATCHING',
+        actorRole: 'DISPATCHER',
+        actorId: dispatcherId,
+        reason: 'DISPATCH_MATCHING_STARTED',
+      });
+      if (!matching.ok) return reply.status(409).send({ error: 'CANNOT_ASSIGN', message: 'Trip state changed concurrently' });
+      emitTripStatus(tripId, 'MATCHING', undefined, 'DISPATCHER');
+    } else if (trip.status !== 'MATCHING') {
+      return reply.status(409).send({ error: 'CANNOT_ASSIGN', message: `Trip is ${trip.status}; terminal rides need a new request` });
+    }
+
+    const transition = await claimTripDriver({
+      prisma,
+      redis,
+      tripId,
+      driverProfileId,
+      actorRole: 'DISPATCHER',
+      actorId: dispatcherId,
+      reason: 'DISPATCH_ASSIGN',
+    });
+    if (!transition.ok) {
       return reply.status(409).send({
-        error: 'CANNOT_ASSIGN',
-        message: `Trip is ${trip.status} — can only assign trips in: ${assignableStatuses.join(', ')}`,
+        error: transition.reason === 'DRIVER_BUSY' ? 'DRIVER_BUSY' : 'CANNOT_ASSIGN',
+        message: transition.reason === 'DRIVER_BUSY' ? 'Driver has another active trip or is no longer online' : 'Trip state changed concurrently',
       });
     }
 
-    // Validate driver profile exists and is ONLINE
-    const driver = await prisma.driverProfile.findUnique({
-      where: { id: driverProfileId },
-      include: { user: { select: { id: true, fullName: true } } },
-    });
-    if (!driver) return reply.status(404).send({ error: 'DRIVER_NOT_FOUND', message: 'Driver profile not found' });
-    if (driver.status !== 'ONLINE') {
-      return reply.status(422).send({ error: 'DRIVER_NOT_ONLINE', message: `Driver is ${driver.status}` });
-    }
+    void removeDemand(redis, tripId);
 
-    const updated = await prisma.trip.update({
-      where: { id: tripId },
-      data: { status: 'MATCHED', driverId: driverProfileId, matchedAt: new Date() },
-      include: {
-        rider: { select: { id: true, fullName: true, phone: true } },
-        driver: { include: { user: { select: { id: true, fullName: true, phone: true } } } },
-      },
-    });
-
-    // Audit log
-    const dispatcherId = (request as { user: { userId: string } }).user.userId;
     await prisma.auditLog.create({
       data: {
         adminId: dispatcherId,
@@ -157,21 +201,24 @@ export const dispatcherRoutes: FastifyPluginAsync = async (fastify: FastifyInsta
       },
     });
 
-    // Notify rider + driver
+    emitDriverStatus(driver!.userId, 'ON_TRIP');
+    emitTripStatus(tripId, 'MATCHED', undefined, 'DISPATCHER');
+    emitMatchFound(tripId, trip.riderId, driver!.userId);
+
     void notifyUser(prisma, trip.riderId, {
       type: 'RIDE_MATCHED',
       title: 'Driver assigned',
-      body: `A dispatcher has assigned ${driver.user?.fullName ?? 'a driver'} to your trip.`,
+      body: `A dispatcher has assigned ${driver!.user?.fullName ?? 'a driver'} to your trip.`,
       data: { tripId, driverProfileId, source: 'DISPATCHER' },
     });
-    void notifyUser(prisma, driver.userId, {
+    void notifyUser(prisma, driver!.userId, {
       type: 'TRIP_ASSIGNED',
       title: 'Dispatch assignment',
       body: `You have been manually assigned a trip. Pickup: ${trip.pickupAddress}`,
       data: { tripId, source: 'DISPATCHER' },
     });
 
-    return reply.send({ trip: updated, message: 'Driver assigned by dispatcher' });
+    return reply.send({ trip: transition.trip, message: 'Driver assigned by dispatcher' });
   });
 
   // POST /dispatcher/reassign — reassign a trip from its current driver to another
@@ -181,64 +228,67 @@ export const dispatcherRoutes: FastifyPluginAsync = async (fastify: FastifyInsta
       return reply.status(400).send({ error: 'VALIDATION_ERROR', details: parseResult.error.flatten() });
     }
     const { tripId, newDriverProfileId } = parseResult.data;
+    const { userId: dispatcherId, role } = (request as { user: { userId: string; role: string } }).user;
 
     const trip = await prisma.trip.findUnique({ where: { id: tripId } });
     if (!trip) return reply.status(404).send({ error: 'NOT_FOUND', message: 'Trip not found' });
 
-    const reassignableStatuses = ['MATCHED', 'DRIVER_ARRIVING', 'ARRIVED'];
-    if (!reassignableStatuses.includes(trip.status)) {
+    const { driver: newDriver, error } = await checkDriverEligible(newDriverProfileId);
+    if (error === 'DRIVER_NOT_FOUND') {
+      return reply.status(404).send({ error, message: 'New driver profile not found' });
+    }
+    if (error === 'DRIVER_BUSY') {
+      return reply.status(409).send({ error, message: 'New driver already has an active trip' });
+    }
+    if (error) {
+      return reply.status(422).send({ error, message: `New driver is ${newDriver?.status ?? 'unavailable'}` });
+    }
+
+    const transition = await reassignTripDriver({
+      prisma,
+      redis,
+      tripId,
+      driverProfileId: newDriverProfileId,
+      actorRole: role,
+      actorId: dispatcherId,
+    });
+    if (!transition.ok) {
       return reply.status(409).send({
         error: 'CANNOT_REASSIGN',
-        message: `Trip is ${trip.status} — can only reassign trips in: ${reassignableStatuses.join(', ')}`,
+        message: transition.reason === 'DRIVER_BUSY'
+          ? 'New driver has another active trip or is no longer online'
+          : `Trip is ${trip.status} — can only reassign trips in: ${REASSIGNABLE_TRIP_STATUSES.join(', ')}`,
       });
     }
 
-    // Validate new driver
-    const newDriver = await prisma.driverProfile.findUnique({
-      where: { id: newDriverProfileId },
-      include: { user: { select: { id: true, fullName: true } } },
-    });
-    if (!newDriver) return reply.status(404).send({ error: 'DRIVER_NOT_FOUND', message: 'New driver profile not found' });
-    if (newDriver.status !== 'ONLINE') {
-      return reply.status(422).send({ error: 'DRIVER_NOT_ONLINE', message: `New driver is ${newDriver.status}` });
+    const previousDriverId = transition.previousDriverId;
+    emitDriverStatus(newDriver!.userId, 'ON_TRIP');
+    if (transition.previousDriverReleased && transition.previousDriverUserId) {
+      emitDriverStatus(transition.previousDriverUserId, 'ONLINE');
+    }
+    if (transition.previousDriverUserId) {
+        void notifyUser(prisma, transition.previousDriverUserId, {
+          type: 'TRIP_CANCELLED',
+          title: 'Trip reassigned',
+          body: 'A dispatcher has reassigned this trip to another driver.',
+          data: { tripId, reason: 'DISPATCH_REASSIGN' },
+        });
     }
 
-    const previousDriverId = trip.driverId;
-
-    const updated = await prisma.trip.update({
-      where: { id: tripId },
-      data: { driverId: newDriverProfileId, matchedAt: new Date(), status: 'MATCHED' },
-      include: {
-        rider: { select: { id: true, fullName: true, phone: true } },
-        driver: { include: { user: { select: { id: true, fullName: true, phone: true } } } },
-      },
-    });
-
-    // Audit log
-    const dispatcherId = (request as { user: { userId: string } }).user.userId;
     await prisma.auditLog.create({
       data: {
         adminId: dispatcherId,
         action: 'DISPATCH_REASSIGN',
         resource: 'Trip',
         resourceId: tripId,
-        changes: { previousDriverId, newDriverProfileId },
+        changes: { previousDriverId, newDriverProfileId, previousStatus: trip.status },
       },
     });
 
-    // Notify: old driver (released), new driver (assigned), rider (updated)
-    if (previousDriverId) {
-      const prevDriver = await prisma.driverProfile.findUnique({ where: { id: previousDriverId }, select: { userId: true } });
-      if (prevDriver) {
-        void notifyUser(prisma, prevDriver.userId, {
-          type: 'TRIP_CANCELLED',
-          title: 'Trip reassigned',
-          body: 'A dispatcher has reassigned this trip to another driver.',
-          data: { tripId, reason: 'DISPATCH_REASSIGN' },
-        });
-      }
-    }
-    void notifyUser(prisma, newDriver.userId, {
+    emitTripStatus(tripId, 'MATCHED', undefined, role);
+    emitMatchFound(tripId, trip.riderId, newDriver!.userId);
+
+    void notifyUser(prisma, newDriver!.userId, {
       type: 'TRIP_ASSIGNED',
       title: 'Dispatch reassignment',
       body: `You have been reassigned a trip. Pickup: ${trip.pickupAddress}`,
@@ -247,10 +297,10 @@ export const dispatcherRoutes: FastifyPluginAsync = async (fastify: FastifyInsta
     void notifyUser(prisma, trip.riderId, {
       type: 'RIDE_MATCHED',
       title: 'Driver changed',
-      body: `Your driver has been changed to ${newDriver.user?.fullName ?? 'a new driver'}.`,
+      body: `Your driver has been changed to ${newDriver!.user?.fullName ?? 'a new driver'}.`,
       data: { tripId, newDriverProfileId, source: 'DISPATCHER_REASSIGN' },
     });
 
-    return reply.send({ trip: updated, message: 'Trip reassigned by dispatcher' });
+    return reply.send({ trip: transition.trip, message: 'Trip reassigned by dispatcher' });
   });
 };

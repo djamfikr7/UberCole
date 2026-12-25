@@ -22,6 +22,7 @@ import { startNegotiationJobs } from './workers/negotiation.worker.js';
 import { startSharedRidesWorker } from './workers/shared-rides.worker.js';
 import { startStaleStateWorker } from './workers/stale-state.worker.js';
 import { processExpiredSuspensions } from './services/driver-suspension.service.js';
+import { startDriverGeoReconciler } from './services/driver-geo.service.js';
 import { attachRedisAdapter } from './realtime/socket-adapter.js';
 import { logger } from './utils/logger.js';
 
@@ -54,7 +55,8 @@ async function main() {
   startNegotiationJobs(prisma, redis);
 
   startSharedRidesWorker(prisma);
-  startStaleStateWorker(prisma);
+  startStaleStateWorker(prisma, redis);
+  const geoReconcilerTimer = startDriverGeoReconciler(prisma, redis);
 
   const runSuspensionExpiry = async () => {
     try {
@@ -70,6 +72,7 @@ async function main() {
   const shutdown = async (signal: string) => {
     logger.info(`${signal} received, shutting down worker...`);
     clearInterval(suspensionExpiryTimer);
+    clearInterval(geoReconcilerTimer);
     await prisma.$disconnect();
     await redis.quit();
     io.close();

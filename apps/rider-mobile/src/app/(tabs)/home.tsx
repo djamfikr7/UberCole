@@ -286,9 +286,9 @@ export default function HomeScreen() {
     latitude: number;
     longitude: number;
   }
-  const recentQuery = useQuery({
+  const recentQuery = useQuery<RecentDestination[]>({
     queryKey: ['home', 'recent-destinations'],
-    queryFn: async (): Promise<RecentDestination[]> => {
+    queryFn: async () => {
       const res = await apiRequest<{
         trips: Array<{
           id: string;
@@ -316,7 +316,7 @@ export default function HomeScreen() {
     },
     refetchInterval: 60000,
   });
-  const recentDestinations = recentQuery.data ?? [];
+  const recentDestinations: RecentDestination[] = recentQuery.data ?? [];
 
   const goBooking = () => router.push('/(tabs)/request-ride');
 
@@ -443,7 +443,9 @@ export default function HomeScreen() {
               </View>
               <View className="flex-1">
                 <Text className="text-caption text-brand-secondary">{t('home.resumeTrip')}</Text>
-                <Text className="text-heading3 text-white">{currentTrip?.driver?.fullName ?? '...'}</Text>
+                <Text className="text-heading3 text-white">
+                  {currentTrip?.driver?.fullName ?? '...'}
+                </Text>
               </View>
               <View className="rounded-full bg-brand-primary px-md py-sm flex-row items-center">
                 <Text className="text-caption font-semibold text-brand-ink">Track</Text>

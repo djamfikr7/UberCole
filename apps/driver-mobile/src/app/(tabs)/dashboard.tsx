@@ -20,7 +20,7 @@ import { useQuery } from '@tanstack/react-query';
 import * as Location from 'expo-location';
 import { useI18n } from '@ubercole/shared';
 import { useTheme } from '@ubercole/ui';
-import { useDriverStore, reportDriverLocation } from '../../store/driver-store';
+import { useDriverStore, reportDriverLocation, loadPendingPayments } from '../../store/driver-store';
 import { useAuth } from '../../lib/auth';
 import { api } from '../../lib/api-client';
 import { startDriverTracking, stopDriverTracking } from '../../lib/background-location';
@@ -64,8 +64,21 @@ const tripStatusLabel = (t: (k: string) => string, status: string): string => {
 export default function DashboardScreen() {
   const router = useRouter();
   const { user } = useAuth();
-  const { status, setStatus, currentOffer, offerExpiresAt, acceptOffer, declineOffer, negotiationOffer, statusRejection, clearStatusRejection } = useDriverStore();
+  const status = useDriverStore((s) => s.status);
+  const setStatus = useDriverStore((s) => s.setStatus);
+  const currentOffer = useDriverStore((s) => s.currentOffer);
+  const offerExpiresAt = useDriverStore((s) => s.offerExpiresAt);
+  const acceptOffer = useDriverStore((s) => s.acceptOffer);
+  const declineOffer = useDriverStore((s) => s.declineOffer);
+  const negotiationOffer = useDriverStore((s) => s.negotiationOffer);
+  const statusRejection = useDriverStore((s) => s.statusRejection);
+  const clearStatusRejection = useDriverStore((s) => s.clearStatusRejection);
+  const pendingPayments = useDriverStore((s) => s.pendingPayments);
+  const sessionExpired = useDriverStore((s) => s.sessionExpired);
   const isOnline = status === 'ONLINE';
+  const isOnTrip = status === 'ON_TRIP';
+  const isBusy = status === 'BUSY';
+  const shouldTrack = isOnline || isOnTrip;
   const { isDark } = useTheme();
   const { t, formatCurrency } = useI18n();
 
@@ -81,10 +94,12 @@ export default function DashboardScreen() {
   const [activeTrip, setActiveTrip] = useState<ActiveTrip | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [cashConfirmingId, setCashConfirmingId] = useState<string | null>(null);
   const [suspension, setSuspension] = useState<{ isSuspended: boolean; reason: string | null } | null>(null);
   const isSuspended = suspension?.isSuspended === true;
   // Set while a toggleOnline PATCH is in flight so loadStats never reverts an
   // optimistic status with a stale DB snapshot.
+  const trackingGenRef = useRef(0);
   const toggleInFlightRef = useRef(false);
 
   const loadStats = useCallback(async () => {
@@ -99,17 +114,17 @@ export default function DashboardScreen() {
       if (walletRes) setBalance(Number(walletRes.wallet.balance));
       if (meRes) {
         setProfile(meRes.driver);
-        // Authoritative DB status on cold start: the store defaults to OFFLINE
-        // before anything loads, so without this sync an ONLINE driver emits
-        // OFFLINE at socket connect and disappears from matching ("driver not
-        // found"). Calling setStatus also re-seeds GEO and requeues pending
-        // trips on the backend. Skip while a toggle is in flight (or after a
-        // suspension rejection) so a stale GET cannot undo the local status.
+        // Hydrate the authoritative DB status without issuing a second status
+        // command. Location reporting below repopulates GEO for an online
+        // driver; the REST endpoint remains the only way to change availability.
         const serverStatus = meRes.driver.status;
-        if (serverStatus === 'ONLINE' || serverStatus === 'OFFLINE') {
+        if (serverStatus === 'ONLINE' || serverStatus === 'OFFLINE' || serverStatus === 'ON_TRIP' || serverStatus === 'BUSY') {
           const localStatus = useDriverStore.getState().status;
           if (!toggleInFlightRef.current && !useDriverStore.getState().statusRejection && localStatus !== serverStatus) {
-            await useDriverStore.getState().setStatus(serverStatus);
+            useDriverStore.setState({
+              status: serverStatus,
+              ...(serverStatus === 'OFFLINE' ? { riderLocation: null } : {}),
+            });
           }
         }
       }
@@ -133,6 +148,7 @@ export default function DashboardScreen() {
     useCallback(() => {
       void loadStats();
       void loadActiveTrip();
+      void loadPendingPayments().catch(() => undefined);
     }, [loadStats, loadActiveTrip]),
   );
 
@@ -142,6 +158,26 @@ export default function DashboardScreen() {
     return () => clearInterval(timer);
   }, [loadActiveTrip]);
 
+  // F06: unconfirmed cash payments remain actionable even after leaving the
+  // completed screen (GET /payments/pending → /drivers/me/pending-payments).
+  useEffect(() => {
+    const timer = setInterval(() => void loadPendingPayments().catch(() => undefined), 15_000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const confirmPendingCash = useCallback(async (paymentId: string) => {
+    if (cashConfirmingId) return;
+    setCashConfirmingId(paymentId);
+    try {
+      await api.post(`/api/v1/payments/${paymentId}/confirm`);
+      await loadPendingPayments().catch(() => undefined);
+    } catch (e) {
+      Alert.alert('Cash confirmation failed', e instanceof Error ? e.message : 'Could not confirm cash payment');
+    } finally {
+      setCashConfirmingId(null);
+    }
+  }, [cashConfirmingId]);
+
   // Stream location to the backend while ONLINE so the driver is visible to
   // GEO-based matching and negotiation fan-out. Uses real device GPS
   // (expo-location, permission requested once). Never invent a position: if
@@ -149,11 +185,16 @@ export default function DashboardScreen() {
   // matching can never send us a ride from a made-up location.
   const permRef = useRef<'granted' | 'denied' | null>(null);
   useEffect(() => {
-    if (!isOnline) return;
+    if (!shouldTrack) return;
     let cancelled = false;
     // Foreground service: keeps the process (and the socket) alive while the
     // app is backgrounded so the driver stays visible to matching.
-    void startDriverTracking();
+    // F12: too many overlapping GPS streams (dashboard + active-trip + background);
+    // await start/stop and guard against races with a generation token.
+    const trackingGen = ++trackingGenRef.current;
+    void startDriverTracking().then((ok) => {
+      if (trackingGen !== trackingGenRef.current && !ok) return;
+    });
     const locate = async () => {
       try {
         if (permRef.current === null) {
@@ -184,31 +225,22 @@ export default function DashboardScreen() {
     return () => {
       cancelled = true;
       clearInterval(timer);
-      void stopDriverTracking();
+      const gen = ++trackingGenRef.current;
+      void stopDriverTracking().then(() => {
+        if (gen !== trackingGenRef.current) return;
+      });
     };
-  }, [isOnline]);
+  }, [shouldTrack]);
 
   function toggleOnline() {
-    if (isSuspended) return;
+    if (isSuspended || isOnTrip || isBusy || toggleInFlightRef.current) return;
     const next = isOnline ? 'OFFLINE' : 'ONLINE';
     toggleInFlightRef.current = true;
     clearStatusRejection();
-    void setStatus(next);
-    void api
-      .patch('/api/v1/drivers/me', { status: next })
-      .then(() => {
-        // PATCH settled: reconcile with the server's authoritative status only
-        // if the toggle was not already rolled back by a socket rejection.
-        const state = useDriverStore.getState();
-        if (state.statusRejection) return;
-        const serverStatus = next === 'ONLINE' ? 'ONLINE' : 'OFFLINE';
-        if (state.status !== serverStatus) void state.setStatus(serverStatus);
-      })
+    void setStatus(next)
       .catch(() => {
-        // PATCH failed (e.g. 409 DRIVER_SUSPENDED): undo the optimistic status.
-        const state = useDriverStore.getState();
-        if (!state.statusRejection) {
-          void state.setStatus(isOnline ? 'ONLINE' : 'OFFLINE');
+        if (!useDriverStore.getState().statusRejection) {
+          Alert.alert('Could not update availability', 'Check your connection and try again.');
         }
       })
       .finally(() => {
@@ -218,13 +250,24 @@ export default function DashboardScreen() {
 
   // Surface a backend driver:status:rejected reason to the driver (in addition
   // to the store's local status rollback).
+  // Never show a misleading "Account suspended" title for non-suspension
+  // rejections (e.g. ACTIVE_TRIP or INVALID_STATE).
   useEffect(() => {
     if (!statusRejection) return;
     const reason = statusRejection.reason;
-    Alert.alert(
-      t('driver.accountSuspended', 'Account suspended'),
-      reason === 'DRIVER_SUSPENDED' ? 'Your account is suspended — contact support to go online.' : `Status change rejected: ${reason}`,
-    );
+    if (reason === 'DRIVER_SUSPENDED' || reason === 'USER_INACTIVE') {
+      Alert.alert(
+        t('driver.accountSuspended', 'Account suspended'),
+        'Your account is suspended — contact support to go online.',
+      );
+    } else {
+      Alert.alert(
+        'Availability not changed',
+        reason === 'ACTIVE_TRIP'
+          ? 'Finish your current ride before changing availability.'
+          : `Status change rejected: ${reason}`,
+      );
+    }
     void loadStats();
   }, [statusRejection, t, loadStats]);
 
@@ -276,6 +319,15 @@ export default function DashboardScreen() {
         </TouchableOpacity>
       </View>
 
+      {/* F12: session expired banner */}
+      {sessionExpired && (
+        <View className="rounded-xl p-md mb-lg border bg-brand-danger/10 border-brand-danger/40">
+          <Text className="text-bodySmall text-brand-danger">
+            Session expired — please sign in again to appear online.
+          </Text>
+        </View>
+      )}
+
       {/* Suspension banner (audit D9) — suspended drivers cannot go online */}
       {suspension?.isSuspended === true && (
         <View className="rounded-xl p-md mb-lg border bg-brand-danger/10 border-brand-danger/40 flex-row items-start">
@@ -301,16 +353,16 @@ export default function DashboardScreen() {
             </View>
             <View className="flex-1">
               <Text className="text-heading3 text-white">
-                {isOnline ? t('driver.online') : t('driver.offline')}
+                {isOnTrip ? 'On trip' : isBusy ? 'Busy' : isOnline ? t('driver.online') : t('driver.offline')}
               </Text>
               <Text className="text-caption text-text-tertiary">
-                {isOnline ? t('driver.receiving') : t('driver.goOnline')}
+                {isOnTrip ? 'Finishing current ride' : isBusy ? 'Not receiving requests' : isOnline ? t('driver.receiving') : t('driver.goOnline')}
               </Text>
             </View>
           </View>
           <Switch
             value={isOnline}
-            disabled={isSuspended}
+            disabled={isSuspended || isOnTrip || isBusy}
             onValueChange={toggleOnline}
             trackColor={{ true: '#37E0AE', false: '#3A3145' }}
             thumbColor="#FFFFFF"
@@ -408,6 +460,44 @@ export default function DashboardScreen() {
         </View>
       )}
 
+      {/* F06: uncollected cash payments */}
+      {pendingPayments.length > 0 && (
+        <View className="bg-surface-card rounded-xl p-lg mb-lg border border-brand-danger/40">
+          <View className="flex-row items-center mb-md">
+            <Ionicons name="cash-outline" size={20} color="#FF5A6E" />
+            <Text className="text-heading3 text-text-primary ml-sm">
+              Uncollected cash ({pendingPayments.length})
+            </Text>
+          </View>
+          {pendingPayments.map((p) => {
+            const tripId = p.trip?.id ?? p.id;
+            return (
+              <View key={p.id} className="flex-row items-center justify-between py-xs">
+                <View className="flex-1 mr-sm">
+                  <Text className="text-bodySmall text-text-primary">
+                    {formatCurrency(Number(p.trip?.fareFinal ?? p.trip?.fareEstimate ?? 0))}
+                  </Text>
+                  <Text className="text-caption text-text-tertiary" numberOfLines={1}>
+                    {p.trip?.pickupAddress ?? 'Completed trip'} → {p.trip?.destinationAddress ?? ''}
+                  </Text>
+                </View>
+                <TouchableOpacity
+                  className="bg-brand-secondary rounded-lg px-md py-sm"
+                  onPress={() => void confirmPendingCash(tripId)}
+                  disabled={cashConfirmingId !== null}
+                >
+                  {cashConfirmingId === tripId ? (
+                    <ActivityIndicator color="#fff" size="small" />
+                  ) : (
+                    <Text className="text-button text-text-inverse">Collect cash & confirm</Text>
+                  )}
+                </TouchableOpacity>
+              </View>
+            );
+          })}
+        </View>
+      )}
+
       {/* Ride offer (from socket) */}
       {currentOffer !== null && activeTrip === null && (
         <View className="bg-surface-card rounded-xl p-lg mb-lg border-2 border-status-success">
@@ -456,9 +546,13 @@ export default function DashboardScreen() {
             </TouchableOpacity>
             <TouchableOpacity
               className="flex-1 bg-brand-secondary rounded-lg py-md items-center"
-              onPress={() => {
-                if (acceptOffer()) router.push('/(tabs)/active-trip');
-                else Alert.alert(t('driver.offerExpired', 'Offer expired'), 'This ride request has expired.');
+              onPress={async () => {
+                try {
+                  if (await acceptOffer()) router.push('/(tabs)/active-trip');
+                  else Alert.alert(t('driver.offerExpired', 'Offer expired'), 'This ride request has expired.');
+                } catch {
+                  Alert.alert('Unable to accept ride', 'The ride could not be accepted. Please try again while the offer is still available.');
+                }
               }}
               activeOpacity={0.85}
             >
@@ -524,7 +618,7 @@ export default function DashboardScreen() {
                 <Ionicons name={isOnline ? 'search-outline' : 'moon-outline'} size={28} color={isOnline ? mint : muted} />
               </View>
               <Text className="text-body text-text-secondary text-center">
-                {isOnline ? t('driver.waiting') : t('driver.goOnline')}
+                {isOnTrip ? 'Your ride is in progress' : isBusy ? 'You are marked busy' : isOnline ? t('driver.waiting') : t('driver.goOnline')}
               </Text>
             </>
           )}

@@ -3,7 +3,7 @@
  * A-007 Payment Management
  * View transactions, refund, flag disputes.
  */
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { api } from '@/lib/api-client';
 
 interface Payment {
@@ -27,22 +27,47 @@ export default function PaymentsPage() {
   const [payments, setPayments] = useState<Payment[]>([]);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState('all');
+  const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
+  const fetchPayments = useCallback(async () => {
     const params = new URLSearchParams();
     if (filter !== 'all') params.set('status', filter);
-    api.get<{ payments: Payment[] }>(`/api/v1/admin/payments?${params}`)
-      .then(d => { setPayments(d.payments || []); setLoading(false); })
-      .catch(() => setLoading(false));
+    try {
+      const d = await api.get<{ payments: Payment[] }>(`/api/v1/admin/payments?${params}`);
+      setPayments(d.payments || []);
+      setError(null);
+      return true;
+    } catch {
+      setError('Could not load payments. Please try again.');
+      return false;
+    } finally {
+      setLoading(false);
+    }
   }, [filter]);
+
+  useEffect(() => {
+    setError(null);
+    void fetchPayments();
+    const refreshTimer = window.setInterval(() => {
+      void fetchPayments();
+    }, 30_000);
+    return () => window.clearInterval(refreshTimer);
+  }, [fetchPayments]);
 
   const refund = async (id: string) => {
     if (!confirm('Issue full refund for this payment?')) return;
     try {
       await api.post(`/api/v1/admin/payments/${id}/refund`);
-      setPayments(prev => prev.map(p => p.id === id ? { ...p, status: 'REFUNDED' } : p));
+      // Only render the server's authoritative status — never optimistically
+      // set REFUNDED, which would lie to the operator if the request failed.
+      const refreshed = await fetchPayments();
+      if (!refreshed) {
+        setError('Refund was submitted, but its status could not be refreshed. Check the payment before retrying.');
+      }
     } catch {
-      // non-blocking: list state stays truthful on next poll
+      // Keep the last server-confirmed list; show an explicit error instead of
+      // silently swallowing it.
+      setError('Refund request failed. Verify the payment status before retrying.');
     }
   };
 
@@ -69,6 +94,8 @@ export default function PaymentsPage() {
           <option value="REFUNDED">Refunded</option>
         </select>
       </div>
+
+      {error && <p className="mb-4 rounded bg-danger/10 px-3 py-2 text-sm text-danger">{error}</p>}
 
       <table className="w-full bg-white rounded-lg border">
         <thead className="bg-background text-left text-sm text-muted-foreground">

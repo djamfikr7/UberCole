@@ -242,7 +242,7 @@ export async function tipTrip(
  * Idempotent: if a Payment already exists for this trip with SUCCESS, returns error.
  */
 export async function chargeTrip(
-  prisma: PrismaClient,
+  prisma: PrismaClient | Prisma.TransactionClient,
   input: ChargeInput,
 ): Promise<ChargeResult | { error: PaymentError; message: string }> {
   // Verify trip exists + is completed
@@ -254,10 +254,16 @@ export async function chargeTrip(
     return { error: 'TRIP_NOT_COMPLETED', message: 'Trip must be COMPLETED to charge' };
   }
 
-  // Idempotency: check existing payment
+  // Idempotency: terminal or in-flight payment states must never be overwritten.
   const existing = await prisma.payment.findUnique({ where: { tripId: input.tripId } });
-  if (existing && existing.status === 'SUCCESS') {
-    return { error: 'PAYMENT_ALREADY_PROCESSED', message: 'Payment already processed' };
+  if (existing && existing.status !== 'FAILED') {
+    return { error: 'PAYMENT_ALREADY_PROCESSED', message: `Payment already ${existing.status}` };
+  }
+  if (existing && input.paymentMethod !== 'CASH' && input.paymentMethod !== 'WALLET') {
+    return { error: 'INVALID_PAYMENT_METHOD', message: 'Invalid payment method. Only CASH and WALLET are supported.' };
+  }
+  if (existing && existing.method !== input.paymentMethod) {
+    return { error: 'PAYMENT_ALREADY_PROCESSED', message: 'Payment method cannot be changed' };
   }
 
   // Settlement: 75/25 base split, plus driver tier reward bonus (P04) funded
@@ -271,7 +277,7 @@ export async function chargeTrip(
     });
     if (driverProfile) {
       const { computeUserTier } = await import('../routes/loyalty.routes.js');
-      const tierInfo = await computeUserTier(prisma, driverProfile.userId, 'DRIVER');
+      const tierInfo = await computeUserTier(prisma as PrismaClient, driverProfile.userId, 'DRIVER');
       driverBonusPct = Number((tierInfo.benefits as { rewardPct: number }).rewardPct ?? 0);
     }
   }
@@ -283,7 +289,7 @@ export async function chargeTrip(
     : 0;
   const driverEarning = Math.round((base.driverEarning + bonusAmount) * 100) / 100;
   const platformFee = Math.round((base.platformFee - bonusAmount) * 100) / 100;
-  const currency = input.currency ?? 'USD';
+  const currency = input.currency ?? 'DZD';
 
   let status: PaymentStatus = 'PENDING';
   if (input.paymentMethod !== 'CASH' && input.paymentMethod !== 'WALLET') {
@@ -293,8 +299,7 @@ export async function chargeTrip(
   // All writes below run in ONE transaction: a failure after the rider's wallet
   // debit must never leave a completed trip with a missing or SUCCESS payment.
   let payment: { id: string };
-  try {
-    payment = await prisma.$transaction(async (tx) => {
+  const perform = async (tx: Prisma.TransactionClient) => {
     if (input.paymentMethod === 'WALLET') {
       const debit = await tx.wallet.updateMany({
         where: { userId: trip.riderId, balance: { gte: input.amount } },
@@ -328,25 +333,48 @@ export async function chargeTrip(
       status = 'SUCCESS';
     }
 
-    const paymentRow = await tx.payment.upsert({
-      where: { tripId: input.tripId },
-      update: {
-        status,
-        driverEarning,
-        platformFee,
-        ...(status === 'SUCCESS' ? { confirmedAt: new Date(), settledAt: new Date() } : {}),
-      },
-      create: {
-        tripId: input.tripId,
-        method: input.paymentMethod,
-        status,
-        amount: input.amount,
-        currency,
-        driverEarning,
-        platformFee,
-        ...(status === 'SUCCESS' ? { confirmedAt: new Date(), settledAt: new Date() } : {}),
-      },
-    });
+    // Only create when no Payment exists, or update a FAILED payment of the
+    // SAME method to the target status. Never upsert across methods or onto
+    // PENDING CASH / SUCCESS / REFUNDED (audit 2026-12-25 S06).
+    let paymentRow: { id: string };
+    if (existing) {
+      const claimed = await tx.payment.updateMany({
+        where: { tripId: input.tripId, status: 'FAILED', method: input.paymentMethod },
+        data: {
+          status,
+          amount: input.amount,
+          currency,
+          driverEarning,
+          platformFee,
+          ...(status === 'SUCCESS' ? { confirmedAt: new Date(), settledAt: new Date() } : {}),
+        },
+      });
+      if (claimed.count !== 1) {
+        throw Object.assign(new Error('Payment already processed'), { code: 'PAYMENT_ALREADY_PROCESSED' });
+      }
+      paymentRow = { id: existing.id };
+    } else {
+      try {
+        paymentRow = await tx.payment.create({
+          data: {
+            tripId: input.tripId,
+            method: input.paymentMethod,
+            status,
+            amount: input.amount,
+            currency,
+            driverEarning,
+            platformFee,
+            ...(status === 'SUCCESS' ? { confirmedAt: new Date(), settledAt: new Date() } : {}),
+          },
+        });
+      } catch (err) {
+        // Concurrent charge created the row first — do not overwrite it.
+        if ((err as { code?: string })?.code === 'P2002') {
+          throw Object.assign(new Error('Payment already processed'), { code: 'PAYMENT_ALREADY_PROCESSED' });
+        }
+        throw err;
+      }
+    }
 
     await tx.trip.update({
       where: { id: input.tripId },
@@ -361,10 +389,18 @@ export async function chargeTrip(
       await creditDriverWalletTx(tx, trip.driverId, driverEarning, input.tripId);
     }
     return paymentRow;
-  });
+  };
+  try {
+    const client = prisma as PrismaClient;
+    payment = typeof client.$transaction === 'function'
+      ? await client.$transaction(perform)
+      : await perform(prisma as Prisma.TransactionClient);
   } catch (err) {
     if ((err as { code?: string })?.code === 'INSUFFICIENT_WALLET_BALANCE') {
       return { error: 'INSUFFICIENT_WALLET_BALANCE', message: (err as Error).message };
+    }
+    if ((err as { code?: string })?.code === 'PAYMENT_ALREADY_PROCESSED') {
+      return { error: 'PAYMENT_ALREADY_PROCESSED', message: (err as Error).message };
     }
     throw err;
   }
@@ -421,17 +457,23 @@ export async function confirmCashPayment(
   const wasLate = hoursSinceCompletion > LATE_CONFIRMATION_THRESHOLD_HOURS;
 
   // Atomic: confirm payment + credit driver wallet + update metrics
-  await prisma.$transaction(async (tx) => {
-    // Mark payment as confirmed
-    await tx.payment.update({
-      where: { tripId },
-      data: {
-        status: 'SUCCESS',
-        confirmedAt: now,
-        confirmedBy: driverProfileId,
-        settledAt: now,
-      },
-    });
+  try {
+    await prisma.$transaction(async (tx) => {
+      // Claim PENDING before any settlement writes. Two driver sessions can
+      // confirm the same cash payment concurrently; only one may win this CAS
+      // and reach wallet/ledger crediting.
+      const claimed = await tx.payment.updateMany({
+        where: { tripId, status: 'PENDING', method: 'CASH', confirmedBy: null },
+        data: {
+          status: 'SUCCESS',
+          confirmedAt: now,
+          confirmedBy: driverProfileId,
+          settledAt: now,
+        },
+      });
+      if (claimed.count !== 1) {
+        throw Object.assign(new Error('Payment was already confirmed'), { code: 'PAYMENT_CONFIRM_RACE' });
+      }
 
     // Update trip payment status
     await tx.trip.update({
@@ -474,7 +516,13 @@ export async function confirmCashPayment(
       where: { id: driverProfileId },
       data: metricUpdate,
     });
-  });
+    });
+  } catch (err) {
+    if ((err as { code?: string })?.code === 'PAYMENT_CONFIRM_RACE') {
+      return { error: 'ALREADY_CONFIRMED', message: 'Payment was already confirmed' };
+    }
+    throw err;
+  }
 
   return { success: true, paymentId: payment.id, driverEarning, wasLate };
 }
@@ -549,8 +597,17 @@ async function creditDriverWalletTx(
     wallet = await tx.wallet.create({ data: { userId: driver.userId } });
   }
 
-  const newBalance = round2(Number(wallet.balance) + amount);
-  await tx.wallet.update({ where: { id: wallet.id }, data: { balance: newBalance } });
+  // Atomic balance increment (guarded by the wallet's current balance so a
+  // concurrent movement cannot be lost via read-then-write).
+  const credited = await tx.wallet.updateMany({
+    where: { id: wallet.id },
+    data: { balance: { increment: amount } },
+  });
+  if (credited.count !== 1) {
+    throw Object.assign(new Error('Driver wallet vanished'), { code: 'WALLET_NOT_FOUND' });
+  }
+  const updatedWallet = await tx.wallet.findUniqueOrThrow({ where: { id: wallet.id } });
+  const newBalance = round2(Number(updatedWallet.balance));
   const walletTx = await tx.walletTransaction.create({
     data: {
       walletId: wallet.id,

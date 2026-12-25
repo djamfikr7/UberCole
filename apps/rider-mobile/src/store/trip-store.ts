@@ -12,6 +12,12 @@ import { create } from 'zustand';
 import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import { apiRequest } from '../lib/api-client';
+import {
+  mapServerTripStatus,
+  canAdvanceRiderPhase,
+  STATUS_RANK,
+  type RiderPhase,
+} from '../lib/trip-status';
 
 // ─── G7: snapshot persistence (web localStorage / native SecureStore) ──
 const SNAPSHOT_KEY = 'ubercole_trip_snapshot';
@@ -39,17 +45,7 @@ async function storageRemove(key: string): Promise<void> {
   await SecureStore.deleteItemAsync(key);
 }
 
-export type TripStatus =
-  | 'idle'
-  | 'estimating'
-  | 'searching'
-  | 'driver_matched'
-  | 'driver_arriving'
-  | 'arrived'
-  | 'in_progress'
-  | 'completed'
-  | 'no_driver_found'
-  | 'cancelled';
+export type TripStatus = RiderPhase;
 
 export interface Location {
   latitude: number;
@@ -103,6 +99,7 @@ const SERVER_TO_STORE: Record<string, TripStatus> = {
   MATCHING: 'searching',
   SCHEDULED: 'searching',
   NO_DRIVER_FOUND: 'no_driver_found',
+  COMPLETED: 'completed',
   CANCELLED_BY_RIDER: 'cancelled',
   CANCELLED_BY_DRIVER: 'cancelled',
   CANCELLED_BY_SYSTEM: 'cancelled',
@@ -112,14 +109,10 @@ const SERVER_TO_STORE: Record<string, TripStatus> = {
   IN_PROGRESS: 'in_progress',
 };
 
-/** Non-terminal server statuses mirror ACTIVE_TRIP_STATUSES on the backend. */
-const ACTIVE_SERVER_STATUSES = new Set([
-  'REQUESTED', 'MATCHING', 'SCHEDULED', 'MATCHED', 'DRIVER_ARRIVING', 'ARRIVED', 'IN_PROGRESS',
+/** Server statuses a rider may cancel before a retry (F04). */
+const RIDER_RETRY_CANCELLABLE_STATUSES = new Set([
+  'REQUESTED', 'MATCHING', 'SCHEDULED', 'MATCHED', 'DRIVER_ARRIVING',
 ]);
-
-function isTerminalServerStatus(status: string): boolean {
-  return !ACTIVE_SERVER_STATUSES.has(status);
-}
 
 export interface ServerTrip {
   id: string;
@@ -187,6 +180,12 @@ export const useTripStore = create<TripState>()((set, get) => ({
   setIsEstimating: (v) => set({ isEstimating: v }),
 
   setTrip: (trip) => {
+    const existing = get().currentTrip;
+    // F03: never allow a delayed event/poll to regress the rider's phase or
+    // overwrite a terminal state (completed / no_driver_found / cancelled).
+    if (existing && existing.tripId === trip.tripId) {
+      if (!canAdvanceRiderPhase(existing.status, trip.status)) return;
+    }
     set({ currentTrip: trip });
     // G7: persist snapshot so a restart can restore the active-trip card.
     // Terminal states must never be persisted — otherwise a restart or a
@@ -201,6 +200,7 @@ export const useTripStore = create<TripState>()((set, get) => ({
   updateTripStatus: (status) => {
     const trip = get().currentTrip;
     if (trip) {
+      if (!canAdvanceRiderPhase(trip.status, status)) return;
       const next = { ...trip, status };
       set({ currentTrip: next });
       if (status === 'completed' || status === 'cancelled' || status === 'no_driver_found') {
@@ -259,7 +259,8 @@ export const useTripStore = create<TripState>()((set, get) => ({
         }
         return;
       }
-      const mapped = SERVER_TO_STORE[active.status] ?? 'searching';
+      const mapped = SERVER_TO_STORE[active.status];
+      if (!mapped) return;
       const trip: CurrentTrip = {
         tripId: active.id,
         status: mapped,
@@ -313,14 +314,15 @@ export const useTripStore = create<TripState>()((set, get) => ({
   resetTripState: async () => {
     // 1. Clear local cache immediately so the UI is usable even offline.
     get().clearTrip();
-    // 2. Cancel any non-terminal trip still on the server (the real source of
-    //    ACTIVE_TRIP_EXISTS). Only touch non-terminal statuses; terminal rows
-    //    are history and must stay untouched.
+    // 2. Cancel ONLY server trips that the rider is allowed to cancel and
+    //    that belong to a retryable pre-arrival state. ARRIVED / IN_PROGRESS
+    //    must never be cancelled here (backend refuses with 409) and an
+    //    unrelated SCHEDULED ride must not be destroyed by a failed match.
     try {
       const res = await apiRequest<{ trips: ServerTrip[] }>('/trips?status=active&limit=10');
       if (!res.ok) return;
-      const active = (res.data.trips ?? []).filter(
-        (t) => !isTerminalServerStatus(t.status),
+      const active = (res.data.trips ?? []).filter((t) =>
+        RIDER_RETRY_CANCELLABLE_STATUSES.has(t.status),
       );
       await Promise.all(
         active.map((t) =>

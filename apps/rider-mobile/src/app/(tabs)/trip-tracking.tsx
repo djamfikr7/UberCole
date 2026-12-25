@@ -33,9 +33,14 @@ import { MapControls } from '@ubercole/ui/maps/controls';
 import { io, type Socket } from 'socket.io-client';
 import * as Location from 'expo-location';
 import { useTripStore } from '../../store/trip-store';
-import type { TripDriver, TripStatus } from '../../store/trip-store';
+import type { FareEstimate, TripDriver, TripStatus } from '../../store/trip-store';
 import { apiRequest, getValidAccessToken } from '../../lib/api-client';
 import { decodePolylineToLatLngs } from '../../lib/polyline';
+import { getCurrentPositionAsync, useCurrentLocation } from '../../lib/use-current-location';
+import {
+  mapServerTripStatus,
+  canAdvanceRiderPhase,
+} from '../../lib/trip-status';
 
 // ---------------------------------------------------------------------------
 // Backend shapes (GET /trips/:id)
@@ -73,49 +78,20 @@ interface BackendTrip {
   driver: BackendDriver | null;
   startPin?: string | null;
   stops?: BackendTripStop[];
+  paymentMethod?: string | null;
+  paymentStatus?: string | null;
+  fareEstimate?: number | string | null;
+  fareFinal?: number | string | null;
 }
 
-/** Map a backend TripStatus onto the store's TripStatus. */
-function mapStatus(s: string): TripStatus {
-  switch (s) {
-    case 'REQUESTED':
-    case 'MATCHING':
-    case 'SCHEDULED':
-      return 'searching';
-    case 'MATCHED':
-      return 'driver_matched';
-    case 'DRIVER_ARRIVING':
-      return 'driver_arriving';
-    case 'ARRIVED':
-      return 'arrived';
-    case 'IN_PROGRESS':
-      return 'in_progress';
-    case 'COMPLETED':
-      return 'completed';
-    case 'NO_DRIVER_FOUND':
-      return 'no_driver_found';
-    case 'CANCELLED_BY_RIDER':
-    case 'CANCELLED_BY_DRIVER':
-    case 'CANCELLED_BY_SYSTEM':
-      return 'cancelled';
-    default:
-      return 'searching';
-  }
+/** Map a backend TripStatus onto the store's TripStatus (F03). */
+function makeFareEstimate(total: number): FareEstimate {
+  return { currency: 'DZD', baseFare: 0, distanceFare: 0, timeFare: 0, surgeMultiplier: 1, total, estimatedDuration: 0, estimatedDistance: 0 };
 }
 
-/** Lifecycle rank — used to prevent delayed socket events regressing status. */
-const STATUS_ORDER: Record<TripStatus, number> = {
-  idle: 0,
-  estimating: 0,
-  searching: 1,
-  driver_matched: 2,
-  driver_arriving: 3,
-  arrived: 4,
-  in_progress: 5,
-  completed: 6,
-  no_driver_found: 6,
-  cancelled: 6,
-};
+function mapStatus(s: string): TripStatus | null {
+  return mapServerTripStatus(s);
+}
 
 function mapDriver(d: BackendDriver): TripDriver {
   return {
@@ -285,12 +261,21 @@ export default function TripTrackingScreen() {
   const setTrip = useTripStore((s) => s.setTrip);
   const clearTrip = useTripStore((s) => s.clearTrip);
   const resetTripState = useTripStore((s) => s.resetTripState);
+  const { coords: riderCoords } = useCurrentLocation();
 
   const tripId = currentTrip?.tripId ?? null;
   const status: TripStatus = currentTrip?.status ?? 'idle';
 
   const [routeCoords, setRouteCoords] = useState<LatLng[]>([]);
   const [note, setNote] = useState<string | null>(null);
+  const [driverCancelled, setDriverCancelled] = useState(false);
+  const [socketReconnecting, setSocketReconnecting] = useState(false);
+  const [paymentState, setPaymentStateInternal] = useState<{
+    paymentMethod: string | null;
+    paymentStatus: string | null;
+    fareEstimate: number | string | null;
+    fareFinal: number | string | null;
+  }>({ paymentMethod: null, paymentStatus: null, fareEstimate: null, fareFinal: null });
   const [startPin, setStartPin] = useState<string | null>(null);
   const [tripStops, setTripStops] = useState<BackendTripStop[]>([]);
   const [confirmingCancel, setConfirmingCancel] = useState(false);
@@ -362,11 +347,19 @@ export default function TripTrackingScreen() {
     };
   }, [pickup, dropoff, stopsSig]);
 
+  // F03: monotonic sequence counter bumped on every applied status update.
+  // A poll whose request started before the latest applied update is skipped,
+  // preventing overlapping polls from resurrecting a stale server snapshot.
+  const statusSeqRef = useRef(0);
+  const inFlightPollsRef = useRef(0);
+
   // --- Poll backend for live status + assigned driver ---
   useEffect(() => {
     if (!tripId) return;
     let cancelled = false;
     const poll = async () => {
+      const startedAtSeq = statusSeqRef.current;
+      inFlightPollsRef.current += 1;
       try {
         const res = await apiRequest<{ trip: BackendTrip }>(`/trips/${tripId}`);
         if (cancelled || !res.ok || !res.data.trip) {
@@ -377,9 +370,17 @@ export default function TripTrackingScreen() {
         setStartPin((prev) => (prev === pin ? prev : pin));
         const stops = [...(bt.stops ?? [])].sort((a, b) => a.sequence - b.sequence);
         setTripStops((prev) => (JSON.stringify(prev) === JSON.stringify(stops) ? prev : stops));
+        if (startedAtSeq !== statusSeqRef.current) return;
         const existing = useTripStore.getState().currentTrip;
         if (!existing || existing.tripId !== bt.id) return;
         const nextStatus = mapStatus(bt.status);
+        if (!nextStatus) return;
+        // A slower poll response must not overwrite a newer socket transition.
+        if (!canAdvanceRiderPhase(existing.status, nextStatus)) return;
+        if (nextStatus === 'cancelled' && bt.status === 'CANCELLED_BY_DRIVER') {
+          setDriverCancelled(true);
+        }
+        setPaymentState(bt);
         const nextDriver = bt.driver ? mapDriver(bt.driver) : null;
         if (nextDriver) {
           const live = liveDriverRef.current;
@@ -388,18 +389,33 @@ export default function TripTrackingScreen() {
           }
         }
         const driverChanged = JSON.stringify(nextDriver) !== JSON.stringify(existing.driver ?? null);
-        if (nextStatus !== existing.status || driverChanged) {
+        if (
+          nextStatus !== existing.status ||
+          driverChanged ||
+          (existing.fareEstimate?.total ?? 0) !== Number(bt.fareFinal ?? bt.fareEstimate ?? 0)
+        ) {
           // Clear a stale driver when the backend reports none; never invent one.
           const { driver: _stale, ...withoutDriver } = existing;
-          setTrip(nextDriver ? { ...withoutDriver, status: nextStatus, driver: nextDriver } : { ...withoutDriver, status: nextStatus });
+          const fareTotal = Number(bt.fareFinal ?? bt.fareEstimate ?? existing.fareEstimate?.total ?? 0);
+          const nextTrip = {
+            ...withoutDriver,
+            status: nextStatus,
+            ...(fareTotal > 0 ? { fareEstimate: makeFareEstimate(fareTotal) } : {}),
+            ...(nextDriver ? { driver: nextDriver } : {}),
+          };
+          setTrip(nextTrip);
+          statusSeqRef.current += 1;
         }
       } catch {
         // Offline / transient network error — the next poll retries.
+      } finally {
+        inFlightPollsRef.current = Math.max(0, inFlightPollsRef.current - 1);
       }
     };
     void poll();
     const iv = setInterval(() => {
-      void poll();
+      // Skip a poll if the previous request is still in flight (no overlap).
+      if (inFlightPollsRef.current === 0) void poll();
     }, POLL_MS);
     return () => {
       cancelled = true;
@@ -410,7 +426,16 @@ export default function TripTrackingScreen() {
   // --- Socket.IO: real-time driver location + status updates ---
   // Supplements polling with sub-second location updates and instant status
   // transitions (no 3s polling lag for match/arrive/complete events).
+  // A single socket is created per tripId; every connect/reconnect AND every
+  // tripId change re-joins `trip:{tripId}` so events are never orphaned (F02).
   const socketRef = useRef<Socket | null>(null);
+  const pendingRiderLocRef = useRef<{
+    lat: number;
+    lng: number;
+    heading?: number | undefined;
+  } | null>(null);
+  const joinTripRef = useRef<() => void>(() => {});
+
   useEffect(() => {
     if (!tripId) return;
     let cancelled = false;
@@ -425,20 +450,49 @@ export default function TripTrackingScreen() {
     });
     socketRef.current = socket;
 
+    const joinTrip = () => {
+      if (!socket.connected) return;
+      const activeId = useTripStore.getState().currentTrip?.tripId ?? tripId;
+      socket.emit('trip:join', activeId);
+      // Flush any rider GPS fix captured while the socket was disconnected.
+      const buffered = pendingRiderLocRef.current;
+      if (buffered) {
+        pendingRiderLocRef.current = null;
+        socket.emit('rider:location', buffered);
+      }
+    };
+    joinTripRef.current = joinTrip;
+
     socket.on('connect', () => {
-      socket.emit('trip:join', tripId);
+      setSocketReconnecting(false);
+      joinTrip();
     });
     socket.on('connect_error', () => {
-      /* socket.io reconnects automatically; polling remains the backbone */
+      // Surface the outage; socket.io reconnects automatically and polling
+      // remains the backbone (F02 — no silent no-op).
+      setSocketReconnecting(true);
     });
-    socket.on('reconnect', () => {
-      socket.emit('trip:join', tripId);
-    });
+    socket.on('reconnect', joinTrip);
 
     // If already connected (rare race), join immediately
-    if (socket.connected) {
-      socket.emit('trip:join', tripId);
-    }
+    joinTrip();
+
+    // F02: trip:error from socket handlers (trip:join FORBIDDEN, etc.)
+    socket.on('trip:error', (data: { event?: string; error?: string }) => {
+      setNote(`Live updates unavailable (${data?.error ?? 'trip:error'})`);
+    });
+
+    // F02: match:failed — matching gave up; clear local trip, show reason,
+    // offer retry and navigate to request-ride with a clean store.
+    socket.on('match:failed', (data: { tripId?: string; reason?: string }) => {
+      if (data?.tripId && data.tripId !== tripId) return;
+      if (cancelled) return;
+      const reason = data?.reason ?? 'NO_DRIVER_FOUND';
+      leavingRef.current = true;
+      clearTrip();
+      setNote(`No driver found (${reason}). You can try again.`);
+      router.replace({ pathname: '/(tabs)/request-ride', params: { matchFailureReason: reason } });
+    });
 
     // Listen for driver location updates (broadcast from backend to trip room)
     socket.on('driver:location', (data: { lat: number; lng: number; heading?: number; driverId?: string }) => {
@@ -478,7 +532,7 @@ export default function TripTrackingScreen() {
 
     // Listen for instant status transitions (backend emits to trip room)
     socket.on('trip:status', (data: { tripId: string; status: string; stopArrived?: string }) => {
-      if (data.tripId !== tripId) return;
+      if (data?.tripId !== tripId) return;
       // Driver marked arrival at an intermediate stop — flag it instantly.
       if (data.stopArrived) {
         const arrivedId = data.stopArrived;
@@ -489,18 +543,26 @@ export default function TripTrackingScreen() {
       const existing = useTripStore.getState().currentTrip;
       if (!existing) return;
       const nextStatus = mapStatus(data.status);
+      // F03: unknown or stale statuses are ignored, never mapped to 'searching'.
+      if (!nextStatus || !canAdvanceRiderPhase(existing.status, nextStatus)) return;
+      if (nextStatus === 'cancelled' && data.status === 'CANCELLED_BY_DRIVER') {
+        setDriverCancelled(true);
+      }
       if (nextStatus !== existing.status) {
+        statusSeqRef.current += 1;
         setTrip({ ...existing, status: nextStatus });
       }
     });
 
     // Match found — backend emits this when the matching worker assigns a driver
     socket.on('match:found', async (data: { tripId: string; driverId: string }) => {
-      if (data.tripId !== tripId) return;
+      if (data?.tripId !== tripId) return;
+      const startedAtSeq = statusSeqRef.current;
       try {
         // Refresh trip from server to get full driver details and real status.
         const res = await apiRequest<{ trip: BackendTrip }>(`/trips/${tripId}`);
         if (cancelled || !res.ok || !res.data.trip) return;
+        if (startedAtSeq !== statusSeqRef.current) return;
         const bt = res.data.trip;
         const pin = bt.startPin ?? null;
         setStartPin((prev) => (prev === pin ? prev : pin));
@@ -511,17 +573,24 @@ export default function TripTrackingScreen() {
           const nextStatus = mapStatus(bt.status);
           // Never regress a later status (e.g. arrived/in_progress) with a
           // delayed match:found event.
-          if (STATUS_ORDER[nextStatus] < STATUS_ORDER[existing.status]) return;
+          if (!nextStatus || !canAdvanceRiderPhase(existing.status, nextStatus)) return;
+          if (nextStatus === 'cancelled' && bt.status === 'CANCELLED_BY_DRIVER') {
+            setDriverCancelled(true);
+          }
+          setPaymentState(bt);
           const nextDriver = bt.driver ? mapDriver(bt.driver) : null;
           const live = liveDriverRef.current;
           if (nextDriver && live && Date.now() - live.at < 12000) {
             nextDriver.location = live.location;
           }
+          const fareTotal = Number(bt.fareFinal ?? bt.fareEstimate ?? existing.fareEstimate?.total ?? 0);
           setTrip({
             ...existing,
             status: nextStatus,
+            ...(fareTotal > 0 ? { fareEstimate: makeFareEstimate(fareTotal) } : {}),
             ...(nextDriver ? { driver: nextDriver } : {}),
           });
+          statusSeqRef.current += 1;
         }
       } catch {
         /* polling remains the backbone — retry on the next poll */
@@ -530,10 +599,24 @@ export default function TripTrackingScreen() {
 
     return () => {
       cancelled = true;
+      socket.off('connect');
+      socket.off('reconnect');
+      socket.off('connect_error');
+      socket.off('trip:error');
+      socket.off('match:failed');
+      socket.off('driver:location');
+      socket.off('trip:status');
+      socket.off('match:found');
       socketRef.current?.disconnect();
       socketRef.current = null;
     };
-  }, [tripId, setTrip]);
+  }, [tripId, setTrip, clearTrip, router]);
+
+  // F02: re-join the trip room whenever the active trip id changes (even if
+  // the socket itself is not recreated), so room membership tracks currentTrip.
+  useEffect(() => {
+    if (tripId) joinTripRef.current();
+  }, [tripId]);
 
   // --- Per-state timers ---
   const isEnRoute = status === 'driver_matched' || status === 'driver_arriving';
@@ -618,11 +701,19 @@ export default function TripTrackingScreen() {
         sub = await Location.watchPositionAsync(
           { accuracy: Location.Accuracy.Balanced, timeInterval: 2000, distanceInterval: 0 },
           (pos) => {
-            socketRef.current?.emit('rider:location', {
+            const fix = {
               lat: pos.coords.latitude,
               lng: pos.coords.longitude,
               heading: pos.coords.heading ?? undefined,
-            });
+            };
+            const socket = socketRef.current;
+            // F10: buffer the latest fix while disconnected and flush it on
+            // connect/reconnect so `rider:location` is never silently dropped.
+            if (socket?.connected) {
+              socket.emit('rider:location', fix);
+            } else {
+              pendingRiderLocRef.current = fix;
+            }
           },
         );
         if (cancelled) sub.remove();
@@ -668,7 +759,6 @@ export default function TripTrackingScreen() {
   if (!currentTrip || !pickup) return null;
 
   const driver = currentTrip.driver ?? null;
-  const fareTotal = Number(currentTrip.fareEstimate?.total ?? 0);
   const estimatedDuration =
     currentTrip.fareEstimate?.estimatedDuration && currentTrip.fareEstimate.estimatedDuration > 0
       ? currentTrip.fareEstimate.estimatedDuration
@@ -690,12 +780,30 @@ export default function TripTrackingScreen() {
   const tripEtaSec = Math.max(0, estimatedDuration - inProgressElapsed);
   const tripProgress = Math.min(1, inProgressElapsed / estimatedDuration);
 
+  const setPaymentState = (bt: BackendTrip) => {
+    setPaymentStateInternal({
+      paymentMethod: bt.paymentMethod ?? null,
+      paymentStatus: bt.paymentStatus ?? null,
+      fareEstimate: bt.fareEstimate ?? null,
+      fareFinal: bt.fareFinal ?? null,
+    });
+  };
+
   const recenterMap = () => {
-    const dl = driver?.location;
-    const target = dl ?? { latitude: pickup.latitude, longitude: pickup.longitude };
-    const region: Region = { ...target, latitudeDelta: 0.02, longitudeDelta: 0.02 };
-    setCameraOverride(region);
-    mapRef.current?.animateToRegion(region, 500);
+    // D02: center on the rider's current GPS position (matching home and
+    // request-ride), falling back to the live driver / pickup only when GPS
+    // is unavailable. Camera override expires after 8s so IN_PROGRESS tracking
+    // of the live driver marker + approach path resumes automatically.
+    void (async () => {
+      const fix = await getCurrentPositionAsync();
+      const current = fix ?? riderCoords;
+      const target = current
+        ? { latitude: current.latitude, longitude: current.longitude }
+        : driver?.location ?? { latitude: pickup.latitude, longitude: pickup.longitude };
+      const region: Region = { ...target, latitudeDelta: 0.02, longitudeDelta: 0.02 };
+      setCameraOverride(region);
+      mapRef.current?.animateToRegion(region, 500);
+    })();
   };
 
   const mapRegion =
@@ -728,7 +836,7 @@ export default function TripTrackingScreen() {
         clearTrip();
         router.replace('/(tabs)/home');
       } else {
-        setNote(res.error ?? 'Trip cannot be cancelled at this stage');
+        setNote(res.error ?? res.message ?? 'Trip cannot be cancelled at this stage');
         setConfirmingCancel(false);
       }
     } catch {
@@ -783,7 +891,31 @@ export default function TripTrackingScreen() {
     }
   };
 
-  const isTerminal = status === 'completed' || status === 'cancelled';
+  const fareTotal = Number(currentTrip.fareEstimate?.total ?? 0);
+  const displayFareTotal = Number(
+    paymentState.fareFinal ?? paymentState.fareEstimate ?? fareTotal,
+  );
+
+  // F06: explicit payment finality — never silently present a failed wallet
+  // charge or pending cash as "Paid".
+  const paymentDisplay = (() => {
+    if (status !== 'completed') return null;
+    const ps = paymentState.paymentStatus;
+    if (ps === 'REFUNDED') return { label: 'Refunded', tone: 'ok' as const };
+    if (ps === 'SUCCESS' || ps === 'PAID') return { label: 'Paid', tone: 'ok' as const };
+    if (ps === 'FAILED') {
+      return { label: 'Payment failed — wallet charge could not be completed', tone: 'error' as const };
+    }
+    if (ps === 'PENDING' || paymentState.paymentMethod === 'CASH') {
+      return { label: 'Cash due — driver will confirm', tone: 'warn' as const };
+    }
+    if (ps === null) {
+      return { label: 'Payment unconfirmed — check your wallet or contact support', tone: 'warn' as const };
+    }
+    return { label: ps.replace(/_/g, ' '), tone: 'warn' as const };
+  })();
+  const fareIsEstimate = paymentState.fareFinal == null;
+  const isTerminal = status === 'completed' || status === 'cancelled' || status === 'no_driver_found';
 
   return (
     <View className="flex-1 bg-surface-background">
@@ -873,6 +1005,7 @@ export default function TripTrackingScreen() {
         {/* --- Floating status header --- */}
         {!isTerminal && (
           <View className="absolute top-12 left-0 right-0 px-lg">
+            {socketReconnecting && <Note text="Reconnecting…" />}
             <StatusHeader
               status={status}
               driverEtaSec={driverEtaSec}
@@ -946,6 +1079,11 @@ export default function TripTrackingScreen() {
             note={note}
             onCall={handleCall}
             onMessage={openChat}
+            confirmingCancel={confirmingCancel}
+            cancelling={cancelling}
+            onAskCancel={() => setConfirmingCancel(true)}
+            onKeepWaiting={() => setConfirmingCancel(false)}
+            onConfirmCancel={() => void handleCancel()}
             arrived
           />
         )}
@@ -956,7 +1094,7 @@ export default function TripTrackingScreen() {
             pickupAddress={pickup.address ?? 'Pickup'}
             destinationAddress={dropoff?.address ?? 'Destination'}
             stops={tripStops}
-            fareTotal={fareTotal}
+            fareTotal={Number(paymentState.fareFinal ?? paymentState.fareEstimate ?? currentTrip.fareEstimate?.total ?? 0)}
             etaSec={tripEtaSec}
             progress={tripProgress}
             note={note}
@@ -971,7 +1109,10 @@ export default function TripTrackingScreen() {
             iconColor="#0E9F7B"
             title={t('trip.completed')}
             subtitle={dropoff?.address ?? t('trip.arrived')}
-            fareTotal={fareTotal}
+            fareTotal={displayFareTotal}
+            fareIsEstimate={fareIsEstimate}
+            paymentLabel={paymentDisplay?.label ?? null}
+            paymentError={paymentDisplay?.tone === 'error'}
             actionLabel="View summary"
             onAction={goSummary}
           />
@@ -982,10 +1123,16 @@ export default function TripTrackingScreen() {
             icon="close-circle"
             iconColor="#FF5A6E"
             title="Trip cancelled"
-            subtitle="No charge was made. Request a new ride whenever you're ready."
+            subtitle={
+              driverCancelled
+                ? 'The driver cancelled this ride. Find another driver whenever you’re ready.'
+                : "No charge was made. Request a new ride whenever you're ready."
+            }
             fareTotal={null}
             actionLabel={t('trip.backHome')}
             onAction={finishTrip}
+            secondaryLabel={driverCancelled ? 'Find another driver' : undefined}
+            onSecondary={driverCancelled ? () => void resetAndRetry() : undefined}
           />
         )}
 
@@ -1381,14 +1528,32 @@ interface TerminalSheetProps {
   title: string;
   subtitle: string;
   fareTotal: number | null;
+  /** True when fareTotal is an estimate (fareFinal not yet available). */
+  fareIsEstimate?: boolean;
+  /** Explicit payment finality line (Paid / Cash due / Refunded / failure). */
+  paymentLabel?: string | null;
+  paymentError?: boolean;
   actionLabel: string;
   onAction: () => void;
   /** Optional secondary (rollback) action shown under the primary one. */
-  secondaryLabel?: string;
-  onSecondary?: () => void;
+  secondaryLabel?: string | undefined;
+  onSecondary?: (() => void) | undefined;
 }
 
-function TerminalSheet({ icon, iconColor, title, subtitle, fareTotal, actionLabel, onAction, secondaryLabel, onSecondary }: TerminalSheetProps) {
+function TerminalSheet({
+  icon,
+  iconColor,
+  title,
+  subtitle,
+  fareTotal,
+  fareIsEstimate,
+  paymentLabel,
+  paymentError,
+  actionLabel,
+  onAction,
+  secondaryLabel,
+  onSecondary,
+}: TerminalSheetProps) {
   return (
     <View className="items-center">
       <Ionicons name={icon} size={56} color={iconColor} />
@@ -1396,9 +1561,19 @@ function TerminalSheet({ icon, iconColor, title, subtitle, fareTotal, actionLabe
       <Text className="text-bodySmall text-text-secondary text-center mt-sm mb-md">{subtitle}</Text>
       {fareTotal !== null && (
         <View className="bg-surface-background rounded-xl border border-border px-xl py-md mb-lg">
-          <Text className="text-caption text-text-tertiary text-center">TOTAL FARE</Text>
+          <Text className="text-caption text-text-tertiary text-center">
+            {fareIsEstimate ? 'ESTIMATED FARE' : 'TOTAL FARE'}
+          </Text>
           <Text className="text-heading2 text-text-primary text-center">{fmtMoney(fareTotal)}</Text>
         </View>
+      )}
+      {paymentLabel && (
+        <Text
+          className="text-bodySmall text-center mb-lg"
+          style={{ color: paymentError ? '#FF5A6E' : paymentLabel.startsWith('Cash due') ? '#B45309' : '#0E9F7B' }}
+        >
+          {paymentLabel}
+        </Text>
       )}
       <TouchableOpacity
         className="w-full rounded-md py-lg items-center bg-brand-primary"

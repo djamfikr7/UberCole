@@ -419,10 +419,27 @@ model Trip {
   ratings      Rating[]
   conversation Conversation?
   stops        TripStop[]
+  events       TripEvent[]
 
   @@index([riderId, status])
   @@index([driverId, status])
   @@index([status, requestedAt])
+}
+
+// ─── Append-only trip state transition audit log ─────────────
+
+model TripEvent {
+  id          String     @id @default(cuid())
+  tripId      String
+  trip        Trip       @relation(fields: [tripId], references: [id], onDelete: Restrict)
+  fromStatus  String
+  toStatus    String
+  actorRole   String?
+  actorId     String?
+  reason      String?
+  createdAt   DateTime   @default(now())
+
+  @@index([tripId, createdAt])
 }
 
 // ─── Trip stops (multi-stop trips: up to 2 intermediate stops) ──
@@ -697,6 +714,7 @@ model Rating {
   
   createdAt   DateTime @default(now())
 
+  @@unique([tripId, fromUserId])
   @@index([toUserId])
 }
 

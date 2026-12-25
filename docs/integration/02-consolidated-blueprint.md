@@ -91,6 +91,8 @@ Rules to converge on (one matrix, not four):
 - **Fare:** locked at pickup; surge immutable after driver accept; target cap 3.0×.
 - **Rating:** 1–5, one per participant per trip; write-back is now recency-weighted (90-day half-life).
 
+Implementation contract and current cross-component gaps: [Ride state flow contract](16-ride-state-flow-contract.md). Keep this blueprint's invariants and that contract synchronized with route, worker, socket, and mobile changes.
+
 ### 3.2 Dispatch (target)
 
 Score = ETA .30 + acceptance .20 + rating .20 + zone balance .10 + fairness .10 + surge alignment .10, min-max normalised.

@@ -36,6 +36,7 @@ export interface ActiveTrip {
 // Status → route/marker color (kept in sync with the mobile simulator palette).
 export const STATUS_COLORS: Record<string, string> = {
   REQUESTED: '#60a5fa',
+  SCHEDULED: '#a78bfa',
   MATCHING: '#60a5fa',
   MATCHED: '#6c63ff',
   DRIVER_ARRIVING: '#fbbf24',
@@ -44,6 +45,7 @@ export const STATUS_COLORS: Record<string, string> = {
   COMPLETED: '#34d399',
   CANCELLED_BY_RIDER: '#f87171',
   CANCELLED_BY_DRIVER: '#f87171',
+  CANCELLED_BY_SYSTEM: '#f87171',
   NO_DRIVER_FOUND: '#f87171',
 };
 

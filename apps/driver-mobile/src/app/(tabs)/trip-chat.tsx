@@ -6,7 +6,7 @@
  *  - Voice calls: POST /calls → answer/end state machine via /calls/history.
  *  - AI assistance: POST /chat/assist (trip summary, conflict detection,
  *    localized suggested replies).
- *  - SOS: POST /sos with trip coordinates.
+ *  - SOS: POST /sos with live GPS coordinates (never pickup coordinates).
  * Fully localized (AR/EN/FR) via @ubercole/shared i18n.
  */
 
@@ -24,6 +24,7 @@ import {
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { io, type Socket } from 'socket.io-client';
+import * as Location from 'expo-location';
 import { useI18n } from '@ubercole/shared';
 import { api, getValidAccessToken } from '../../lib/api-client';
 import { startVoiceRecording, stopVoiceRecordingAndUpload } from '../../lib/voice-recorder';
@@ -146,18 +147,25 @@ export default function DriverTripChatScreen() {
     let socket: Socket | null = null;
     let cancelled = false;
     (async () => {
-      const token = await getValidAccessToken();
-      if (!token || cancelled) return;
-      socket = io(SOCKET_URL, {
-        transports: ['websocket'],
-        auth: (cb: (data: { token: string }) => void) => {
-          void getValidAccessToken().then((fresh) => cb({ token: fresh }));
-        },
-      });
-      socket.on('connect', () => socket?.emit('trip:join', tripId));
-      socket.on('message:new', (msg: ChatMessage) => {
-        setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
-      });
+      try {
+        const token = await getValidAccessToken();
+        if (!token || cancelled) return;
+        socket = io(SOCKET_URL, {
+          transports: ['websocket'],
+          auth: (cb: (data: { token: string }) => void) => {
+            void getValidAccessToken()
+              .then((fresh) => cb({ token: fresh }))
+              .catch(() => cb({ token: '' }));
+          },
+        });
+        socket.on('connect', () => socket?.emit('trip:join', tripId));
+        socket.on('message:new', (msg: ChatMessage) => {
+          setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
+        });
+        socket.on('connect_error', () => undefined);
+      } catch {
+        /* chat socket unavailable — polling remains the fallback */
+      }
     })();
     return () => {
       cancelled = true;
@@ -235,15 +243,20 @@ export default function DriverTripChatScreen() {
   const toggleRecording = async () => {
     if (!call || callPhase !== 'ACTIVE') return;
     setVoiceMsg(null);
-    if (!recordingVoice) {
-      const started = await startVoiceRecording();
-      if (started) setRecordingVoice(true);
-      else setVoiceMsg('Mic unavailable');
-    } else {
+    try {
+      if (!recordingVoice) {
+        const started = await startVoiceRecording();
+        if (started) setRecordingVoice(true);
+        else setVoiceMsg('Mic unavailable');
+      } else {
+        setRecordingVoice(false);
+        const res = await stopVoiceRecordingAndUpload(call.id);
+        setVoiceMsg(res.ok ? t('call.saved') : res.error ?? 'Upload failed');
+        if (res.ok) void loadCall(); // refresh hasRecording badge
+      }
+    } catch (e) {
       setRecordingVoice(false);
-      const res = await stopVoiceRecordingAndUpload(call.id);
-      setVoiceMsg(res.ok ? t('call.saved') : res.error ?? 'Upload failed');
-      if (res.ok) void loadCall(); // refresh hasRecording badge
+      setVoiceMsg(e instanceof Error ? e.message : 'Mic unavailable');
     }
   };
 
@@ -282,11 +295,21 @@ export default function DriverTripChatScreen() {
   const triggerSos = async () => {
     if (!tripId) return;
     try {
-      const tripRes = await api.get<{ trip: { pickupLat: number; pickupLng: number } }>(`/api/v1/trips/${tripId}`);
-      // Never send a fake pin in an SOS (audit 2026-12-23).
-      const lat = tripRes.trip?.pickupLat;
-      const lng = tripRes.trip?.pickupLng;
-      if (lat === undefined || lng === undefined) {
+      const perm = await Location.getForegroundPermissionsAsync().catch(() => null);
+      if (perm?.status !== 'granted') {
+        setError('Position indisponible — activez le GPS pour envoyer le SOS.');
+        return;
+      }
+      const pos =
+        (await Location.getLastKnownPositionAsync().catch(() => null)) ??
+        (await Promise.race([
+          Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced }),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 4000)),
+        ]).catch(() => null));
+      // F10: SOS must use live GPS, never the trip's pickup coordinates.
+      const lat = pos?.coords.latitude;
+      const lng = pos?.coords.longitude;
+      if (lat == null || lng == null || !Number.isFinite(lat) || !Number.isFinite(lng)) {
         setError('Position indisponible — impossible d\'envoyer le SOS sans votre position.');
         return;
       }

@@ -25,6 +25,10 @@
  *
  * Tokens are loaded from /tmp/ubercole/tokens.env (already populated by the
  * login step in the relaunch script).
+ *
+ * OFFLINE STAGING ONLY: this script drives the real HTTP transition endpoints
+ * and never writes directly to Postgres. Raw `UPDATE "Trip" SET status` is
+ * forbidden because it bypasses CAS guards, TripEvent logging, and realtime.
  */
 const fs = require('fs');
 const { io } = require('socket.io-client');
@@ -114,62 +118,38 @@ drvSocket.on('trip:offer', async (offer) => {
   log('DRV', `emit trip:accept ${offer.tripId}`);
 });
 
-// Walk trip phases: DRIVER_ARRIVING -> ARRIVED -> IN_PROGRESS -> complete
-// We use direct DB updates for the middle phases because the deployed stg
-// backend image doesn't expose /trips/{id}/sim-advance. The rider app polls
-// the trip endpoint every 2-3s, so status changes show up there. We use
-// the psql CLI since the `pg` npm module isn't installed in this workspace.
-const { execFile } = require('child_process');
-
-function psqlQuery(sql) {
-  return new Promise((resolve, reject) => {
-    execFile('psql', [
-      '-h', 'localhost', '-p', '5433', '-U', 'ubercole', '-d', 'ubercole_staging',
-      '-tAc', sql,
-    ], { env: { ...process.env, PGPASSWORD: 'ubercole_stg_pw' } }, (err, stdout) => {
-      if (err) reject(err); else resolve(stdout.trim());
-    });
-  });
-}
-
-async function advanceViaDb(tripId, status) {
-  try {
-    // Status is a known-safe enum string from our own code
-    const safe = String(status).replace(/[^A-Z_]/g, '');
-    const safeId = String(tripId).replace(/[^a-zA-Z0-9_-]/g, '');
-    await psqlQuery(`UPDATE "Trip" SET status = '${safe}' WHERE id = '${safeId}'`);
-    return true;
-  } catch (e) {
-    log('DRV', `psql update failed: ${e.message}`);
-    return false;
+// Walk trip phases: ARRIVED -> IN_PROGRESS -> complete via the real HTTP
+// transition endpoints so every server CAS, event log, and realtime emit runs.
+// No direct DB writes are permitted: raw `UPDATE "Trip" SET status` bypasses
+// the canonical state machine and corrupts invariants (audit D07).
+async function advanceTripViaHttp(tripId, step) {
+  const views = [
+    { t: 1, name: 'ARRIVED', method: 'POST', path: `/api/v1/trips/${tripId}/arrive`, body: {} },
+    { t: 3, name: 'IN_PROGRESS', method: 'POST', path: `/api/v1/trips/${tripId}/start`, body: {} },
+    { t: 5, name: 'COMPLETE', method: 'POST', path: `/api/v1/trips/${tripId}/complete`, body: {} },
+  ];
+  const ph = views.find((p) => p.t === step);
+  if (!ph) return false;
+  if (ph.name === 'IN_PROGRESS') {
+    // PIN flow: read the start PIN via the rider token (sim plays both roles).
+    const view = await api('GET', `/api/v1/trips/${tripId}`, RIDER_TOKEN || DRV);
+    const pin = view.data?.trip?.startPin;
+    if (pin) ph.body = { pin };
   }
+  const r = await api(ph.method, ph.path, DRV, ph.body);
+  log('DRV', `phase -> ${ph.name}: HTTP ${r.status} ${r.ok ? 'OK' : (r.data?.error || JSON.stringify(r.data))}`);
+  return r.ok;
 }
 
 setInterval(async () => {
   if (!drvState.tripId || drvState.phase === 'IDLE') return;
   drvState.step++;
-  // Step 1 (3s): DRIVER_ARRIVING
-  // Step 3 (10s): ARRIVED
-  // Step 5 (18s): IN_PROGRESS
-  // Step 7 (28s): COMPLETE (via HTTP)
-  const phases = [
-    { t: 1, name: 'DRIVER_ARRIVING' },
-    { t: 3, name: 'ARRIVED' },
-    { t: 5, name: 'IN_PROGRESS' },
-    { t: 7, name: 'COMPLETE' },
-  ];
-  const ph = phases.find(p => p.t === drvState.step);
-  if (!ph) return;
-  if (ph.name === 'COMPLETE') {
-    const r = await api('POST', `/api/v1/trips/${drvState.tripId}/complete`, DRV, {});
-    log('DRV', `phase -> ${ph.name}: HTTP ${r.status} ${r.ok ? 'OK' : (r.data?.error || '')}`);
-    log('DRV', `trip ${drvState.tripId} sequence complete`);
+  const ok = await advanceTripViaHttp(drvState.tripId, drvState.step);
+  if (drvState.step >= 5) {
+    log('DRV', `trip ${drvState.tripId} sequence ${ok ? 'complete' : 'stopped (HTTP transition failed)'}`);
     drvState.tripId = null;
     drvState.phase = 'IDLE';
     drvState.step = 0;
-  } else {
-    const ok = await advanceViaDb(drvState.tripId, ph.name);
-    log('DRV', `phase -> ${ph.name}: DB ${ok ? 'OK' : 'FAILED'}`);
   }
 }, 4000);
 

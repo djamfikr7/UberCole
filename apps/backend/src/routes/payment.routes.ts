@@ -23,7 +23,7 @@ import { notifyUser } from '../services/notification.service.js';
 const chargeSchema = z.object({
   tripId: z.string().min(1),
   amount: z.number().positive(),
-  currency: z.string().min(3).max(3).optional().default('USD'),
+  currency: z.string().min(3).max(3).optional().default('DZD'),
 });
 
 export const paymentRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) => {
@@ -111,7 +111,7 @@ export const paymentRoutes: FastifyPluginAsync = async (fastify: FastifyInstance
       void notifyUser(prisma, trip.riderId, {
         type: 'PAYMENT_CONFIRMED',
         title: 'Payment received',
-        body: `Your cash payment of $${Number(trip.fareEstimate).toFixed(2)} was confirmed by the driver. Thank you!`,
+        body: `Your cash payment of ${Number(trip.fareEstimate).toFixed(2)} DA was confirmed by the driver. Thank you!`,
         data: { tripId, paymentId: result.paymentId },
       });
     }

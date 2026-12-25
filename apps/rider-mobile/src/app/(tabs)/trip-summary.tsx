@@ -81,17 +81,28 @@ function fmtDate(iso: string | null): string {
   });
 }
 
-function paymentLabel(method: string): string {
-  switch (method) {
-    case 'CASH':
-      return 'Cash';
-    case 'WALLET':
-      return 'Wallet';
-    case 'CARD':
-      return 'Card';
+function paymentStatusLabel(method: string, status: string): string {
+  switch (status) {
+    case 'SUCCESS':
+    case 'PAID':
+      return 'Paid';
+    case 'REFUNDED':
+      return 'Refunded';
+    case 'PENDING':
+      return method === 'CASH'
+        ? 'Cash due — driver will confirm'
+        : 'Payment pending';
+    case 'FAILED':
+      return 'Payment failed — wallet charge could not be completed';
     default:
-      return method || 'Cash';
+      return status ? status.replace(/_/g, ' ') : 'Payment unconfirmed';
   }
+}
+
+function paymentStatusColor(status: string): string {
+  if (status === 'SUCCESS' || status === 'PAID' || status === 'REFUNDED') return '#0E9F7B';
+  if (status === 'FAILED') return '#FF5A6E';
+  return '#B45309';
 }
 
 /** Region that frames both endpoints (or the whole route if provided). */
@@ -191,6 +202,7 @@ export default function TripSummaryScreen() {
   }
 
   const total = num(trip.fareFinal ?? trip.fareEstimate);
+  const fareIsEstimate = trip.fareFinal == null;
   const base = num(trip.baseFare);
   const distance = num(trip.distanceFare);
   const time = num(trip.timeFare);
@@ -303,13 +315,15 @@ export default function TripSummaryScreen() {
             {discount > 0 && <FareRow label={t('ride.promoDiscount')} value={`-${fmtMoney(discount)}`} accent="#0E9F7B" />}
             <View className="border-t border-border mt-sm pt-md">
               <View className="flex-row justify-between items-center">
-                <Text className="text-button text-text-primary">{t('ride.total')}</Text>
+                <Text className="text-button text-text-primary">
+                  {fareIsEstimate ? `${t('ride.total')} (estimate)` : t('ride.total')}
+                </Text>
                 <Text className="text-heading3 text-text-primary">{fmtMoney(total)}</Text>
               </View>
             </View>
           </View>
 
-          {/* Payment method */}
+          {/* Payment method & finality */}
           <View className="bg-surface-card rounded-lg p-lg border border-border mb-md">
             <Text className="text-overline text-text-tertiary mb-md">{t('payment.method').toUpperCase()}</Text>
             <View className="flex-row items-center justify-between">
@@ -319,10 +333,15 @@ export default function TripSummaryScreen() {
                   size={20}
                   color="#FB2576"
                 />
-                <Text className="text-body text-text-primary ml-sm">{paymentLabel(trip.paymentMethod)}</Text>
+                <Text className="text-body text-text-primary ml-sm">
+                  {trip.paymentMethod ? trip.paymentMethod.replace(/_/g, ' ') : 'Cash'}
+                </Text>
               </View>
               <Text className="text-caption text-text-tertiary">{trip.paymentStatus}</Text>
             </View>
+            <Text className="text-bodySmall mt-sm" style={{ color: paymentStatusColor(trip.paymentStatus) }}>
+              {paymentStatusLabel(trip.paymentMethod, trip.paymentStatus)}
+            </Text>
           </View>
 
           {/* In-app receipt (built from the trip data on this screen) */}
@@ -346,8 +365,11 @@ export default function TripSummaryScreen() {
               <FareRow label="Time" value={fmtMoney(time)} />
               {surge > 0 && <FareRow label="Surge" value={fmtMoney(surge)} />}
               {discount > 0 && <FareRow label={t('ride.promoDiscount')} value={`-${fmtMoney(discount)}`} accent="#0E9F7B" />}
-              <FareRow label="Total" value={fmtMoney(total)} />
-              <FareRow label="Paid with" value={`${paymentLabel(trip.paymentMethod)} · ${trip.paymentStatus}`} />
+              <FareRow label="Total" value={fareIsEstimate ? `${fmtMoney(total)} (estimate)` : fmtMoney(total)} />
+              <FareRow
+                label="Paid with"
+                value={`${trip.paymentMethod || 'Cash'} · ${paymentStatusLabel(trip.paymentMethod, trip.paymentStatus)}`}
+              />
             </View>
           )}
 

@@ -16,12 +16,13 @@
  */
 
 import { useCallback, useState } from 'react';
-import { ActivityIndicator, ScrollView, Switch, Text, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, Alert, ScrollView, Switch, Text, TouchableOpacity, View } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import { useTheme } from '@ubercole/ui';
 import { useI18n } from '@ubercole/shared';
 import { api } from '../../lib/api-client';
 import { aurora } from '../../lib/aurora';
+import { startDriverTracking, stopDriverTracking } from '../../lib/background-location';
 import { useDriverStore } from '../../store/driver-store';
 
 const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -83,6 +84,8 @@ export default function ScheduleScreen() {
   const c = aurora(isDark);
   const { status, setStatus } = useDriverStore();
   const isOnline = status === 'ONLINE';
+  const isOnTrip = status === 'ON_TRIP';
+  const isBusy = status === 'BUSY';
 
   const [schedule, setSchedule] = useState<ScheduleSlot[]>(() =>
     DAYS.flatMap((day) => SLOTS.map((s) => ({ day, slot: s.label, enabled: false }))),
@@ -181,14 +184,23 @@ export default function ScheduleScreen() {
       >
         <View className="flex-row items-center justify-between">
           <View>
-            <Text className="text-heading3 text-text-primary">{isOnline ? 'Online' : 'Offline'}</Text>
+            <Text className="text-heading3 text-text-primary">{isOnTrip ? 'On trip' : isBusy ? 'Busy' : isOnline ? 'Online' : 'Offline'}</Text>
             <Text className="text-caption text-text-secondary">
-              {isOnline ? 'Receiving ride requests' : 'Not receiving requests'}
+              {isOnTrip ? 'Availability changes after your current ride' : isBusy ? 'Not receiving requests' : isOnline ? 'Receiving ride requests' : 'Not receiving requests'}
             </Text>
           </View>
           <Switch
             value={isOnline}
-            onValueChange={() => void setStatus(isOnline ? 'OFFLINE' : 'ONLINE')}
+            disabled={isOnTrip || isBusy}
+            onValueChange={() => {
+              const next = isOnline ? 'OFFLINE' : 'ONLINE';
+              void setStatus(next)
+                .then(async () => {
+                  if (next === 'ONLINE') await startDriverTracking();
+                  else await stopDriverTracking();
+                })
+                .catch(() => Alert.alert('Could not update availability', 'Check your connection and try again.'));
+            }}
             trackColor={{ true: c.mint, false: '#C9BFC9' }}
             accessibilityLabel="Go online or offline"
           />

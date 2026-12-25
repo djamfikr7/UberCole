@@ -165,7 +165,13 @@ function createMockPrisma(overrides: {
         wallet: txWallet,
         walletTransaction: { create: vi.fn().mockImplementation(async ({ data }: any) => ({ id: `wt-${Math.random().toString(36).slice(2)}`, ...data })) },
         driverProfile: { findUnique: vi.fn().mockResolvedValue({ id: 'driver-1', userId: 'driver-user-1' }), update: vi.fn().mockResolvedValue({}) },
-        payment: { findUnique: vi.fn().mockResolvedValue(overrides.payment ?? null), update: vi.fn().mockResolvedValue({}), updateMany: vi.fn().mockResolvedValue({ count: 1 }), upsert: vi.fn().mockImplementation((args: { where: { tripId: string }; create: Payment; update: Partial<Payment> }) => ({ ...(args.create ?? {}), ...(args.update ?? {}) })) },
+        payment: {
+          findUnique: vi.fn().mockResolvedValue(overrides.payment ?? null),
+          create: vi.fn().mockImplementation(async ({ data }: any) => ({ id: 'payment-1', ...data })),
+          update: vi.fn().mockResolvedValue({}),
+          updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+          upsert: vi.fn().mockImplementation((args: { where: { tripId: string }; create: Payment; update: Partial<Payment> }) => ({ ...(args.create ?? {}), ...(args.update ?? {}) })),
+        },
         trip: { update: vi.fn().mockResolvedValue({}) },
       });
     }),

@@ -9,11 +9,16 @@
  */
 
 import { Server as SocketIOServer, Socket } from 'socket.io';
-import { PrismaClient } from '@prisma/client';
+import type { PrismaClient } from '@prisma/client';
 import Redis from 'ioredis';
 import jwt from 'jsonwebtoken';
 import { Queue } from 'bullmq';
 import { logger } from '../utils/logger.js';
+import { transitionTrip } from '../services/trip-state-machine.js';
+import { acceptTripOffer, claimOfferToken, offerActiveKey } from '../services/offer.service.js';
+import { setDriverStatus } from '../services/driver-status.service.js';
+import { removeDemand } from '../services/surge.service.js';
+import { notifyUser } from '../services/notification.service.js';
 
 const JWT_SECRET = process.env.JWT_SECRET || 'ubercole-dev-jwt-secret-change-me';
 
@@ -54,20 +59,91 @@ export function emitToTripRoom(tripId: string, event: string, payload: unknown):
   _io?.to(`trip:${tripId}`).emit(event, payload);
 }
 
-/** Emit an event to a user's personal room and to a trip room. */
-export function emitToUserAndTripRoom(
-  userId: string,
+/** Publish lifecycle changes to trip participants and both operations roles. */
+export function emitTripLifecycleEvent(
   tripId: string,
   event: string,
   payload: unknown,
+  participantUserIds: readonly string[] = [],
 ): void {
-  _io?.to(`user:${userId}`).to(`trip:${tripId}`).emit(event, payload);
+  const rooms = [
+    `trip:${tripId}`,
+    'role:DISPATCHER',
+    'role:ADMIN',
+    ...participantUserIds.map((userId) => `user:${userId}`),
+  ];
+  _io?.to(rooms).emit(event, payload);
+}
+
+/**
+ * Canonical trip-status fan-out (audit 2026-12-25 F02 / invariant §1).
+ * Looks up the trip's riderId and driverProfile.userId, then emits `trip:status`
+ * to user:{riderId}, user:{driverUserId}, trip:{tripId} and role:DISPATCHER.
+ * PIN/OTP fields are never included in the payload.
+ */
+export function emitTripStatus(
+  tripId: string,
+  status: string,
+  extra?: Record<string, unknown>,
+  actorRole?: string,
+): void {
+  if (!_io || !_prisma) return;
+  void (async () => {
+    try {
+      const trip = await _prisma!.trip.findUnique({
+        where: { id: tripId },
+        select: { riderId: true, driver: { select: { userId: true } } },
+      });
+      if (!trip) return;
+      const safeExtra: Record<string, unknown> = { ...(extra ?? {}) };
+      delete safeExtra.pin;
+      delete safeExtra.startPin;
+      delete safeExtra.otp;
+      const payload: Record<string, unknown> = {
+        tripId,
+        status,
+        timestamp: new Date().toISOString(),
+        ...(actorRole ? { actorRole } : {}),
+        ...safeExtra,
+      };
+      let emitter = _io!.to(`user:${trip.riderId}`).to(`trip:${tripId}`).to('role:DISPATCHER');
+      if (trip.driver?.userId) emitter = emitter.to(`user:${trip.driver.userId}`);
+      emitter.emit('trip:status', payload);
+    } catch (err) {
+      logger.warn({ err: (err as Error).message, tripId, status }, 'emitTripStatus lookup failed');
+    }
+  })();
+}
+
+/** Emit a driver status change to the dispatcher console (F11). */
+export function emitDriverStatus(driverId: string, status: string): void {
+  _io?.to('role:DISPATCHER').emit('driver:status', { driverId, status });
+}
+
+/** Notify the driver's socket that a requested status change was refused. */
+export function emitDriverStatusRejected(userId: string, status: string, reason: string): void {
+  _io?.to(`user:${userId}`).emit('driver:status:rejected', { status, reason });
+}
+
+/** Emit match:found to the rider's personal room and the trip room. */
+export function emitMatchFound(tripId: string, riderId: string, driverUserId: string): void {
+  _io?.to(`user:${riderId}`).to(`trip:${tripId}`).emit('match:found', {
+    tripId,
+    driverId: driverUserId,
+  });
 }
 
 /** Emit a live operational alert to all connected dispatcher consoles. */
 export function emitDispatchAlert(alert: Record<string, unknown>): void {
   _io?.to('role:DISPATCHER').emit('dispatch:alert', alert);
 }
+
+/** Emit a critical operational alert to both dispatcher and admin consoles (F10). */
+export function emitDispatchAlertToOps(alert: Record<string, unknown>): void {
+  _io?.to('role:DISPATCHER').to('role:ADMIN').emit('dispatch:alert', alert);
+}
+
+let _prisma: PrismaClient | null = null;
 
 // ─── Re-offer pending trips after a driver reconnects ─────────
 // An offer is delivered once and expires after 30 s. If the driver app was
@@ -134,6 +210,7 @@ async function requeuePendingTripsForDriver(prisma: PrismaClient, redis: Redis, 
 
 export function setupSocketHandlers(io: SocketIOServer, prisma: PrismaClient, redis: Redis) {
   _io = io;
+  _prisma = prisma;
   // --- Authentication middleware ---
   io.use(async (socket: Socket, next) => {
     const token = socket.handshake.auth?.token as string;
@@ -191,12 +268,21 @@ export function setupSocketHandlers(io: SocketIOServer, prisma: PrismaClient, re
       socket.emit(`${event}:error`, { message: 'Request failed, please retry' });
     };
 
+    // Cheap authorization re-check on every state-changing handler: JWT/role is
+    // cached at handshake, so a suspended/deleted user must not keep mutating
+    // state (audit 2026-12-25 S10).
+    const isActiveUser = async (): Promise<boolean> => {
+      const user = await prisma.user.findUnique({ where: { id: userId }, select: { status: true } });
+      return user?.status === 'ACTIVE';
+    };
+
     // --- Driver: location updates ---
     // Throttled: at most one write burst per second per socket. Every emit
     // previously triggered geoadd + hset + updateMany + trip.findFirst — a
     // Redis/DB write storm at high emit rates (ResilienceAudit #24). Drivers
     // emit every 4-5s in practice, so the 1s floor only trims bursts.
     let lastLocationWrite = 0;
+    let lastRiderLocation = 0;
     socket.on('driver:location', async (data: { lat: number; lng: number; heading?: number }) => {
       try {
         if ((socket.data.role ?? role) !== 'DRIVER') return;
@@ -208,10 +294,27 @@ export function setupSocketHandlers(io: SocketIOServer, prisma: PrismaClient, re
         if (now - lastLocationWrite < 1000) return;
         lastLocationWrite = now;
 
-        // Cache in Redis for nearby queries
-        await redis.geoadd('drivers:locations', data.lng, data.lat, userId);
-        if (data.heading !== undefined) {
-          await redis.hset(`driver:${userId}`, 'heading', String(data.heading));
+        // Only ONLINE drivers with no active trip may publish to the GEO index
+        // (audit 2026-12-25 S08). ON_TRIP / BUSY drivers must not receive offers.
+        const profile = await prisma.driverProfile.findUnique({
+          where: { userId },
+          select: { status: true },
+        });
+        const activeTrip = await prisma.trip.findFirst({
+          where: {
+            driverId: socket.data.driverProfileId,
+            status: { in: ['MATCHED', 'DRIVER_ARRIVING', 'ARRIVED', 'IN_PROGRESS'] },
+          },
+          select: { id: true, riderId: true },
+        });
+        const eligibleForGeo = profile?.status === 'ONLINE' && !activeTrip;
+
+        if (eligibleForGeo) {
+          // Cache in Redis for nearby queries
+          await redis.geoadd('drivers:locations', data.lng, data.lat, userId);
+          if (data.heading !== undefined) {
+            await redis.hset(`driver:${userId}`, 'heading', String(data.heading));
+          }
         }
         // Persist position so dispatcher/analytics have coordinates even when
         // no live socket is streaming (the map and driver detail render from DB).
@@ -231,13 +334,6 @@ export function setupSocketHandlers(io: SocketIOServer, prisma: PrismaClient, re
         // Broadcast to active trip room (if driver is on a trip).
         // Include all active statuses so the rider sees the driver approaching
         // during pickup (MATCHED/DRIVER_ARRIVING/ARRIVED) as well as the ride itself.
-        const activeTrip = await prisma.trip.findFirst({
-          where: {
-            driverId: socket.data.driverProfileId,
-            status: { in: ['MATCHED', 'DRIVER_ARRIVING', 'ARRIVED', 'IN_PROGRESS'] },
-          },
-          select: { id: true, riderId: true },
-        });
         if (activeTrip) {
           io.to(`trip:${activeTrip.id}`).emit('driver:location', {
             driverId: userId,
@@ -257,7 +353,11 @@ export function setupSocketHandlers(io: SocketIOServer, prisma: PrismaClient, re
     // persistence needed (the driver only consumes it live).
     socket.on('rider:location', async (data: { lat: number; lng: number; heading?: number }) => {
       try {
+        if ((socket.data.role ?? role) !== 'RIDER') return;
         if (typeof data?.lat !== 'number' || typeof data?.lng !== 'number') return;
+        const now = Date.now();
+        if (now - lastRiderLocation < 1000) return;
+        lastRiderLocation = now;
         const activeTrip = await prisma.trip.findFirst({
           where: {
             riderId: userId,
@@ -290,78 +390,26 @@ export function setupSocketHandlers(io: SocketIOServer, prisma: PrismaClient, re
             ? payload
             : (payload as { status?: string } | null)?.status;
         if (status !== 'ONLINE' && status !== 'OFFLINE') return;
-
-        // Holds the driver's profile when going ONLINE so the GEO index can be
-        // re-seeded after the suspension guard has passed.
-        let onlineProfile: { currentLat: number | null; currentLng: number | null } | null = null;
-
-        if (status === 'ONLINE') {
-          // Same rule as the REST route: a suspended driver cannot go online.
-          const profile = await prisma.driverProfile.findUnique({
-            where: { userId },
-            select: {
-              status: true,
-              currentLat: true,
-              currentLng: true,
-              suspensions: { where: { liftedAt: null }, take: 1, select: { id: true } },
-            },
-          });
-          if (profile && !canDriverGoOnline(profile.status, profile.suspensions.length > 0)) {
-            socket.emit('driver:status:rejected', { status, reason: 'DRIVER_SUSPENDED' });
-            logger.warn({ userId }, 'Driver tried to go online while suspended');
-            return;
-          }
-          onlineProfile = profile;
-        }
-
-        const updated = await prisma.driverProfile.updateMany({
-          // Race-safe guard: the suspension may have been applied between
-          // the check above and this write.
-          where: {
-            userId,
-            ...(status === 'ONLINE'
-              ? { status: { notIn: ['SUSPENDED_TEMPORARY', 'SUSPENDED_PERMANENT'] as any } }
-              : {}),
-          },
-          data: { status },
-        });
-
-        if (status === 'ONLINE' && updated.count === 0) {
-          socket.emit('driver:status:rejected', { status, reason: 'DRIVER_SUSPENDED' });
+        if (!(await isActiveUser())) {
+          emitDriverStatusRejected(userId, status, 'USER_INACTIVE');
           return;
         }
 
-        if (status === 'ONLINE' && onlineProfile?.currentLat != null && onlineProfile.currentLng != null) {
-          // Re-seed the GEO index from the last known position so matching
-          // sees the driver immediately, before the first fresh location
-          // emit (and even if the app was restarted in the background).
-          await redis.geoadd(
-            'drivers:locations',
-            onlineProfile.currentLng,
-            onlineProfile.currentLat,
-            userId,
-          );
+        const result = await setDriverStatus({ prisma, redis, userId, status });
+        if (!result.ok) {
+          emitDriverStatusRejected(userId, status, result.reason);
+          logger.warn({ userId, status, reason: result.reason }, 'Driver status change rejected');
+          return;
         }
 
         if (status === 'ONLINE') {
-          // The driver may have missed an offer while the app was frozen or
-          // disconnected: re-offer still-pending trips now that the socket is
-          // back. Fire-and-forget so a matching hiccup never blocks the
-          // status transition.
+          // Re-offer still-pending trips now that the socket is back.
           void requeuePendingTripsForDriver(prisma, redis, userId).catch((err) => {
             logger.warn({ userId, err: (err as Error).message }, 'Matching: requeue after reconnect failed');
           });
         }
 
-        if (status === 'OFFLINE') {
-          await redis.zrem('drivers:locations', userId);
-        }
-
-        socket.to('role:DISPATCHER').emit('driver:status', {
-          driverId: userId,
-          status,
-        });
-
+        emitDriverStatus(userId, status);
         logger.info({ userId, status }, 'Driver status changed');
       } catch (err) {
         logger.error({ userId, err: (err as Error).message }, 'driver:status failed');
@@ -369,14 +417,60 @@ export function setupSocketHandlers(io: SocketIOServer, prisma: PrismaClient, re
     });
 
     // --- Driver: accept a trip offer ---
-    // The matching worker is subscribed to trip:offer:{tripId}:{driverUserId} and
-    // resolves its offer promise when it receives 'accept' on that channel.
+    // Single-winner atomic accept (offer.service.ts): requires a live offer
+    // token, a free ONLINE driver and a CAS MATCHING→MATCHED on the trip.
     socket.on('trip:accept', async (data: { tripId?: string }) => {
       try {
         const tripId = data?.tripId;
-        if (!tripId || typeof tripId !== 'string') return;
-        const channel = `trip:offer:${tripId}:${userId}`;
-        await redis.publish(channel, 'accept');
+        if (!tripId || typeof tripId !== 'string') {
+          socket.emit('trip:error', { event: 'trip:accept', error: 'INVALID_PAYLOAD' });
+          return;
+        }
+        if ((socket.data.role ?? role) !== 'DRIVER' || !(await isActiveUser())) {
+          socket.emit('trip:error', { event: 'trip:accept', error: 'FORBIDDEN' });
+          return;
+        }
+        const driverProfileId = socket.data.driverProfileId as string | null;
+        if (!driverProfileId) {
+          socket.emit('trip:error', { event: 'trip:accept', error: 'FORBIDDEN' });
+          return;
+        }
+        const result = await acceptTripOffer({
+          prisma,
+          redis,
+          tripId,
+          driverUserId: userId,
+          driverProfileId,
+        });
+        if (!result.ok) {
+          socket.emit('trip:error', { event: 'trip:accept', error: result.reason });
+          return;
+        }
+        // Socket and REST share the same atomic claim. Wake the worker so it
+        // exits the current offer wait; its idempotent read sees this winner.
+        try {
+          await redis.publish(`trip:offer:${tripId}:${userId}`, 'accept');
+        } catch (err) {
+          logger.warn({ err, tripId, userId }, 'Worker wake after socket acceptance failed');
+        }
+        if (!result.alreadyAssigned) {
+          emitDriverStatus(userId, 'ON_TRIP');
+          emitTripStatus(tripId, 'MATCHED', { driverId: userId }, 'DRIVER');
+          emitMatchFound(tripId, result.trip.riderId, userId);
+          void notifyUser(prisma, result.trip.riderId, {
+            type: 'RIDE_MATCHED',
+            title: 'Driver found!',
+            body: `A driver is on the way to ${result.trip.pickupAddress}`,
+            data: { tripId, driverId: userId },
+          });
+          void notifyUser(prisma, userId, {
+            type: 'TRIP_ASSIGNED',
+            title: 'New trip assigned',
+            body: `Pickup: ${result.trip.pickupAddress}`,
+            data: { tripId },
+          });
+        }
+        socket.emit('trip:accept:ack', { tripId, status: 'MATCHED' });
         logger.info({ tripId, userId }, 'Driver accepted trip offer');
       } catch (err) {
         handleSocketError('trip:accept', err);
@@ -385,13 +479,20 @@ export function setupSocketHandlers(io: SocketIOServer, prisma: PrismaClient, re
 
     // --- Driver: decline a trip offer ---
     // Publishing 'decline' lets the worker move to the next driver immediately
-    // instead of waiting out the 30s offer timeout.
+    // instead of waiting out the 30s offer timeout. Only valid while the trip is
+    // MATCHING and the driver holds a live offer token.
     socket.on('trip:decline', async (data: { tripId?: string }) => {
       try {
         const tripId = data?.tripId;
         if (!tripId || typeof tripId !== 'string') return;
-        const channel = `trip:offer:${tripId}:${userId}`;
-        await redis.publish(channel, 'decline');
+        if ((socket.data.role ?? role) !== 'DRIVER' || !(await isActiveUser())) return;
+        const trip = await prisma.trip.findUnique({ where: { id: tripId }, select: { status: true } });
+        if (trip?.status !== 'MATCHING') return;
+        // Decline atomically revokes this candidate's token before waking the
+        // worker. A concurrent accept must win the same compare-and-delete.
+        const claimed = await claimOfferToken(redis, tripId, userId);
+        if (!claimed) return;
+        await redis.publish(`trip:offer:${tripId}:${userId}`, 'decline');
         logger.info({ tripId, userId }, 'Driver declined trip offer');
       } catch (err) {
         handleSocketError('trip:decline', err);
@@ -437,11 +538,14 @@ export function setupSocketHandlers(io: SocketIOServer, prisma: PrismaClient, re
       try {
         const { tripId, status } = data;
 
-        // Security (audit 2026-09-16 A1): previously ANY authenticated
-        // socket could set ANY trip to ANY status (bypassing PIN-start and
-        // payment). Now: driver-owned trips only, ARRIVED-only transitions.
+        // Guarded transition via the canonical state machine (no raw
+        // prisma.trip.update). IN_PROGRESS still requires the PIN REST route.
         if (role !== 'DRIVER' || !(SOCKET_ALLOWED_TRIP_STATUSES as readonly string[]).includes(status)) {
           logger.warn({ userId, role, tripId, status }, 'trip:status refused — role/status not permitted');
+          socket.emit('trip:error', { event: 'trip:status', error: 'FORBIDDEN' });
+          return;
+        }
+        if (!(await isActiveUser())) {
           socket.emit('trip:error', { event: 'trip:status', error: 'FORBIDDEN' });
           return;
         }
@@ -455,25 +559,23 @@ export function setupSocketHandlers(io: SocketIOServer, prisma: PrismaClient, re
           socket.emit('trip:error', { event: 'trip:status', error: 'FORBIDDEN' });
           return;
         }
-        if (status === 'ARRIVED' && trip.status !== 'MATCHED' && trip.status !== 'DRIVER_ARRIVING') {
-          logger.warn({ userId, tripId, current: trip.status }, 'trip:status refused — illegal ARRIVED transition');
-          socket.emit('trip:error', { event: 'trip:status', error: 'INVALID_STATE' });
+        const result = await transitionTrip({
+          prisma,
+          tripId,
+          from: [...SOCKET_ALLOWED_TRIP_STATUSES].flatMap((s) =>
+            s === 'ARRIVED' ? ['MATCHED', 'DRIVER_ARRIVING'] : [],
+          ),
+          to: status as 'ARRIVED',
+          data: { driverArrivedAt: new Date() },
+          actorRole: 'DRIVER',
+          actorId: userId,
+        });
+        if (!result.ok) {
+          socket.emit('trip:error', { event: 'trip:status', error: result.reason });
           return;
         }
 
-        // Update trip
-        await prisma.trip.update({
-          where: { id: tripId },
-          data: { status: status as 'ARRIVED', driverArrivedAt: new Date() },
-        });
-
-        // Notify all trip participants
-        io.to(`trip:${tripId}`).emit('trip:status', {
-          tripId,
-          status,
-          timestamp: new Date().toISOString(),
-        });
-
+        emitTripStatus(tripId, status, undefined, 'DRIVER');
         logger.info({ tripId, status, userId }, 'Trip status updated');
       } catch (err) {
         handleSocketError('trip:status', err);
@@ -485,6 +587,10 @@ export function setupSocketHandlers(io: SocketIOServer, prisma: PrismaClient, re
       try {
         const { tripId, content } = data;
         if (!content || content.length > 500) return;
+        if (!(await isActiveUser())) {
+          socket.emit('trip:error', { event: 'message:send', error: 'FORBIDDEN' });
+          return;
+        }
 
         // Store message
         const conversation = await prisma.conversation.findUnique({
@@ -597,10 +703,7 @@ export function setupSocketHandlers(io: SocketIOServer, prisma: PrismaClient, re
                 where: { userId },
                 data: { status: 'OFFLINE' },
               });
-              io.to('role:DISPATCHER').emit('driver:status', {
-                driverId: userId,
-                status: 'OFFLINE',
-              });
+              emitDriverStatus(userId, 'OFFLINE');
               logger.info({ userId }, 'Driver marked OFFLINE after disconnect grace period');
             } catch (err) {
               logger.error({ userId, err: (err as Error).message }, 'Deferred OFFLINE failed');

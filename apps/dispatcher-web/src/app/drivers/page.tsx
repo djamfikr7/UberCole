@@ -10,7 +10,7 @@ import { getSocket } from '@/lib/socket-client';
 interface DriverInfo {
   id: string;
   status: 'ONLINE' | 'OFFLINE' | 'BUSY' | 'ON_TRIP' | 'SUSPENDED_TEMPORARY' | 'SUSPENDED_PERMANENT';
-  user: { fullName: string; phone?: string };
+  user: { id?: string; fullName: string; phone?: string };
   vehicle?: { make: string; model: string; plate: string };
   currentLat?: number;
   currentLng?: number;
@@ -30,7 +30,7 @@ const STATUS_STYLES: Record<string, string> = {
 export default function DriversPage() {
   const [drivers, setDrivers] = useState<DriverInfo[]>([]);
   const [loading, setLoading] = useState(true);
-  const [filter, setFilter] = useState<'all' | 'ONLINE' | 'BUSY' | 'OFFLINE'>('all');
+  const [filter, setFilter] = useState<'all' | 'ONLINE' | 'BUSY' | 'ON_TRIP' | 'OFFLINE'>('all');
   const [search, setSearch] = useState('');
 
   const fetchDrivers = useCallback(async (): Promise<boolean> => {
@@ -55,8 +55,14 @@ export default function DriversPage() {
     void tick();
 
     const socket = getSocket();
+    // Backend emits driver:status with driverId = user.id, not DriverProfile.id.
+    // Fall back to d.id for older/other emitters.
     const onStatus = (data: { driverId: string; status: string }) => {
-      setDrivers(prev => prev.map(d => d.id === data.driverId ? { ...d, status: data.status as DriverInfo['status'] } : d));
+      setDrivers(prev => prev.map(d =>
+        (d.user?.id ? d.user.id === data.driverId : false) || d.id === data.driverId
+          ? { ...d, status: data.status as DriverInfo['status'] }
+          : d,
+      ));
     };
     socket.on('driver:status', onStatus);
 
@@ -71,7 +77,7 @@ export default function DriversPage() {
 
   const counts = {
     online: drivers.filter(d => d.status === 'ONLINE').length,
-    busy: drivers.filter(d => d.status === 'BUSY').length,
+    busy: drivers.filter(d => d.status === 'BUSY' || d.status === 'ON_TRIP').length,
     offline: drivers.filter(d => d.status === 'OFFLINE').length,
   };
 
@@ -83,7 +89,7 @@ export default function DriversPage() {
         <h1 className="text-2xl font-bold">Driver Fleet</h1>
         <div className="flex gap-4 mt-2 text-sm">
           <span className="text-secondary dark:text-secondary">{counts.online} Online</span>
-          <span className="text-yellow-600 dark:text-yellow-400">{counts.busy} Busy</span>
+          <span className="text-yellow-600 dark:text-yellow-400">{counts.busy} Busy / On trip</span>
           <span className="text-text-tertiary">{counts.offline} Offline</span>
         </div>
       </header>
@@ -95,10 +101,10 @@ export default function DriversPage() {
           value={search}
           onChange={e => setSearch(e.target.value)}
         />
-        {(['all', 'ONLINE', 'BUSY', 'OFFLINE'] as const).map(f => (
+        {(['all', 'ONLINE', 'BUSY', 'ON_TRIP', 'OFFLINE'] as const).map(f => (
           <button key={f} onClick={() => setFilter(f)}
             className={`px-3 py-2 rounded text-sm ${filter === f ? 'bg-primary text-primary-foreground' : 'bg-surface-card text-text-secondary'}`}>
-            {f === 'all' ? 'All' : f.charAt(0) + f.slice(1).toLowerCase()}
+            {f === 'all' ? 'All' : f === 'ON_TRIP' ? 'On trip' : f.charAt(0) + f.slice(1).toLowerCase()}
           </button>
         ))}
       </div>

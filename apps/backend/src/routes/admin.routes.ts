@@ -11,6 +11,8 @@ import { ACTIVE_TRIP_STATUSES, activeSince } from '../services/trip-status.js';
 import { LedgerDirection, postWalletMovement } from '../services/ledger.service.js';
 import { AppError } from '../utils/app-error.js';
 
+const REQUIRED_DRIVER_DOCUMENT_TYPES = ['DRIVERS_LICENSE', 'VEHICLE_INSURANCE', 'VEHICLE_REGISTRATION', 'PROFILE_PHOTO', 'VEHICLE_PHOTO'] as const;
+
 const approveDriverSchema = z.object({
   approved: z.boolean(),
   rejectionReason: z.string().max(500).optional(),
@@ -246,16 +248,74 @@ export const adminRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
     const parseResult = approveDriverSchema.safeParse(request.body);
     if (!parseResult.success) return reply.status(400).send({ error: 'VALIDATION_ERROR' });
 
-    const driver = await prisma.driverProfile.update({ where: { id }, data: { vehicles: { updateMany: { where: { status: 'PENDING' }, data: { status: parseResult.data.approved ? 'ACTIVE' : 'REJECTED' } } } } });
+    const result = await prisma.$transaction(async (tx) => {
+      const profile = await tx.driverProfile.findUnique({
+        where: { id },
+        select: {
+          id: true,
+          documents: { select: { type: true, status: true } },
+          vehicles: { select: { status: true } },
+        },
+      });
+      if (!profile) return { ok: false as const, reason: 'NOT_FOUND' as const };
 
-    // Update all pending documents
-    await prisma.driverDocument.updateMany({
-      where: { driverId: id, status: 'PENDING' },
-      data: { status: parseResult.data.approved ? 'APPROVED' : 'REJECTED', reviewedBy: (request.user as any).userId, reviewedAt: new Date(), rejectionReason: parseResult.data.rejectionReason },
-    });
+      if (parseResult.data.approved) {
+        const submittedTypes = new Set(
+          profile.documents
+            .filter((document) => document.status === 'PENDING' || document.status === 'APPROVED')
+            .map((document) => document.type),
+        );
+        const missingDocuments = REQUIRED_DRIVER_DOCUMENT_TYPES.filter((type) => !submittedTypes.has(type));
+        const hasVehicle = profile.vehicles.some((vehicle) => vehicle.status === 'PENDING' || vehicle.status === 'ACTIVE');
+        if (missingDocuments.length > 0 || !hasVehicle) {
+          return { ok: false as const, reason: 'INELIGIBLE' as const, missingDocuments, hasVehicle };
+        }
+      }
 
-    await prisma.auditLog.create({ data: { adminId: (request.user as any).userId, action: parseResult.data.approved ? 'APPROVE_DRIVER' : 'REJECT_DRIVER', resource: 'DriverProfile', resourceId: id, changes: { rejectionReason: parseResult.data.rejectionReason } } });
-    return reply.send({ driver });
+      const driver = await tx.driverProfile.update({
+        where: { id },
+        data: {
+          vehicles: {
+            updateMany: {
+              where: { status: 'PENDING' },
+              data: { status: parseResult.data.approved ? 'ACTIVE' : 'REJECTED' },
+            },
+          },
+        },
+      });
+      await tx.driverDocument.updateMany({
+        where: { driverId: id, status: 'PENDING' },
+        data: {
+          status: parseResult.data.approved ? 'APPROVED' : 'REJECTED',
+          reviewedBy: (request.user as any).userId,
+          reviewedAt: new Date(),
+          rejectionReason: parseResult.data.rejectionReason,
+        },
+      });
+      await tx.auditLog.create({
+        data: {
+          adminId: (request.user as any).userId,
+          action: parseResult.data.approved ? 'APPROVE_DRIVER' : 'REJECT_DRIVER',
+          resource: 'DriverProfile',
+          resourceId: id,
+          changes: { rejectionReason: parseResult.data.rejectionReason },
+        },
+      });
+      return { ok: true as const, driver };
+    }, { isolationLevel: 'Serializable' });
+
+    if (!result.ok && result.reason === 'NOT_FOUND') {
+      return reply.status(404).send({ error: 'DRIVER_NOT_FOUND' });
+    }
+    if (!result.ok && result.reason === 'INELIGIBLE') {
+      return reply.status(422).send({
+        error: 'DRIVER_APPROVAL_REQUIREMENTS_NOT_MET',
+        missingDocuments: result.missingDocuments,
+        hasVehicle: result.hasVehicle,
+      });
+    }
+    if (!result.ok) return reply.status(409).send({ error: 'DRIVER_APPROVAL_CONFLICT' });
+    return reply.send({ driver: result.driver });
   });
 
   // GET /admin/stats — dashboard KPIs

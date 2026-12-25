@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
 import { useRouter } from 'next/navigation';
 import { getSocket } from '@/lib/socket-client';
@@ -57,6 +57,7 @@ export default function DispatchDashboard() {
   // backend emits driver:location with driverId = user.id.
   const [driverPositions, setDriverPositions] = useState<Record<string, { lat: number; lng: number }>>({});
   const [authorized, setAuthorized] = useState(false);
+  const tripRoomsRef = useRef<Set<string>>(new Set());
 
   // Server-side role enforcement: middleware only checks cookie presence.
   useEffect(() => {
@@ -86,7 +87,8 @@ export default function DispatchDashboard() {
     try {
       // Backend default limit is 20 — request 100 so trips 21+ are not hidden.
       const res = await api.get<{ trips: ActiveTrip[] }>('/api/v1/trips?status=active&limit=100');
-      setTrips(res.trips ?? []);
+      const list = res.trips ?? [];
+      setTrips(list);
       return true;
     } catch {
       /* keep the last known list on transient errors */
@@ -121,14 +123,37 @@ export default function DispatchDashboard() {
     void tick();
 
     const socket = getSocket();
-    socket.on('trip:status', (data: { tripId: string; status: string }) => {
+    const onTripStatus = (data: { tripId: string; status: string }) => {
+      if (!data?.tripId || !data.status) return;
+      if (!TERMINAL.includes(data.status) && !tripRoomsRef.current.has(data.tripId)) {
+        // A newly created ride may be assigned before this console has joined
+        // its room. The active-trip API is the recovery source for that gap.
+        void fetchActiveTrips();
+        return;
+      }
       setTrips((prev) => {
         if (TERMINAL.includes(data.status)) {
           return prev.filter((r) => r.id !== data.tripId);
         }
         return prev.map((r) => (r.id === data.tripId ? { ...r, status: data.status } : r));
       });
-    });
+    };
+
+    const onMatchFound = () => { void fetchActiveTrips(); };
+    const onMatchFailed = (data: { tripId?: string }) => {
+      if (data?.tripId) setTrips((prev) => prev.filter((trip) => trip.id !== data.tripId));
+      void fetchActiveTrips();
+    };
+    const onConnect = () => {
+      // Socket.IO rooms are cleared on disconnect, so restore subscriptions
+      // from the latest API-backed active-trip set after every reconnect.
+      for (const tripId of tripRoomsRef.current) socket.emit('trip:join', tripId);
+    };
+    socket.on('trip:status', onTripStatus);
+    socket.on('match:found', onMatchFound);
+    socket.on('match:failed', onMatchFailed);
+    socket.on('connect', onConnect);
+    if (socket.connected) onConnect();
 
     const onDriverLocation = (data: { driverId?: string; lat?: number; lng?: number }) => {
       if (!data?.driverId || typeof data.lat !== 'number' || typeof data.lng !== 'number') return;
@@ -141,10 +166,38 @@ export default function DispatchDashboard() {
 
     return () => {
       if (timer) clearTimeout(timer);
-      socket.off('trip:status');
+      socket.off('trip:status', onTripStatus);
+      socket.off('match:found', onMatchFound);
+      socket.off('match:failed', onMatchFailed);
+      socket.off('connect', onConnect);
       socket.off('driver:location', onDriverLocation);
     };
   }, [authorized, fetchActiveTrips, fetchMetrics]);
+
+  // Dispatcher sockets can join authorized trip rooms. Join current active
+  // rides as the API snapshot changes and leave terminal/removed rides.
+  useEffect(() => {
+    if (!authorized) return;
+    const socket = getSocket();
+    const desired = new Set(trips.map((trip) => trip.id));
+    if (socket.connected) {
+      for (const tripId of tripRoomsRef.current) {
+        if (!desired.has(tripId)) socket.emit('trip:leave', tripId);
+      }
+      for (const tripId of desired) {
+        if (!tripRoomsRef.current.has(tripId)) socket.emit('trip:join', tripId);
+      }
+    }
+    tripRoomsRef.current = desired;
+  }, [authorized, trips]);
+
+  useEffect(() => () => {
+    const socket = getSocket();
+    if (socket.connected) {
+      for (const tripId of tripRoomsRef.current) socket.emit('trip:leave', tripId);
+    }
+    tripRoomsRef.current.clear();
+  }, []);
 
   if (!authorized) {
     return <div className="flex h-screen items-center justify-center text-text-tertiary">Verifying session…</div>;

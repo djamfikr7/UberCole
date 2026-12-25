@@ -20,6 +20,9 @@
  *   run-all               -> triggers everything in sequence
  *   reset                 -> cancel all active trips/orders
  *
+ * OFFLINE STAGING ONLY: never writes directly to Postgres; all trip state
+ * changes go through the server-authoritative HTTP transition endpoints.
+ *
  * GET /status -> JSON snapshot of all personas + active trips/orders
  *
  * Usage:
@@ -29,7 +32,6 @@
  */
 const fs = require('fs');
 const http = require('http');
-const { execFile } = require('child_process');
 const { io } = require('socket.io-client');
 
 // ─── Load tokens ─────────────────────────────────────────────────────────────
@@ -113,20 +115,25 @@ async function api(method, url, token, body) {
   catch { return { ok: r.ok, status: r.status, data: text }; }
 }
 
-// ─── Postgres helper (for trip phase advance) ────────────────────────────────
-function psql(sql) {
-  return new Promise((resolve, reject) => {
-    execFile('psql', [
-      '-h', 'localhost', '-p', '5433', '-U', 'ubercole', '-d', 'ubercole_staging', '-tAc', sql,
-    ], { env: { ...process.env, PGPASSWORD: 'ubercole_stg_pw' } }, (err, stdout) => {
-      if (err) reject(err); else resolve(stdout.trim());
-    });
-  });
-}
-async function advanceTrip(tripId, status) {
-  const safe = String(status).replace(/[^A-Z_]/g, '');
-  const safeId = String(tripId).replace(/[^a-zA-Z0-9_-]/g, '');
-  await psql(`UPDATE "Trip" SET status = '${safe}' WHERE id = '${safeId}'`);
+// ─── Trip transitions ────────────────────────────────────────────────────────
+// OFFLINE STAGING ONLY: never write raw `UPDATE "Trip" SET status` — all
+// transitions go through the HTTP endpoints so server CAS guards, TripEvent
+// logging, demand cleanup, and realtime fan-out always run.
+const TERMINAL_TRIP_STATUSES = new Set([
+  'COMPLETED', 'CANCELLED_BY_RIDER', 'CANCELLED_BY_DRIVER', 'CANCELLED_BY_SYSTEM', 'NO_DRIVER_FOUND',
+]);
+
+async function cancelActiveRiderTrips(reason = 'orchestrator-reset') {
+  const res = await api('GET', '/api/v1/trips?status=active&limit=100', RIDER);
+  const trips = Array.isArray(res.data?.trips) ? res.data.trips : [];
+  let cancelled = 0;
+  for (const trip of trips) {
+    if (TERMINAL_TRIP_STATUSES.has(trip.status)) continue;
+    // /cancel is role-aware; ARRIVED/IN_PROGRESS are cancellable by system/dispatcher.
+    const r = await api('POST', `/api/v1/trips/${trip.id}/cancel`, RIDER, { reason });
+    if (r.ok) cancelled++;
+  }
+  return cancelled;
 }
 
 // ─── Driver roaming ──────────────────────────────────────────────────────────
@@ -266,9 +273,9 @@ const platformState = {
 async function actionTriggerRide(opts = {}) {
   const vtype = opts.vehicleType || 'ECONOMY';
   const payment = opts.paymentMethod || 'CASH';
-  // Cancel any active rider trip first
+  // Cancel any active rider trip first via the server-authoritative endpoint.
   try {
-    await psql(`UPDATE "Trip" SET status = 'CANCELLED_BY_RIDER', "cancelledAt" = NOW() WHERE "riderId" = (SELECT id FROM "User" WHERE email = 'rider@ubercole.test') AND status IN ('REQUESTED','MATCHING','MATCHED','DRIVER_ARRIVING','ARRIVED','IN_PROGRESS')`);
+    await cancelActiveRiderTrips('orchestrator-new-ride');
   } catch {}
   const body = {
     pickupAddress: opts.pickupAddress || 'Didouche Mourad, Algiers',
@@ -402,7 +409,7 @@ async function actionSimulateDay() {
 
 async function actionReset() {
   try {
-    await psql(`UPDATE "Trip" SET status = 'CANCELLED_BY_RIDER', "cancelledAt" = NOW() WHERE "riderId" = (SELECT id FROM "User" WHERE email = 'rider@ubercole.test') AND status IN ('REQUESTED','MATCHING','MATCHED','DRIVER_ARRIVING','ARRIVED','IN_PROGRESS')`);
+    await cancelActiveRiderTrips('orchestrator-reset');
     log('RESET', 'cancelled all active rider trips');
   } catch (e) { log('RESET', e.message); }
   platformState.activeTripId = null;

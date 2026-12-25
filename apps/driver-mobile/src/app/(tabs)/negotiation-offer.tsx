@@ -2,13 +2,13 @@
  * negotiation-offer.tsx — Driver screen for inDrive-style fare offers.
  *
  * Shows the incoming negotiation:offer payload (from the socket store) with
- * Accept (offered amount) / Counter (own price) actions. When the rider picks
- * this driver, `negotiation:chosen` sets chosenTripId and the driver can jump
- * to the active trip screen.
+ * Accept (offered amount) / Counter (own price) / Decline actions. When the
+ * rider picks this driver, `negotiation:chosen` sets chosenTripId and the
+ * driver can jump to the active trip screen.
  */
 
+import { useEffect, useState } from 'react';
 import { useRouter } from 'expo-router';
-import { useState } from 'react';
 import { ActivityIndicator, ScrollView, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useI18n } from '@ubercole/shared';
@@ -17,10 +17,27 @@ import { useDriverStore } from '../../store/driver-store';
 export default function NegotiationOfferScreen() {
   const { t } = useI18n();
   const router = useRouter();
-  const { negotiationOffer, chosenTripId, respondToNegotiation } = useDriverStore();
+  const negotiationOffer = useDriverStore((s) => s.negotiationOffer);
+  const chosenTripId = useDriverStore((s) => s.chosenTripId);
+  const respondToNegotiation = useDriverStore((s) => s.respondToNegotiation);
+  const declineNegotiation = useDriverStore((s) => s.declineNegotiation);
+  const serverStatusOverride = useDriverStore((s) => s.serverStatusOverride);
   const [counterAmount, setCounterAmount] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // F14: when the chosen trip completes/cancels, clear chosenTripId so no
+  // zombie "You were chosen" card remains on the negotiation screen.
+  useEffect(() => {
+    const status = serverStatusOverride?.status;
+    if (
+      chosenTripId &&
+      status &&
+      (status === 'COMPLETED' || status.startsWith('CANCELLED_'))
+    ) {
+      useDriverStore.setState({ chosenTripId: null, negotiationOffer: null });
+    }
+  }, [chosenTripId, serverStatusOverride]);
 
   // Rider picked this driver → trip already exists in MATCHED state
   if (chosenTripId) {
@@ -64,8 +81,13 @@ export default function NegotiationOfferScreen() {
   const handleAccept = async () => {
     setBusy(true);
     setError(null);
-    await respondToNegotiation(negotiationOffer.offerId, 'ACCEPT');
-    setBusy(false);
+    try {
+      await respondToNegotiation(negotiationOffer.offerId, 'ACCEPT');
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not accept offer');
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleCounter = async () => {
@@ -80,8 +102,19 @@ export default function NegotiationOfferScreen() {
     }
     setBusy(true);
     setError(null);
-    await respondToNegotiation(negotiationOffer.offerId, 'COUNTER', amount);
-    setBusy(false);
+    try {
+      await respondToNegotiation(negotiationOffer.offerId, 'COUNTER', amount);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not send counter-offer');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDecline = () => {
+    declineNegotiation();
+    setCounterAmount('');
+    setError(null);
   };
 
   return (
@@ -151,6 +184,14 @@ export default function NegotiationOfferScreen() {
             <Text className="text-button text-brand-secondary">{t('driver.counter')}</Text>
           </TouchableOpacity>
         </View>
+
+        <TouchableOpacity
+          className="rounded-lg py-md items-center mt-md bg-brand-danger/10"
+          onPress={handleDecline}
+          disabled={busy}
+        >
+          <Text className="text-button text-brand-danger">Decline</Text>
+        </TouchableOpacity>
       </View>
     </ScrollView>
   );

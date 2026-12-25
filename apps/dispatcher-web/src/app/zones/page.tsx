@@ -19,7 +19,7 @@ export default function ZonesPage() {
   const [zones, setZones] = useState<Zone[]>([]);
   const [loading, setLoading] = useState(true);
   const [showForm, setShowForm] = useState(false);
-  const [form, setForm] = useState({ name: '', multiplier: 1.5, zoneGeo: '{"type":"Polygon","coordinates":[[[3.04,36.74],[3.08,36.74],[3.08,36.77],[3.04,36.77],[3.04,36.74]]]}' });
+  const [form, setForm] = useState({ name: '', multiplier: 1.5, zoneGeo: '' });
   const [saving, setSaving] = useState(false);
 
   const fetchZones = useCallback(async () => {
@@ -34,12 +34,12 @@ export default function ZonesPage() {
   useEffect(() => { fetchZones(); }, [fetchZones]);
 
   const create = async () => {
-    if (!form.name.trim()) return;
+    if (!form.name.trim() || !form.zoneGeo.trim()) return;
     setSaving(true);
     try {
       await api.post('/api/v1/dispatch/zones', { name: form.name, zoneGeo: form.zoneGeo, multiplier: form.multiplier, isActive: true });
       setShowForm(false);
-      setForm({ name: '', multiplier: 1.5, zoneGeo: form.zoneGeo });
+      setForm({ name: '', multiplier: 1.5, zoneGeo: '' });
       fetchZones();
     } catch { /* */ } finally {
       setSaving(false);
@@ -83,11 +83,11 @@ export default function ZonesPage() {
               <input className="w-full" type="range" min="1.0" max="5.0" step="0.1" value={form.multiplier} onChange={e => setForm({ ...form, multiplier: +e.target.value })} />
             </div>
             <div>
-              <label className="block text-xs text-text-tertiary mb-1">GeoJSON polygon</label>
-              <input className="w-full bg-surface-input border border-border rounded-lg px-3 py-2 text-xs text-text-primary font-mono placeholder-text-tertiary focus:border-primary focus:outline-none" value={form.zoneGeo} onChange={e => setForm({ ...form, zoneGeo: e.target.value })} />
+              <label className="block text-xs text-text-tertiary mb-1">GeoJSON polygon (required)</label>
+              <textarea className="w-full bg-surface-input border border-border rounded-lg px-3 py-2 text-xs text-text-primary font-mono placeholder-text-tertiary focus:border-primary focus:outline-none" rows={3} placeholder='{"type":"Polygon","coordinates":[[[lng,lat],...]]}' value={form.zoneGeo} onChange={e => setForm({ ...form, zoneGeo: e.target.value })} />
             </div>
           </div>
-          <button onClick={create} disabled={saving} className="mt-4 px-6 py-2 bg-secondary text-secondary-foreground rounded-lg text-sm font-medium hover:bg-secondary disabled:opacity-50 transition-colors">
+          <button onClick={create} disabled={saving || !form.name.trim() || !form.zoneGeo.trim()} className="mt-4 px-6 py-2 bg-secondary text-secondary-foreground rounded-lg text-sm font-medium hover:bg-secondary disabled:opacity-50 transition-colors">
             {saving ? 'Saving...' : 'Save Zone'}
           </button>
         </div>

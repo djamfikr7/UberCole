@@ -46,11 +46,20 @@ interface PendingDriver {
 
 function statusVariant(s: string): 'success' | 'info' | 'danger' | 'warning' | 'neutral' {
   if (s === 'ONLINE') return 'success';
-  if (s === 'ON_TRIP') return 'info';
+  if (s === 'ON_TRIP' || s === 'BUSY') return 'info';
   if (s.startsWith('SUSPENDED')) return 'danger';
-  if (s === 'PENDING') return 'warning';
   return 'neutral';
 }
+
+// Required onboarding documents for a standard driver. INTERCITY_PERMIT is
+// required only when publishing an intercity SharedRoute (ADR-0018), not here.
+const REQUIRED_DOCUMENT_TYPES = [
+  'DRIVERS_LICENSE',
+  'VEHICLE_INSURANCE',
+  'VEHICLE_REGISTRATION',
+  'PROFILE_PHOTO',
+  'VEHICLE_PHOTO',
+] as const;
 
 export default function DriversPage() {
   const [tab, setTab] = useState<Tab>('all');
@@ -203,8 +212,18 @@ function PendingTab() {
   return (
     <div className="space-y-4">
       {drivers.map((driver) => {
-        const hasAllDocs = driver.documents.length > 0;
-        const hasVehicle = driver.vehicles.length > 0;
+        // The pending queue is the review surface: the approve endpoint
+        // attests pending documents and activates pending vehicles. Require
+        // every document type to be submitted, not already pre-approved.
+        const submittedDocTypes = new Set(
+          driver.documents
+            .filter((d) => d.status === 'PENDING' || d.status === 'APPROVED')
+            .map((d) => d.type),
+        );
+        const missingDocs = REQUIRED_DOCUMENT_TYPES.filter((t) => !submittedDocTypes.has(t));
+        const hasAllDocs = missingDocs.length === 0;
+        // The admin approval endpoint promotes PENDING vehicles to ACTIVE.
+        const hasVehicle = driver.vehicles.some((v) => v.status === 'PENDING' || v.status === 'ACTIVE');
         return (
           <Card key={driver.id} className="p-4">
             <header className="flex items-center justify-between">
@@ -241,6 +260,16 @@ function PendingTab() {
             </section>
 
             <footer className="mt-4 flex justify-end gap-2 border-t border-border pt-3 dark:border-border">
+              {missingDocs.length > 0 && (
+                <p className="mr-auto self-center text-xs text-muted-foreground" role="status">
+                  Missing required documents: {missingDocs.join(', ')}
+                </p>
+              )}
+              {!hasVehicle && (
+                <p className="mr-auto self-center text-xs text-muted-foreground" role="status">
+                  Add a pending or active vehicle before approval.
+                </p>
+              )}
               <Button size="sm" variant="outline" onClick={() => approve.mutate({ id: driver.id, approved: false, reason: 'Documents insufficient' })} disabled={approve.isPending}>
                 Reject
               </Button>
@@ -248,7 +277,13 @@ function PendingTab() {
                 size="sm"
                 onClick={() => approve.mutate({ id: driver.id, approved: true })}
                 disabled={approve.isPending || !hasAllDocs || !hasVehicle}
-                title={!hasAllDocs ? 'No documents uploaded' : !hasVehicle ? 'No vehicle' : 'Approve'}
+                title={
+                  missingDocs.length > 0
+                    ? `Required documents not submitted: ${missingDocs.join(', ')}`
+                    : !hasVehicle
+                      ? 'No pending or active vehicle'
+                      : 'Approve'
+                }
               >
                 Approve
               </Button>

@@ -71,3 +71,27 @@ export function locationUnavailableMessage(status: RiderLocationState['status'])
   if (status === 'error') return 'Position introuvable — vérifiez votre GPS.';
   return 'Localisation en cours…';
 }
+
+/**
+ * One-shot live GPS fix for actions that must report the rider's *current*
+ * position (SOS), rather than a cached pickup or last-known pin.
+ * Returns null when permission is denied or no fix can be obtained.
+ */
+export async function getCurrentPositionAsync(): Promise<RiderCoords | null> {
+  try {
+    const perm = await Location.getForegroundPermissionsAsync();
+    const granted =
+      perm.status === 'granted' ||
+      (await Location.requestForegroundPermissionsAsync()).status === 'granted';
+    if (!granted) return null;
+    const pos = await Location.getCurrentPositionAsync({
+      accuracy: Location.Accuracy.Balanced,
+    });
+    const lat = pos?.coords?.latitude;
+    const lng = pos?.coords?.longitude;
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+    return { latitude: lat!, longitude: lng! };
+  } catch {
+    return null;
+  }
+}

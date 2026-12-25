@@ -153,9 +153,13 @@ export default function IncomingRequestScreen() {
       ? `${(distanceMeters / 1000).toFixed(1)} km`
       : undefined;
 
-  const handleAccept = () => {
-    if (acceptOffer()) router.replace('/(tabs)/active-trip');
-    else Alert.alert(t('driver.offerExpired', 'Offer expired'), 'This ride request has expired.');
+  const handleAccept = async () => {
+    try {
+      if (await acceptOffer()) router.replace('/(tabs)/active-trip');
+      else Alert.alert(t('driver.offerExpired', 'Offer expired'), 'This ride request has expired.');
+    } catch {
+      Alert.alert('Unable to accept ride', 'The ride could not be accepted. Please try again while the offer is still available.');
+    }
   };
 
   return (

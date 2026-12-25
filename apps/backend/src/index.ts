@@ -320,7 +320,7 @@ async function startServer() {
     startSharedRidesWorker(prisma);
 
     // --- Stale-state reaper (10-min tick): auto-cancel abandoned trips/deliveries ---
-    startStaleStateWorker(prisma);
+    startStaleStateWorker(prisma, redis);
 
     // --- Scheduled maintenance: auto-lift expired temporary suspensions ---
     // BusinessRules: "expired temporary suspensions are lifted automatically (cron)".
@@ -340,7 +340,8 @@ async function startServer() {
     // --- Driver GEO ↔ DB status reconciliation (30s tick) ---
     // Ensures ONLINE drivers with a known last position are always in the
     // matching GEO index, even after a restart or a missed socket transition.
-    geoReconcilerTimer = startDriverGeoReconciler(prisma, redis);  } else {
+    geoReconcilerTimer = startDriverGeoReconciler(prisma, redis);
+  } else {
     fastify.log.info('⚙️ Workers run in a separate process (WORKERS_INLINE=false)');
   }
 

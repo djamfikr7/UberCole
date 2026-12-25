@@ -134,16 +134,11 @@ Errors follow [[../../APIStandards#error-format]].
 
 ## State Machine
 
-```
-REQUESTED ──→ MATCHING ──→ MATCHED ──→ DRIVER_ARRIVING ──→ ARRIVED ──→ IN_PROGRESS ──→ COMPLETED
-    │             │            │
-    └──→ CANCELLED_BY_RIDER   └──→ CANCELLED_BY_DRIVER
-                    │
-         MATCHING ──→ NO_DRIVER_FOUND
-                    ──→ CANCELLED_BY_SYSTEM
-```
+The cross-component lifecycle, command ownership, API/socket flow, payment sub-state, and implementation gaps are formalized in [Ride state flow contract](../../docs/integration/16-ride-state-flow-contract.md).
 
-Terminal states: `COMPLETED`, `CANCELLED_BY_RIDER`, `CANCELLED_BY_DRIVER`, `CANCELLED_BY_SYSTEM`, `NO_DRIVER_FOUND`
+Current production create paths write immediate trips as `MATCHING` and future rides as `SCHEDULED`; they do not write `REQUESTED`. `SCHEDULED` moves to `MATCHING` when its delayed worker runs. A normal matched ride may go directly from `MATCHED` to `ARRIVED`; `DRIVER_ARRIVING` currently has no normal production writer. `NO_DRIVER_FOUND` is treated as terminal by rider clients and must not be silently revived by an operator assignment.
+
+Terminal states: `COMPLETED`, `CANCELLED_BY_RIDER`, `CANCELLED_BY_DRIVER`, `CANCELLED_BY_SYSTEM`, `NO_DRIVER_FOUND`.
 
 ## Error Cases
 
@@ -218,6 +213,7 @@ See [[../../RiskRegister]] — entity-specific risks documented inline.
 
 ## Related
 
+- [[../../docs/integration/16-ride-state-flow-contract]]
 - [[../../Architecture]]
 - [[../../APIStandards]]
 - [[../../BusinessRules]]

@@ -1,14 +1,14 @@
 /**
  * UberCole Matching Worker — BullMQ worker that finds drivers for trips
- * 
+ *
  * Algorithm (simplified MVP):
  * 1. Get trip from queue
- * 2. Query Redis GEO set for drivers within 5km of pickup
- * 3. Filter by vehicle class + driver status = ONLINE
- * 4. Offer to closest driver via Socket.IO
+ * 2. Query Redis GEO set for drivers within 5/10/20km of pickup
+ * 3. Filter by vehicle class + driver status = ONLINE + free driver
+ * 4. Issue a 30s ACTIVE offer token in Redis, THEN offer to closest driver via Socket.IO
  * 5. Wait 30s for accept
- * 6. If no accept, try next closest driver
- * 7. After 5 attempts → NO_DRIVER_FOUND
+ * 6. Atomic single-winner accept via acceptTripOffer (token + DB CAS)
+ * 7. If no accept, try next closest driver; after 5 attempts → NO_DRIVER_FOUND
  */
 
 import { Worker, Job } from 'bullmq';
@@ -18,6 +18,9 @@ import { Server as SocketIOServer } from 'socket.io';
 import { logger } from '../utils/logger.js';
 import { notifyUser } from '../services/notification.service.js';
 import { removeDemand, registerDemand } from '../services/surge.service.js';
+import { acceptTripOffer, consumeOfferToken, issueOfferToken } from '../services/offer.service.js';
+import { DRIVER_ASSIGNED_TRIP_STATUSES, transitionTrip } from '../services/trip-state-machine.js';
+import { emitDriverStatus, emitMatchFound, emitTripStatus } from '../realtime/socket.handlers.js';
 
 const MAX_DRIVER_ATTEMPTS = 5;
 const OFFER_TIMEOUT_MS = 30_000;
@@ -45,16 +48,25 @@ export function startMatchingWorker(io: SocketIOServer, prisma: PrismaClient, re
       const dueTrip = await prisma.trip.findUnique({ where: { id: tripId }, select: { status: true, riderId: true, pickupLat: true, pickupLng: true } });
       if (!dueTrip || (dueTrip.status !== 'SCHEDULED' && dueTrip.status !== 'MATCHING')) {
         logger.info({ tripId, status: dueTrip?.status ?? 'MISSING' }, 'Matching: trip no longer matchable, skipping');
+        await removeDemand(redis, tripId);
         return;
       }
       if (dueTrip.status === 'SCHEDULED') {
-        const flipped = await prisma.trip.updateMany({ where: { id: tripId, status: 'SCHEDULED' }, data: { status: 'MATCHING' } });
-        if (flipped.count === 0) {
+        const flipped = await transitionTrip({
+          prisma,
+          tripId,
+          from: ['SCHEDULED'],
+          to: 'MATCHING',
+          actorRole: 'SYSTEM',
+          reason: 'SCHEDULED_MATCH_WINDOW_OPENED',
+        });
+        if (!flipped.ok) {
           logger.info({ tripId }, 'Matching: trip flip race lost, skipping');
+          await removeDemand(redis, tripId);
           return;
         }
         void registerDemand(redis, tripId, dueTrip.pickupLat, dueTrip.pickupLng);
-        io.to(`user:${dueTrip.riderId}`).emit('trip:status', { tripId, status: 'MATCHING' });
+        emitTripStatus(tripId, 'MATCHING', undefined, 'SYSTEM');
         void notifyUser(prisma, dueTrip.riderId, {
           type: 'RIDE_MATCHING_STARTED',
           title: 'Finding your driver',
@@ -98,6 +110,8 @@ export function startMatchingWorker(io: SocketIOServer, prisma: PrismaClient, re
               userId: { in: candidateDriverIds },
               status: 'ONLINE',
               activeVehicle: { type: vehicleType as any, status: 'ACTIVE' },
+              // S08: never offer to a driver who already has an active trip.
+              driverTrips: { none: { status: { in: [...DRIVER_ASSIGNED_TRIP_STATUSES] } } },
             },
             select: { userId: true, id: true },
             take: MAX_DRIVER_ATTEMPTS,
@@ -158,44 +172,73 @@ export function startMatchingWorker(io: SocketIOServer, prisma: PrismaClient, re
 
       // Try each driver sequentially
       for (const driver of eligibleDrivers) {
+        const currentTrip = await prisma.trip.findUnique({ where: { id: tripId }, select: { status: true } });
+        if (currentTrip?.status !== 'MATCHING') {
+          await removeDemand(redis, tripId);
+          return;
+        }
         const accepted = await offerTripToDriver(io, redis, tripId, driver.userId, OFFER_TIMEOUT_MS, tripDetails);
         if (accepted) {
-          // Atomic conditional update: only the first accept can claim a
-          // still-MATCHING trip, so a second concurrent accept cannot overwrite
-          // an already matched trip.
-          const assignment = await prisma.trip.updateMany({
-            where: { id: tripId, status: 'MATCHING' },
-            data: { status: 'MATCHED', driverId: driver.id, matchedAt: new Date() },
+          // Atomic single-winner acceptance: offer token + DB CAS.
+          const result = await acceptTripOffer({
+            prisma,
+            redis,
+            tripId,
+            driverUserId: driver.userId,
+            driverProfileId: driver.id,
           });
-          if (assignment.count !== 1) {
-            logger.info({ tripId, driverId: driver.userId }, 'Matching: assignment lost race, skipping emit');
+
+          if (!result.ok) {
+            if (result.reason === 'DRIVER_BUSY' || result.reason === 'NO_ACTIVE_OFFER') {
+              io.to(`user:${driver.userId}`).emit('trip:error', {
+                event: 'trip:accept',
+                error: 'OFFER_LOST',
+              });
+              // Driver became busy/suspended: clean up their token and try the next candidate.
+              await consumeOfferToken(redis, tripId, driver.userId);
+              // If the trip itself is no longer MATCHING, stop the cascade.
+              const current = await prisma.trip.findUnique({ where: { id: tripId }, select: { status: true } });
+              if (!current || current.status !== 'MATCHING') {
+                await removeDemand(redis, tripId);
+                return;
+              }
+              continue;
+            }
+            // INVALID_STATE: someone else won or the rider cancelled. Stop, clean demand.
+            await removeDemand(redis, tripId);
             return;
           }
 
-          // Remove from surge demand set
+          // Remove from surge demand (also done inside acceptTripOffer; idempotent).
           void removeDemand(redis, tripId);
 
           const trip = await prisma.trip.findUnique({ where: { id: tripId }, select: { riderId: true, pickupAddress: true } });
           if (trip) {
-            io.to(`user:${trip.riderId}`).to(`trip:${tripId}`).emit('match:found', { tripId, driverId: driver.userId });
-            // Persistent notification to rider
-            void notifyUser(prisma, trip.riderId, {
-              type: 'RIDE_MATCHED',
-              title: 'Driver found!',
-              body: `A driver is on the way to ${trip.pickupAddress}`,
-              data: { tripId, driverId: driver.userId },
-            }).catch((err) => {
-              logger.warn({ err, userId: trip.riderId, tripId }, 'RIDE_MATCHED notification failed');
-            });
-            // Persistent notification to driver
-            void notifyUser(prisma, driver.userId, {
-              type: 'TRIP_ASSIGNED',
-              title: 'New trip assigned',
-              body: `Pickup: ${trip.pickupAddress}`,
-              data: { tripId },
-            }).catch((err) => {
-              logger.warn({ err, userId: driver.userId, tripId }, 'TRIP_ASSIGNED notification failed');
-            });
+            // Direct socket/REST acceptance may have committed this same
+            // assignment while waking this worker. That caller already emitted
+            // the committed state, so avoid duplicate lifecycle events.
+            if (!result.alreadyAssigned) {
+              emitDriverStatus(driver.userId, 'ON_TRIP');
+              emitTripStatus(tripId, 'MATCHED', { driverId: driver.userId }, 'SYSTEM');
+              emitMatchFound(tripId, trip.riderId, driver.userId);
+              // Persistent notifications have a single owner for this path.
+              void notifyUser(prisma, trip.riderId, {
+                type: 'RIDE_MATCHED',
+                title: 'Driver found!',
+                body: `A driver is on the way to ${trip.pickupAddress}`,
+                data: { tripId, driverId: driver.userId },
+              }).catch((err) => {
+                logger.warn({ err, userId: trip.riderId, tripId }, 'RIDE_MATCHED notification failed');
+              });
+              void notifyUser(prisma, driver.userId, {
+                type: 'TRIP_ASSIGNED',
+                title: 'New trip assigned',
+                body: `Pickup: ${trip.pickupAddress}`,
+                data: { tripId },
+              }).catch((err) => {
+                logger.warn({ err, userId: driver.userId, tripId }, 'TRIP_ASSIGNED notification failed');
+              });
+            }
           }
 
           logger.info({ tripId, driverId: driver.userId }, 'Matching: trip matched!');
@@ -247,30 +290,40 @@ async function offerTripToDriver(
       void subscriber.quit();
     };
 
-    const timeout = setTimeout(() => {
-      if (!settled) {
-        settled = true;
-        cleanup();
-        resolve(false);
-      }
-    }, timeoutMs);
-
-    subscriber.on('message', (_channel: string, message: string) => {
+    const finish = (value: boolean) => {
       if (settled) return;
       settled = true;
       clearTimeout(timeout);
       cleanup();
-      resolve(message === 'accept');
+      if (!value) void consumeOfferToken(redis, tripId, driverUserId);
+      resolve(value);
+    };
+
+    const timeout = setTimeout(() => finish(false), timeoutMs);
+
+    subscriber.on('message', (_channel: string, message: string) => {
+      finish(message === 'accept');
     });
 
-    // CRITICAL: emit the offer only AFTER Redis confirms the subscription.
+    // CRITICAL: subscribe to the Redis accept/decline channel AND issue the
+    // server-authoritative 30s ACTIVE offer token BEFORE emitting `trip:offer`.
     // Redis pub/sub drops messages published to a channel with no active
     // subscriber, so emitting first would let a fast driver 'accept' be lost
     // (the worker would then wait the full timeout and report no accept).
-    subscriber.subscribe(offerEvent).then(() => {
+    subscriber.subscribe(offerEvent).then(async () => {
       if (settled) return;
+      const issued = await issueOfferToken(redis, tripId, driverUserId);
+      if (settled) {
+        if (issued) void consumeOfferToken(redis, tripId, driverUserId);
+        return;
+      }
+      if (!issued) {
+        finish(false);
+        return;
+      }
       io.to(`user:${driverUserId}`).emit('trip:offer', {
         tripId,
+        offerToken: `trip:offer:active:${tripId}:${driverUserId}`,
         timeout: timeoutMs,
         fare: tripDetails?.fareEstimate,
         distanceMeters: tripDetails?.distanceMeters,
@@ -284,12 +337,7 @@ async function offerTripToDriver(
         paymentMethod: tripDetails?.paymentMethod,
       });
     }).catch(() => {
-      if (!settled) {
-        settled = true;
-        clearTimeout(timeout);
-        cleanup();
-        resolve(false);
-      }
+      finish(false);
     });
   });
 }
@@ -299,14 +347,19 @@ async function markNoDriverFound(prisma: PrismaClient, io: SocketIOServer, redis
   void removeDemand(redis, tripId);
 
   // Only update if trip is still in MATCHING state (prevents overwriting simulator/manual assignments)
-  const updated = await prisma.trip.updateMany({
-    where: { id: tripId, status: 'MATCHING' },
-    data: { status: 'NO_DRIVER_FOUND' },
+  const updated = await transitionTrip({
+    prisma,
+    tripId,
+    from: ['MATCHING'],
+    to: 'NO_DRIVER_FOUND',
+    actorRole: 'SYSTEM',
+    reason,
   });
-  if (updated.count > 0) {
-    const trip = await prisma.trip.findUnique({ where: { id: tripId }, select: { riderId: true } });
+  if (updated.ok) {
+    const trip = updated.trip;
     if (trip) {
-      io.to(`user:${trip.riderId}`).to(`trip:${tripId}`).emit('match:failed', { tripId, reason });
+      emitTripStatus(tripId, 'NO_DRIVER_FOUND', { reason }, 'SYSTEM');
+      io.to([`user:${trip.riderId}`, `trip:${tripId}`, 'role:DISPATCHER', 'role:ADMIN']).emit('match:failed', { tripId, reason });
       void notifyUser(prisma, trip.riderId, {
         type: 'NO_DRIVER_FOUND',
         title: 'No drivers available',

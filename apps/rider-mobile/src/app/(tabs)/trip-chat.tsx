@@ -29,6 +29,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { io, type Socket } from 'socket.io-client';
 import { useI18n } from '@ubercole/shared';
 import { apiRequest, getValidAccessToken } from '../../lib/api-client';
+import { getCurrentPositionAsync } from '../../lib/use-current-location';
 import { useTripStore } from '../../store/trip-store';
 import { startVoiceRecording, stopVoiceRecordingAndUpload } from '../../lib/voice-recorder';
 
@@ -148,12 +149,16 @@ export default function TripChatScreen() {
   // ── Load messages (poll) ───────────────────────────────────
   const loadMessages = useCallback(async () => {
     if (!tripId) return;
-    const res = await apiRequest<{ messages: ChatMessage[] }>(`/messages/conversation/${tripId}`);
-    if (res.ok && Array.isArray(res.data.messages)) {
-      setMessages(res.data.messages);
-      setError(null);
-    } else if (!res.ok && res.status !== 404) {
-      setError(res.error ?? 'Failed to load messages');
+    try {
+      const res = await apiRequest<{ messages: ChatMessage[] }>(`/messages/conversation/${tripId}`);
+      if (res.ok && Array.isArray(res.data.messages)) {
+        setMessages(res.data.messages);
+        setError(null);
+      } else if (!res.ok && res.status !== 404) {
+        setError(res.error ?? 'Failed to load messages');
+      }
+    } catch {
+      // Transient offline error — next poll retries.
     }
   }, [tripId]);
 
@@ -216,33 +221,43 @@ export default function TripChatScreen() {
     const content = draft.trim();
     if (!content || !tripId || sending) return;
     setSending(true);
-    const res = await apiRequest(`/messages/conversation/${tripId}/send`, {
-      method: 'POST',
-      body: { content, type: 'text' },
-    });
-    setSending(false);
-    if (res.ok) {
-      setDraft('');
-      void loadMessages();
-    } else {
-      setError(res.error ?? 'Failed to send');
+    try {
+      const res = await apiRequest(`/messages/conversation/${tripId}/send`, {
+        method: 'POST',
+        body: { content, type: 'text' },
+      });
+      if (res.ok) {
+        setDraft('');
+        void loadMessages();
+      } else {
+        setError(res.error ?? 'Failed to send');
+      }
+    } catch {
+      setError('Failed to send. Check your connection.');
+    } finally {
+      setSending(false);
     }
   };
 
   const initiateCall = async () => {
     if (!tripId || !counterpart || callBusy) return;
     setCallBusy(true);
-    const res = await apiRequest<{ call: CallRecord }>('/calls', {
-      method: 'POST',
-      body: { tripId, calleeId: counterpart.userId },
-    });
-    setCallBusy(false);
-    if (res.ok) {
-      setCall(res.data.call);
-      setCallPhase('RINGING');
-      setError(null);
-    } else {
-      setError((res.data as { error?: string }).error ?? 'Call failed');
+    try {
+      const res = await apiRequest<{ call: CallRecord }>('/calls', {
+        method: 'POST',
+        body: { tripId, calleeId: counterpart.userId },
+      });
+      if (res.ok) {
+        setCall(res.data.call);
+        setCallPhase('RINGING');
+        setError(null);
+      } else {
+        setError(res.error ?? 'Call failed');
+      }
+    } catch {
+      setError('Call failed. Check your connection.');
+    } finally {
+      setCallBusy(false);
     }
   };
 
@@ -324,17 +339,17 @@ export default function TripChatScreen() {
 
   const triggerSos = async () => {
     if (!tripId) return;
-    // Use the trip's pickup coordinates as the reported position - and never
-    // send a fake pin: without a real position the SOS is refused instead
-    // (audit 2026-12-23).
+    // F10: report the rider's live GPS fix — never the pickup pin, never a
+    // fabricated coordinate. Without a real fix the SOS is refused with a
+    // visible error so the rider can dial emergency services directly.
+    const fix = await getCurrentPositionAsync();
+    const lat = fix?.latitude;
+    const lng = fix?.longitude;
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+      setError('Position indisponible — impossible d\'envoyer le SOS sans votre position.');
+      return;
+    }
     try {
-      const tripRes = await apiRequest<{ trip: { pickupLat: number; pickupLng: number } }>(`/trips/${tripId}`);
-      if (!tripRes.ok) {
-        setError('Position indisponible — impossible d\'envoyer le SOS sans votre position.');
-        return;
-      }
-      const lat = tripRes.data.trip.pickupLat;
-      const lng = tripRes.data.trip.pickupLng;
       const res = await apiRequest('/sos', {
         method: 'POST',
         body: { lat, lng, type: 'SOS', tripId, note: 'SOS from rider chat' },

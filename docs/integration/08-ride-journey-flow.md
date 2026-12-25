@@ -4,6 +4,8 @@
 
 **Audit date:** 2026-12-15 · **Method:** read-only source and test inspection (no Docker, no tests, no installs were run for this document).
 
+> **Current-state note (2026-12-25):** this is a historical source snapshot. Use the [cross-component ride state-flow contract](16-ride-state-flow-contract.md), the [2026-12-24 remediation audit](../../wiki/audits/2026-12-24-comprehensive-audit.md), and the [2026-12-25 state-flow defect register](../../wiki/audits/2026-12-25-state-flow-audit.md) for current findings. Do not carry old issue statements forward without checking the current source.
+
 **Primary sources**
 
 | Area | File |

@@ -8,17 +8,18 @@
  *   Frame 3 — In Progress:        fare + "Rider seated" + "Complete trip".
  *   Frame 4 — Completed:          fare breakdown + Cash Wallet + rate + Continue.
  *
- * Data: polls GET /api/v1/trips?status=active for the driver's current trip.
+ * Data: polls GET /api/v1/trips?status=active for the driver's current trip,
+ * with server-authoritative `trip:status` / `trip:error` realtime updates from
+ * the main driver socket joined to `trip:{id}`.
  * Lifecycle transitions:
- *   - arrive / start use the dev-only POST /trips/:id/sim-advance endpoint
- *     when present; otherwise they fall back to the realtime socket
- *     `trip:status` emit (deployed backends pre-O1 lack arrive/start —
- *     the socket path applies + broadcasts the same transition, 2026-09-04).
- *   - complete uses the real POST /trips/:id/complete.
+ *   - arrive uses POST /trips/:id/arrive with a guarded socket ARRIVED fallback.
+ *   - start uses POST /trips/:id/start with the rider's 4-digit PIN only.
+ *   - complete uses the real POST /trips/:id/complete and requires cash
+ *     confirmation before Continue for CASH trips.
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { View, Text, TextInput, TouchableOpacity, ActivityIndicator, Linking, StyleSheet } from 'react-native';
+import { AppState, View, Text, TextInput, TouchableOpacity, ActivityIndicator, Linking, StyleSheet } from 'react-native';
 import * as Location from 'expo-location';
 import MapView, { PROVIDER_DEFAULT, Marker, Polyline } from 'react-native-maps';
 import type { LatLng, Region } from 'react-native-maps';
@@ -27,10 +28,24 @@ import { Ionicons } from '@expo/vector-icons';
 import { useI18n, formatCurrency, getLocale } from '@ubercole/shared';
 import { MapControls } from '@ubercole/ui/maps/controls';
 import { api } from '../../lib/api-client';
-import { emitTripStatusUpdate, reportDriverLocation, useDriverStore } from '../../store/driver-store';
+import {
+  emitTripStatusUpdate,
+  loadPendingPayments,
+  refreshDriverRealtimeState,
+  reportDriverLocation,
+  useDriverStore,
+} from '../../store/driver-store';
 import { decodePolylineToLatLngs } from '../../lib/polyline';
 
 type TripPhase = 'TO_PICKUP' | 'ARRIVED' | 'IN_PROGRESS' | 'COMPLETED';
+
+/** Monotonic phase ordering — poll responses can NEVER regress the phase (F05). */
+const PHASE_ORDER: Record<TripPhase, number> = {
+  TO_PICKUP: 0,
+  ARRIVED: 1,
+  IN_PROGRESS: 2,
+  COMPLETED: 3,
+};
 
 interface TripStop {
   id: string;
@@ -99,6 +114,11 @@ function phaseForStatus(status: string): TripPhase {
   }
 }
 
+/** Advance phase only forward; never regress from ARRIVED/IN_PROGRESS/COMPLETED. */
+function advancePhase(current: TripPhase, next: TripPhase): TripPhase {
+  return PHASE_ORDER[next] >= PHASE_ORDER[current] ? next : current;
+}
+
 /** Build a map region that frames both pickup and destination. */
 function regionForTrip(trip: Trip): Region {
   // Number() coercion: Prisma Decimals arrive as strings over JSON and
@@ -151,10 +171,23 @@ export default function ActiveTripScreen() {
   const [waitSec, setWaitSec] = useState(0);
   const [navPoint, setNavPoint] = useState<LatLng | null>(null);
   const mapRef = useRef<MapView>(null);
-  const completedRef = useRef(false);
+  // F05: key the completed frame to the trip id (not the screen mount) so a
+  // newly assigned trip resets the cash/rating frame correctly.
+  const completedTripIdRef = useRef<string | null>(null);
+  const phaseRef = useRef<TripPhase>('TO_PICKUP');
   // Live rider position streamed by the rider app every 2 s.
   // Must be read before any early return to keep the hook order stable.
-  const riderLocation = useDriverStore((s) => s.riderLocation);
+  const riderLocation = useDriverStore((s: { riderLocation: { lat: number; lng: number; heading?: number } | null }) => s.riderLocation);
+  const serverStatusOverride = useDriverStore((s) => s.serverStatusOverride);
+  const socketError = useDriverStore((s) => s.socketError);
+  const sessionExpired = useDriverStore((s) => s.sessionExpired);
+  const setActiveTripId = useDriverStore((s) => s.setActiveTripId);
+
+  const setPhaseMonotonic = useCallback((next: TripPhase) => {
+    const updated = advancePhase(phaseRef.current, next);
+    phaseRef.current = updated;
+    setPhase(updated);
+  }, []);
 
   // ── Multi-stop progress: first un-arrived stop else destination ─────────
   const orderedStops = [...(trip?.stops ?? [])].sort((a, b) => a.sequence - b.sequence);
@@ -196,27 +229,51 @@ export default function ActiveTripScreen() {
       // `status=active` excludes COMPLETED trips. Once the driver completes a
       // trip, keep the completed frame (cash confirmation + rating) on screen
       // until they tap Continue instead of falling back to "no active trip".
-      if (!current && completedRef.current) {
+      if (!current) {
+        if (completedTripIdRef.current) {
+          // The completed trip has left /trips?status=active. If the cash
+          // payment is no longer pending, the driver confirmed it (e.g. from
+          // the dashboard), so unlock the rating/Continue frame.
+          const pending = useDriverStore.getState().pendingPayments;
+          if (trip && trip.paymentMethod === 'CASH' && !pending.some((p) => p.trip?.id === trip.id || p.id === trip.id)) {
+            setCashConfirmed(true);
+          }
+          setError(null);
+          return;
+        }
+        setTrip(null);
+        setActiveTripId(null);
+        setPhaseMonotonic('TO_PICKUP');
+        setError(null);
+        return;
+      }
+      const nextPhase = phaseForStatus(current.status);
+      // `status=active` does not return COMPLETED trips; a poll that sees a
+      // previously completed trip id (or an earlier status) must not regress.
+      if (completedTripIdRef.current === current.id && nextPhase !== 'COMPLETED') {
         setError(null);
         return;
       }
       setTrip(current);
-      if (current) {
-        if (current.status !== 'COMPLETED') completedRef.current = false;
-        setPhase(phaseForStatus(current.status));
-        if (current.status === 'COMPLETED' && !completedRef.current) {
-          completedRef.current = true;
-          useDriverStore.setState({ riderLocation: null });
+      setActiveTripId(current.id);
+      setPhaseMonotonic(nextPhase);
+      if (current.status === 'COMPLETED' && completedTripIdRef.current !== current.id) {
+        completedTripIdRef.current = current.id;
+        useDriverStore.setState({ riderLocation: null });
+        // When the poll discovers a COMPLETED trip (backend returns it briefly
+        // or via a race), derive earning from the payment if available.
+        if (current.paymentStatus === 'SUCCESS' || current.paymentStatus === 'PENDING') {
+          setEarning(Number(current.fareEstimate) || null);
         }
-        setCashConfirmed(current.paymentStatus === 'SUCCESS');
       }
+      setCashConfirmed(current.paymentStatus === 'SUCCESS');
       setError(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to load trip');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [setActiveTripId, setPhaseMonotonic, trip]);
 
   useEffect(() => {
     void loadTrip();
@@ -224,11 +281,46 @@ export default function ActiveTripScreen() {
     return () => clearInterval(timer);
   }, [loadTrip]);
 
+  // ── F01: react to server-authoritative trip:status / trip:error ─────────
+  useEffect(() => {
+    if (!serverStatusOverride) return;
+    if (trip && serverStatusOverride.tripId !== trip.id) return;
+    const status = serverStatusOverride.status;
+    if (status === 'COMPLETED' || status.startsWith('CANCELLED_')) {
+      const completedId = trip?.id ?? serverStatusOverride.tripId;
+      completedTripIdRef.current = completedId;
+      setPhaseMonotonic('COMPLETED');
+      if (trip) {
+        setTrip({ ...trip, status });
+        setCashConfirmed(trip.paymentStatus === 'SUCCESS');
+      }
+      setActiveTripId(null);
+      useDriverStore.setState({ riderLocation: null });
+      if (status.startsWith('CANCELLED_')) {
+        setError(`Trip was cancelled (${status.replace('CANCELLED_', '').replaceAll('_', ' ')})`);
+      }
+      return;
+    }
+    setPhaseMonotonic(phaseForStatus(status));
+    if (trip) setTrip({ ...trip, status });
+    void loadTrip();
+  }, [serverStatusOverride, trip, setActiveTripId, setPhaseMonotonic, loadTrip]);
+
+  useEffect(() => {
+    if (socketError) {
+      setError(socketError.message ? `${socketError.error}: ${socketError.message}` : `Socket error: ${socketError.error}`);
+    }
+  }, [socketError]);
+
+  // ── F12: re-emit driver:status / driver:location on foreground resume ──
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') refreshDriverRealtimeState();
+    });
+    return () => sub.remove();
+  }, []);
+
   // ── Stream live GPS while a trip is active ──────────────────────────────
-  // The dashboard already reports while ONLINE, but the driver must keep
-  // moving on the rider's map during pickup and after the rider is picked up
-  // (IN_PROGRESS) even if the dashboard screen is detached or the background
-  // task was not granted permission. This stream is independent of it.
   useEffect(() => {
     if (!trip) return;
     let cancelled = false;
@@ -274,20 +366,10 @@ export default function ActiveTripScreen() {
     if (!trip) return;
     let cancelled = false;
     const viaCoords = pendingStops.map((s) => ({ lat: Number(s.lat), lon: Number(s.lng) }));
-    // Route anchor: always the trip's pickup → destination (plus stops). The
-    // IN_PROGRESS branch used to anchor on the destination itself, producing a
-    // degenerate zero-length route that left the optimistic straight line on
-    // screen for the whole ride. The driver's live position is the map's
-    // user-location dot, not the route anchor.
     const from = { lat: trip.pickupLat, lon: trip.pickupLng };
     const to = { lat: trip.destinationLat, lon: trip.destinationLng };
     if (from.lat === to.lat && from.lon === to.lon) return;
 
-    // Optimistic track (2026-09-04): paint the straight pickup→destination
-    // line IMMEDIATELY so the map always shows a trace to the rider position,
-    // then upgrade to the drivable road route when the fetch resolves.
-    // Number() coercion: Prisma Decimals serialize as strings over JSON and
-    // some map renderers drop polylines with non-numeric coordinates.
     const num = (v: unknown): number => Number(v);
     const viaStraight: LatLng[] = viaCoords
       .map((v) => ({ latitude: num(v.lat), longitude: num(v.lon) }))
@@ -315,9 +397,6 @@ export default function ActiveTripScreen() {
         setRouteMeta({ distanceMeters: r.distanceMeters, durationSeconds: r.durationSeconds });
       })
       .catch((e) => {
-        // Guaranteed visible trace: real route preferred, straight line
-        // between the two pins when routing fails (2026-09-04 — the map
-        // must never render without a track).
         if (cancelled) return;
         const n2 = (v: unknown): number => Number(v);
         const fallback: LatLng[] = [
@@ -346,10 +425,9 @@ export default function ActiveTripScreen() {
   }, [phase]);
 
   // ── Lifecycle actions ──────────────────────────────────────────────────
-  // ARRIVED: production /arrive endpoint → dev sim-advance → guarded socket
-  // emit (legacy images). IN_PROGRESS: sim-advance only — starting a trip
-  // MUST go through startWithPin (POST /trips/:id/start, PIN check); the
-  // socket path can no longer set IN_PROGRESS (audit A1) and we don't try.
+  // ARRIVED: production /arrive endpoint, with a guarded socket ARRIVED
+  // fallback for legacy backends. IN_PROGRESS: /trips/:id/start with PIN only
+  // — simulator endpoints are hidden behind SIMULATOR_ENABLED (F05/S03).
   const advance = useCallback(
     async (status: 'ARRIVED' | 'IN_PROGRESS') => {
       if (!trip) return;
@@ -360,81 +438,80 @@ export default function ActiveTripScreen() {
           try {
             await api.post(`/api/v1/trips/${trip.id}/arrive`);
           } catch (arriveErr) {
-            // 404 → backend predates /arrive: fall through to sim-advance.
             const a = arriveErr as { status?: number };
             if (a?.status !== 404) throw arriveErr;
-            await api.post(`/api/v1/trips/${trip.id}/sim-advance`, { status });
+            // Legacy backend without /arrive: guarded socket ARRIVED only.
+            if (!emitTripStatusUpdate(trip.id, status)) {
+              throw new Error('Realtime unavailable — cannot mark arrival');
+            }
           }
-        } else {
-          await api.post(`/api/v1/trips/${trip.id}/sim-advance`, { status });
-        }
-        setPhase(phaseForStatus(status));
-        await loadTrip();
-      } catch (e) {
-        const restErr = e instanceof Error ? e.message : 'Failed to update trip';
-        // Last resort (ARRIVED only): emit over the realtime socket — the
-        // server authorizes driver-owned ARRIVED transitions and broadcasts.
-        const emitted = status === 'ARRIVED' && emitTripStatusUpdate(trip.id, status);
-        if (emitted) {
-          await new Promise((r) => setTimeout(r, 800));
-          setPhase(phaseForStatus(status));
+          setPhaseMonotonic(phaseForStatus(status));
           await loadTrip();
-        } else {
-          setError(restErr);
         }
+      } catch (e) {
+        setError(e instanceof Error ? e.message : 'Failed to update trip');
       } finally {
         setBusy(false);
       }
     },
-    [trip, loadTrip],
+    [trip, loadTrip, setPhaseMonotonic],
   );
 
-  // ── Start with pickup PIN (real endpoint first, sim-advance fallback) ────
+  // ── Start with pickup PIN (authoritative /start only) ───────────────────
   const startWithPin = useCallback(async () => {
     if (!trip) return;
+    if (!/^\d{4}$/.test(pin)) {
+      setPinError('Enter the 4-digit PIN from the rider');
+      return;
+    }
     setBusy(true);
     setError(null);
     setPinError(null);
     try {
       await api.post(`/api/v1/trips/${trip.id}/start`, { pin });
-      setPhase('IN_PROGRESS');
+      setPhaseMonotonic('IN_PROGRESS');
       await loadTrip();
     } catch (e) {
       const err = e as { status?: number; code?: string };
-      if (err?.status === 404) {
-        // Old backend without the start endpoint — fall back to sim-advance
-        // (which itself falls back to the realtime socket).
-        await advance('IN_PROGRESS');
-      } else if (err?.status === 429) {
-        setPinError('Too many attempts — contact dispatcher');
-      } else if (err?.code === 'PIN_MISMATCH') {
+      if (err?.status === 429 || err?.code === 'PIN_ATTEMPTS_EXCEEDED') {
+        setPinError('Too many PIN attempts — contact dispatcher');
+      } else if (err?.code === 'PIN_MISMATCH' || err?.status === 400) {
         setPinError('Wrong PIN, try again');
+      } else if (err?.status === 409 || err?.code === 'TRIP_NOT_ARRIVED') {
+        setPinError('Trip is not at pickup yet — confirm arrival first');
       } else {
         setPinError(e instanceof Error ? e.message : 'Failed to start trip');
       }
     } finally {
       setBusy(false);
     }
-  }, [trip, pin, advance, loadTrip]);
+  }, [trip, pin, loadTrip, setPhaseMonotonic]);
 
   const complete = useCallback(async () => {
     if (!trip) return;
+    // F05: never complete while intermediate stops remain unvisited.
+    if (orderedStops.some((s) => s.arrivedAt == null)) {
+      setError('Arrive at stops first');
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
       const res = await api.post<CompleteResult>(`/api/v1/trips/${trip.id}/complete`);
       setEarning(res.payment.driverEarning ?? null);
-      setCashConfirmed(res.payment.status === 'SUCCESS');
-      completedRef.current = true;
-      setPhase('COMPLETED');
+      // F06: CASH trips create a PENDING payment that must be confirmed.
+      setCashConfirmed(res.payment.requiresConfirmation ? false : res.payment.status === 'SUCCESS');
+      completedTripIdRef.current = trip.id;
+      setPhaseMonotonic('COMPLETED');
       setTrip(res.trip);
+      setActiveTripId(null);
       useDriverStore.setState({ riderLocation: null });
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to complete trip');
     } finally {
       setBusy(false);
     }
-  }, [trip]);
+  }, [trip, orderedStops, setActiveTripId, setPhaseMonotonic]);
 
   // ── Confirm cash receipt (settles the PENDING cash payment) ─────────────
   const confirmCashPayment = useCallback(async () => {
@@ -444,6 +521,7 @@ export default function ActiveTripScreen() {
     try {
       await api.post(`/api/v1/payments/${trip.id}/confirm`);
       setCashConfirmed(true);
+      await loadPendingPayments().catch(() => undefined);
       await loadTrip();
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not confirm cash payment');
@@ -498,9 +576,6 @@ export default function ActiveTripScreen() {
     router.push({ pathname: '/(tabs)/trip-chat', params: { tripId: trip.id } });
   };
 
-  // External turn-by-turn navigation (2026-09-04): opens the device's
-  // installed navigation app (Google Maps / OsmAnd / Waze) via a geo: URI —
-  // pickup while heading there, current stop (or destination) once aboard.
   const navigateExternal = () => {
     if (!trip || (phase !== 'TO_PICKUP' && phase !== 'IN_PROGRESS')) return;
     const dest =
@@ -518,8 +593,6 @@ export default function ActiveTripScreen() {
     if (!trip) return;
     setError(null);
     try {
-      // Prefer the driver's live GPS; never fabricate a position.
-      // Pickup coordinates are NOT a valid SOS location mid-trip.
       const perm = await Location.getForegroundPermissionsAsync().catch(() => null);
       if (perm?.status !== 'granted') {
         setError('Position indisponible — activez le GPS pour envoyer le SOS.');
@@ -586,6 +659,7 @@ export default function ActiveTripScreen() {
   const etaMin = Math.max(1, Math.round((routeMeta?.durationSeconds ?? trip.estimatedDurationSec ?? 0) / 60));
   const riderName = trip.rider?.fullName ?? 'Rider';
   const waitLabel = `${Math.floor(waitSec / 60)}:${String(waitSec % 60).padStart(2, '0')}`;
+  const cashPending = trip.paymentMethod === 'CASH' && !cashConfirmed;
 
   return (
     <View className="flex-1 bg-surface-background">
@@ -631,7 +705,6 @@ export default function ActiveTripScreen() {
           {route ? <Polyline coordinates={route} strokeColor={GREEN} strokeWidth={5} /> : null}
         </MapView>
 
-        {/* Map tools: recenter on the current leg, zoom, and tap-to-navigate. */}
         <MapControls
           mapRef={mapRef}
           onLocate={recenterMap}
@@ -679,10 +752,7 @@ export default function ActiveTripScreen() {
         )}
       </View>
 
-      {/* Top status banner — inline styles (not classNames): the NativeWind
-          absolute-positioned banner measured zero-size on device (nodes in
-          hierarchy, nothing painted), so layout + colors are explicit here
-          (2026-09-04). */}
+      {/* Top status banner — inline styles (NativeWind absolute banner measured zero-size on device) */}
       <View style={{ position: 'absolute', top: 48, left: 16, right: 16, zIndex: 10, elevation: 10 }}>
         {phase === 'TO_PICKUP' && (
           <View
@@ -717,6 +787,7 @@ export default function ActiveTripScreen() {
 
       {/* Bottom panel */}
       <View className="bg-surface-card rounded-t-xl p-lg border-t border-border shadow-lg">
+        {sessionExpired && <Text className="text-bodySmall text-status-error mb-sm">Session expired — please sign in again.</Text>}
         {error !== null && <Text className="text-bodySmall text-status-error mb-md">{error}</Text>}
 
         {phase === 'COMPLETED' ? (
@@ -751,52 +822,56 @@ export default function ActiveTripScreen() {
                     {cashConfirming ? (
                       <ActivityIndicator color="#fff" />
                     ) : (
-                      <Text className="text-button text-text-inverse">Confirm cash received</Text>
+                      <Text className="text-button text-text-inverse">Collect cash & confirm</Text>
                     )}
                   </TouchableOpacity>
                 )}
               </View>
             )}
-            {/* Rate the rider (two-sided rating) */}
-            <View className="bg-surface-input rounded-lg p-md mb-md">
-              <Text className="text-bodySmall text-text-primary mb-sm">Rate the rider</Text>
-              {ratingDone ? (
-                <Text className="text-bodySmall text-status-success">Thanks — rating submitted</Text>
-              ) : (
-                <View>
-                  <View className="flex-row mb-sm">
-                    {[1, 2, 3, 4, 5].map((s) => (
-                      <TouchableOpacity key={s} onPress={() => setRating(s)} className="mr-xs">
-                        <Ionicons name={s <= rating ? 'star' : 'star-outline'} size={28} color="#FFB020" />
-                      </TouchableOpacity>
-                    ))}
+            {/* Rate the rider (two-sided rating, gated behind cash confirmation) */}
+            {!cashPending && (
+              <View className="bg-surface-input rounded-lg p-md mb-md">
+                <Text className="text-bodySmall text-text-primary mb-sm">Rate the rider</Text>
+                {ratingDone ? (
+                  <Text className="text-bodySmall text-status-success">Thanks — rating submitted</Text>
+                ) : (
+                  <View>
+                    <View className="flex-row mb-sm">
+                      {[1, 2, 3, 4, 5].map((s) => (
+                        <TouchableOpacity key={s} onPress={() => setRating(s)} className="mr-xs">
+                          <Ionicons name={s <= rating ? 'star' : 'star-outline'} size={28} color="#FFB020" />
+                        </TouchableOpacity>
+                      ))}
+                    </View>
+                    {ratingError !== null && <Text className="text-bodySmall text-status-error mb-sm">{ratingError}</Text>}
+                    <TouchableOpacity
+                      className="bg-brand-secondary rounded-lg py-md items-center"
+                      onPress={() => void submitRiderRating()}
+                      disabled={rating === 0 || ratingBusy}
+                    >
+                      {ratingBusy ? (
+                        <ActivityIndicator color="#fff" />
+                      ) : (
+                        <Text className="text-button text-text-inverse">Submit rating</Text>
+                      )}
+                    </TouchableOpacity>
                   </View>
-                  {ratingError !== null && <Text className="text-bodySmall text-status-error mb-sm">{ratingError}</Text>}
-                  <TouchableOpacity
-                    className="bg-brand-secondary rounded-lg py-md items-center"
-                    onPress={() => void submitRiderRating()}
-                    disabled={rating === 0 || ratingBusy}
-                  >
-                    {ratingBusy ? (
-                      <ActivityIndicator color="#fff" />
-                    ) : (
-                      <Text className="text-button text-text-inverse">Submit rating</Text>
-                    )}
-                  </TouchableOpacity>
-                </View>
-              )}
-            </View>
+                )}
+              </View>
+            )}
             <TouchableOpacity
-              className="bg-brand-secondary rounded-lg py-lg items-center"
+              className={`rounded-lg py-lg items-center ${cashPending ? 'bg-surface-input' : 'bg-brand-secondary'}`}
               onPress={() => router.replace('/(tabs)/dashboard')}
+              disabled={cashPending}
             >
-              <Text className="text-button text-text-inverse">{t('driver.continue')}</Text>
+              <Text className={`text-button ${cashPending ? 'text-text-tertiary' : 'text-text-inverse'}`}>
+                {cashPending ? 'Confirm cash to continue' : t('driver.continue')}
+              </Text>
             </TouchableOpacity>
           </View>
         ) : (
           // Frames 1–3 — rider card + action
           <View>
-            {/* Rider card */}
             <View className="flex-row items-center mb-md">
               <View className="w-12 h-12 rounded-full bg-brand-secondary/20 items-center justify-center mr-md">
                 <Text className="text-heading3 text-brand-secondary">{riderName.charAt(0).toUpperCase()}</Text>
@@ -828,14 +903,12 @@ export default function ActiveTripScreen() {
               </TouchableOpacity>
             </View>
 
-            {/* Trip meta */}
             <View className="flex-row justify-between mb-md">
               <Meta label="Fare" value={money(trip.fareEstimate)} />
               <Meta label="Distance" value={`${(Number(trip.distanceMeters ?? 0) / 1000).toFixed(1)} km`} />
               <Meta label="Payment" value={trip.paymentMethod || 'CASH'} />
             </View>
 
-            {/* Action button */}
             {phase === 'TO_PICKUP' && (
               <ActionButton
                 label="I've arrived at pickup"

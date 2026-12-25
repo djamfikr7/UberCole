@@ -5,7 +5,7 @@ import { api, ApiError } from '@/lib/api-client';
 
 interface User {
   id: string; email: string; phone?: string; fullName: string;
-  role: 'RIDER' | 'DRIVER' | 'ADMIN' | 'DISPATCHER';
+  role: 'RIDER' | 'DRIVER' | 'ADMIN' | 'DISPATCHER' | 'MERCHANT';
 }
 
 interface AuthState {

@@ -67,13 +67,24 @@ export enum VehicleType {
   XL = 'XL',
   LUX = 'LUX',
   BIKE = 'BIKE',
+  VAN = 'VAN',
+  MINIBUS = 'MINIBUS',
 }
 
 export enum PaymentMethod {
   CASH = 'CASH',
   WALLET = 'WALLET',
-  CARD = 'CARD',
 }
+
+export type PaymentStatus = 'PENDING' | 'PROCESSING' | 'SUCCESS' | 'FAILED' | 'REFUNDED';
+
+export type DriverStatus =
+  | 'ONLINE'
+  | 'OFFLINE'
+  | 'BUSY'
+  | 'ON_TRIP'
+  | 'SUSPENDED_TEMPORARY'
+  | 'SUSPENDED_PERMANENT';
 
 export interface TripStop {
   id: string;
@@ -107,6 +118,8 @@ export interface Trip {
   surgeMultiplier: number;
   paymentMethod: PaymentMethod;
   status: TripStatus;
+  paymentStatus: PaymentStatus;
+  paymentId?: string | null;
   requestedAt: string;
   matchedAt?: string;
   driverArrivedAt?: string;
@@ -114,6 +127,9 @@ export interface Trip {
   completedAt?: string;
   cancelledAt?: string;
   cancelReason?: string;
+  scheduledFor?: string | null;
+  startPin?: string | null;
+  negotiationOfferId?: string | null;
 }
 
 // ─── Realtime Events ───────────────────────────────────────
@@ -123,24 +139,62 @@ export interface DriverLocationUpdate {
   lat: number;
   lng: number;
   heading?: number;
-  timestamp: string;
+  timestamp?: string;
+}
+
+export interface RiderLocationUpdate {
+  riderId: string;
+  lat: number;
+  lng: number;
+  heading?: number;
 }
 
 export interface TripStatusUpdate {
   tripId: string;
   status: TripStatus;
-  timestamp: string;
+  timestamp?: string;
   /** Set when a driver marks arrival at an intermediate multi-stop (TripStop.id). */
   stopArrived?: string;
 }
 
 export interface ChatMessage {
   id: string;
-  conversationId: string;
+  conversationId?: string;
   senderId: string;
   content: string;
-  type: 'text' | 'image' | 'location' | 'system';
+  type?: 'text' | 'image' | 'location' | 'system';
   createdAt: string;
+}
+
+export interface DispatchAlert {
+  id: string;
+  type: string;
+  severity: string;
+  title: string;
+  message: string;
+  tripId?: string;
+  acknowledged: boolean;
+  createdAt: string;
+}
+
+export interface TripOffer {
+  tripId: string;
+  timeout: number;
+  fare?: number | string;
+  distanceMeters?: number | null;
+  pickupAddress: string;
+  pickupLat: number;
+  pickupLng: number;
+  destinationAddress: string;
+  destinationLat: number;
+  destinationLng: number;
+  vehicleType: VehicleType;
+  paymentMethod?: PaymentMethod;
+}
+
+export interface SocketErrorPayload {
+  event: string;
+  error: string;
 }
 
 // ─── Merchant / Orders ─────────────────────────────────────
@@ -233,18 +287,51 @@ export interface ApiError {
 
 export interface ServerToClientEvents {
   'driver:location': (data: DriverLocationUpdate) => void;
-  'driver:status': (data: { driverId: string; status: string }) => void;
+  'rider:location': (data: RiderLocationUpdate) => void;
+  'driver:status': (data: { driverId: string; status: DriverStatus | string }) => void;
+  'driver:status:rejected': (data: { status: DriverStatus | string; reason: string }) => void;
+  'trip:offer': (data: TripOffer) => void;
   'trip:status': (data: TripStatusUpdate) => void;
-  'message:new': (data: ChatMessage) => void;
-  'match:found': (data: { tripId: string; driverId: string; eta: number }) => void;
+  'trip:error': (data: SocketErrorPayload) => void;
+  'match:found': (data: { tripId: string; driverId: string; eta?: number }) => void;
   'match:failed': (data: { tripId: string; reason: string }) => void;
+  'dispatch:alert': (data: DispatchAlert) => void;
+  'message:new': (data: ChatMessage) => void;
+  'notification:new': (data: {
+    id: string;
+    type: string;
+    title: string;
+    body: string;
+    data?: Record<string, unknown> | null;
+    createdAt: string;
+  }) => void;
+  'negotiation:offer': (data: { offerId: string; [key: string]: unknown }) => void;
+  'negotiation:response': (data: { offerId: string; response: unknown }) => void;
+  'negotiation:accepted': (data: {
+    offerId: string;
+    tripId: string;
+    driverUserId: string;
+    agreedAmount: number | string;
+  }) => void;
+  'negotiation:chosen': (data: {
+    offerId: string;
+    tripId: string;
+    riderId: string;
+    agreedAmount: number | string;
+  }) => void;
+  'negotiation:expired': (data: { offerId: string }) => void;
+  'negotiation:withdrawn': (data: { offerId: string }) => void;
 }
 
 export interface ClientToServerEvents {
   'driver:location': (data: { lat: number; lng: number; heading?: number }) => void;
-  'driver:status': (status: 'ONLINE' | 'OFFLINE') => void;
+  'rider:location': (data: { lat: number; lng: number; heading?: number }) => void;
+  'driver:status': (status: 'ONLINE' | 'OFFLINE' | { status: 'ONLINE' | 'OFFLINE' }) => void;
+  'trip:accept': (data: { tripId: string }) => void;
+  'trip:decline': (data: { tripId: string }) => void;
   'trip:join': (tripId: string) => void;
   'trip:leave': (tripId: string) => void;
-  'trip:status': (data: { tripId: string; status: string }) => void;
+  /** Driver ARRIVED only — all other status writes are REST-only and CAS-gated. */
+  'trip:status': (data: { tripId: string; status: 'ARRIVED' }) => void;
   'message:send': (data: { tripId: string; content: string }) => void;
 }

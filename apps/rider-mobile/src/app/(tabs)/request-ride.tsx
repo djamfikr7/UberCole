@@ -24,7 +24,7 @@ import {
   TextInput,
   StyleSheet,
 } from 'react-native';
-import { router } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import MapView, { PROVIDER_DEFAULT, Marker, Polyline } from 'react-native-maps';
 import type { Region, LatLng } from 'react-native-maps';
 import { Ionicons } from '@expo/vector-icons';
@@ -35,7 +35,7 @@ import { decodePolylineToLatLngs } from '../../lib/polyline';
 import { locationUnavailableMessage, useCurrentLocation } from '../../lib/use-current-location';
 import * as ExpoLocation from 'expo-location';
 import { useTripStore } from '../../store/trip-store';
-import type { Location, TripStatus } from '../../store/trip-store';
+import type { Location } from '../../store/trip-store';
 import { useAuthStore } from '../../lib/auth';
 import LocationSearchSheet, { stopIndexOf } from '../../components/booking/LocationSearchSheet';
 import type { LocationField, LocationSelection } from '../../components/booking/LocationSearchSheet';
@@ -242,6 +242,10 @@ export default function RequestRideScreen() {
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const { matchFailureReason } = useLocalSearchParams<{ matchFailureReason?: string }>();
+  const [matchError] = useState<string | null>(
+    matchFailureReason ? `No driver found (${matchFailureReason}). Try again.` : null,
+  );
 
   // Scheduled rides: 'now' = ASAP, 'later' = book 1h–7d ahead.
   const [when, setWhen] = useState<ScheduleWhen>('now');
@@ -660,48 +664,43 @@ export default function RequestRideScreen() {
         body.scheduledFor = scheduledFor;
       }
 
-      // Rollback (audit 2026-12-23): cancel only a NON-TERMINAL previous trip
-      // so retries never stack; terminal trips (completed / cancelled /
-      // no driver found / expired) must not trigger a cancel or block the new
-      // request with 409.
+      // Rollback (audit 2026-12-25 F04): cancel only a server-cancellable
+      // previous trip; otherwise clear the local cache unconditionally so a
+      // dead/uncancellable snapshot can never block the next request.
+      let preCancelFailed = false;
       const previous = useTripStore.getState().currentTrip;
       if (previous) {
-        const terminal = (
-          ['completed', 'cancelled', 'no_driver_found'] as TripStatus[]
-        ).includes(previous.status);
-        if (!terminal) {
-          const cancelRes = await apiRequest(`/trips/${previous.tripId}/cancel`, {
-            method: 'POST',
-            body: { reason: 'Rider re-requested' },
-          });
-          if (!cancelRes.ok) {
-            setError('Une course est déjà en cours - terminez-la ou annulez-la avant d\'en demander une autre.');
-            return;
-          }
-        }
+        const cancelRes = await apiRequest(`/trips/${previous.tripId}/cancel`, {
+          method: 'POST',
+          body: { reason: 'Rider re-requested' },
+        });
+        if (!cancelRes.ok) preCancelFailed = true;
         useTripStore.getState().clearTrip();
       }
 
-      const res = await apiRequest<TripResponse>('/trips', { method: 'POST', body });
-      if (!res.ok) {
-        // A stale server-side active trip (left over from an aborted attempt or
-        // another device) produces 409 ACTIVE_TRIP_EXISTS. Reset the cache and
-        // the server's active trip, then retry once transparently.
-        if (res.status === 409 && res.error === 'ACTIVE_TRIP_EXISTS') {
-          await useTripStore.getState().resetTripState();
-          const retry = await apiRequest<TripResponse>('/trips', { method: 'POST', body });
-          if (!retry.ok) {
-            setError(retry.error ?? 'Failed to request ride');
-            return;
-          }
-          applyTripResponse(retry.data, selectedEstimate);
-          return;
+      let lastError = 'Failed to request ride';
+      let created = false;
+      for (let attempt = 0; attempt < 4 && !created; attempt++) {
+        const res = await apiRequest<TripResponse>('/trips', { method: 'POST', body });
+        if (res.ok) {
+          applyTripResponse(res.data, selectedEstimate);
+          created = true;
+          break;
         }
-        setError(res.error ?? 'Failed to request ride');
-        return;
+        lastError = res.error ?? 'Failed to request ride';
+        // 409 ACTIVE_TRIP_EXISTS: clear stale server state, then retry up to 3 times.
+        if (res.status === 409 && res.error === 'ACTIVE_TRIP_EXISTS' && attempt < 3) {
+          await useTripStore.getState().resetTripState();
+          continue;
+        }
+        break;
       }
-
-      applyTripResponse(res.data, selectedEstimate);
+      if (!created) {
+        if (preCancelFailed && lastError === 'Failed to request ride') {
+          lastError = "Une course est déjà en cours - terminez-la ou annulez-la avant d'en demander une autre.";
+        }
+        setError(lastError);
+      }
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : 'Failed to request ride');
     } finally {
@@ -914,6 +913,7 @@ export default function RequestRideScreen() {
             onLaterTextChange={setLaterText}
             submitting={submitting}
             error={error}
+            matchError={matchError}
             onConfirm={confirmRide}
           />
         )}
@@ -1211,6 +1211,7 @@ interface ConfirmStepProps {
   onLaterTextChange: (v: string) => void;
   submitting: boolean;
   error: string | null;
+  matchError?: string | null;
   onConfirm: () => void;
 }
 
@@ -1231,6 +1232,7 @@ function ConfirmStep({
   onLaterTextChange,
   submitting,
   error,
+  matchError,
   onConfirm,
 }: ConfirmStepProps) {
   const { t } = useI18n();
@@ -1343,9 +1345,9 @@ function ConfirmStep({
         </View>
       )}
 
-      {error && (
+      {(error || matchError) && (
         <View className="bg-brand-danger/10 rounded-lg px-md py-md mb-md">
-          <Text className="text-bodySmall text-brand-danger">{error}</Text>
+          <Text className="text-bodySmall text-brand-danger">{error ?? matchError}</Text>
         </View>
       )}
 

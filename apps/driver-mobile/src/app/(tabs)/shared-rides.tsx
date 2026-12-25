@@ -7,6 +7,7 @@
 
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
+import * as Location from 'expo-location';
 import {
   ActivityIndicator,
   ScrollView,
@@ -39,11 +40,6 @@ interface Booking {
   cashCollectedByDriver: boolean;
   riderId: string;
 }
-
-const DEMO_STOPS = [
-  { sequence: 0, type: 'PICKUP', lat: 36.7538, lng: 3.0588, address: 'Rue Didouche Mourad' },
-  { sequence: 1, type: 'DROPOFF', lat: 36.7186, lng: 3.1773, address: 'Bab Ezzouar' },
-];
 
 export default function DriverSharedRidesScreen() {
   const { t } = useI18n();
@@ -111,12 +107,35 @@ export default function DriverSharedRidesScreen() {
     setError(null);
     setInfo(null);
     try {
+      // Never send fabricated coordinates: only publish stops from real GPS.
+      // Algeria place names stay as display data; positions come from the device.
+      const perm = await Location.requestForegroundPermissionsAsync();
+      if (perm.status !== 'granted') {
+        setError('Location permission is required to publish a route with stops.');
+        setBusy(false);
+        return;
+      }
+      const pos =
+        (await Location.getLastKnownPositionAsync().catch(() => null)) ??
+        (await Promise.race([
+          Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced }),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 6000)),
+        ]).catch(() => null));
+      if (!pos) {
+        setError('Position indisponible — activez le GPS pour publier une route.');
+        setBusy(false);
+        return;
+      }
+      const stops = [
+        { sequence: 0, type: 'PICKUP', lat: pos.coords.latitude, lng: pos.coords.longitude, address: routeName },
+        { sequence: 1, type: 'DROPOFF', lat: pos.coords.latitude, lng: pos.coords.longitude, address: routeName },
+      ];
       const route = await api.post<{ route: Route }>('/api/v1/shared-routes', {
         mode: 'COLLECTIF',
         originCityId: cityId,
         destinationCityId: cityId,
         name: routeName,
-        stops: DEMO_STOPS,
+        stops,
       });
       const vehicle = await api.get<{ vehicles?: Array<{ id: string }> }>('/api/v1/drivers/me/vehicles').catch(() => null);
       const vehicleId = vehicle?.vehicles?.[0]?.id;
@@ -188,7 +207,7 @@ export default function DriverSharedRidesScreen() {
           <TextInput
             className="bg-surface-input rounded-lg px-md py-lg mb-md text-body text-text-primary"
             placeholder="Route name (e.g. Collectif 12: Centre → Bab Ezzouar)"
-            placeholderTextColor="#94A3B8"
+            placeholderTextColor="#8C8294"
             value={routeName}
             onChangeText={setRouteName}
           />
@@ -227,7 +246,7 @@ export default function DriverSharedRidesScreen() {
               <TextInput
                 className="bg-surface-input rounded-lg px-md py-lg text-body text-text-primary"
                 placeholder="HH:MM"
-                placeholderTextColor="#94A3B8"
+                placeholderTextColor="#8C8294"
                 value={departureTime}
                 onChangeText={setDepartureTime}
               />
@@ -251,11 +270,11 @@ export default function DriverSharedRidesScreen() {
       {/* My departures section */}
       <Text className="text-heading3 text-text-inverse mb-md">{t('driver.myDepartures')}</Text>
       {ridesQuery.isLoading ? (
-        <ActivityIndicator size="small" color="#0EA5E9" />
+        <ActivityIndicator size="small" color="#FB2576" />
       ) : (ridesQuery.data ?? []).length === 0 ? (
         <Text className="text-body text-text-inverse/70">{t('driver.noDepartures')}</Text>
       ) : (
-        (ridesQuery.data ?? []).map((ride) => {
+        (ridesQuery.data ?? []).map((ride: MyRide) => {
           const isSelected = selectedRide === ride.id;
           return (
             <View key={ride.id} className="bg-surface-card rounded-xl p-lg mb-md border border-border">
@@ -274,7 +293,7 @@ export default function DriverSharedRidesScreen() {
                   {(bookingsQuery.data ?? []).length === 0 ? (
                     <Text className="text-bodySmall text-text-secondary mb-md">{t('driver.noBookings')}</Text>
                   ) : (
-                    (bookingsQuery.data ?? []).map((b) => (
+                    (bookingsQuery.data ?? []).map((b: Booking) => (
                       <View key={b.id} className="bg-surface-input rounded-lg p-md mb-sm">
                         <View className="flex-row items-center justify-between">
                           <Text className="text-bodySmall text-text-primary">

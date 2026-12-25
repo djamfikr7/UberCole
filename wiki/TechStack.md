@@ -1,7 +1,7 @@
 ---
 title: Tech Stack
 status: draft
-last_updated: 2026-07-11
+last_updated: 2026-08-25
 ---
 
 # Tech Stack

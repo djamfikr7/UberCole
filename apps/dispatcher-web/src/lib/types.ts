@@ -10,6 +10,9 @@ export interface TripDriver {
   id: string;
   status: string;
   user?: TripUser | null;
+  /** Last persisted GPS position (updated by driver:location). */
+  currentLat?: number | null;
+  currentLng?: number | null;
 }
 
 export interface ActiveTrip {
@@ -33,6 +36,7 @@ export interface ActiveTrip {
 // Status → route/marker color (kept in sync with the mobile simulator palette).
 export const STATUS_COLORS: Record<string, string> = {
   REQUESTED: '#60a5fa',
+  SCHEDULED: '#a78bfa',
   MATCHING: '#60a5fa',
   MATCHED: '#6c63ff',
   DRIVER_ARRIVING: '#fbbf24',
@@ -41,6 +45,7 @@ export const STATUS_COLORS: Record<string, string> = {
   COMPLETED: '#34d399',
   CANCELLED_BY_RIDER: '#f87171',
   CANCELLED_BY_DRIVER: '#f87171',
+  CANCELLED_BY_SYSTEM: '#f87171',
   NO_DRIVER_FOUND: '#f87171',
 };
 
@@ -51,7 +56,7 @@ export function statusColor(status: string): string {
 export function formatFare(fare: number | string | null | undefined): string {
   if (fare === null || fare === undefined) return '—';
   const n = typeof fare === 'number' ? fare : Number(fare);
-  return Number.isFinite(n) ? `$${n.toFixed(2)}` : '—';
+  return Number.isFinite(n) ? `${n.toFixed(2)} DZD` : '—';
 }
 
 /** Decode a Google-encoded polyline into [lat, lng] pairs. */

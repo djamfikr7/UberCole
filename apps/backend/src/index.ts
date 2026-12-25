@@ -57,13 +57,18 @@ import { loyaltyRoutes } from './routes/loyalty.routes.js';
 import { settlementRoutes } from './routes/settlement.routes.js';
 import { analyticsRoutes } from './routes/analytics.routes.js';
 import { questRoutes } from './routes/quest.routes.js';
+import { trustRoutes } from './routes/trust.routes.js';
 import { registerIdempotencyHook } from './utils/idempotency.js';
+import { observabilityPlugin } from './plugins/observability.js';
 import { AppError } from './utils/app-error.js';
 import { setupSocketHandlers } from './realtime/socket.handlers.js';
+import { attachRedisAdapter } from './realtime/socket-adapter.js';
 import { startMatchingWorker } from './workers/matching.worker.js';
-import { startNegotiationWorkers } from './workers/negotiation.worker.js';
+import { startNegotiationBridge, startNegotiationJobs } from './workers/negotiation.worker.js';
 import { startSharedRidesWorker } from './workers/shared-rides.worker.js';
+import { startStaleStateWorker } from './workers/stale-state.worker.js';
 import { processExpiredSuspensions } from './services/driver-suspension.service.js';
+import { startDriverGeoReconciler } from './services/driver-geo.service.js';
 import { initNotificationService } from './services/notification.service.js';
 
 // ─── Environment ──────────────────────────────────────────
@@ -71,6 +76,20 @@ const PORT = parseInt(process.env.PORT || '3001', 10);
 const SOCKET_IO_PORT = parseInt(process.env.SOCKET_IO_PORT || '3002', 10);
 const JWT_SECRET = process.env.JWT_SECRET || 'ubercole-dev-jwt-secret-change-me';
 const JWT_REFRESH_SECRET = process.env.JWT_REFRESH_SECRET || 'ubercole-dev-refresh-secret-change-me';
+
+// Fail closed in production: the development fallbacks above must never ship
+// to a VPS (a known secret lets anyone mint valid access tokens).
+if (process.env.NODE_ENV === 'production') {
+  const weakSecrets = [
+    !process.env.JWT_SECRET || JWT_SECRET === 'ubercole-dev-jwt-secret-change-me',
+    !process.env.JWT_REFRESH_SECRET || JWT_REFRESH_SECRET === 'ubercole-dev-refresh-secret-change-me',
+  ];
+  if (weakSecrets.some(Boolean)) {
+    throw new Error(
+      'JWT_SECRET and JWT_REFRESH_SECRET must be set to strong, non-default values in production',
+    );
+  }
+}
 
 const REDIS_URL = process.env.REDIS_URL || 'redis://localhost:6379';
 
@@ -139,7 +158,7 @@ async function startServer() {
   // multi-panel simulator's polling (rider/driver/health) and repeated E2E runs
   // don't trip 429s during local testing.
   await fastify.register(rateLimit, {
-    max: process.env.NODE_ENV === 'production' ? 100 : 1000,
+    max: Number(process.env.RATE_LIMIT_MAX) || (process.env.NODE_ENV === 'production' ? 100 : 1000),
     timeWindow: '1 minute',
   });
   // Multipart uploads (voice recordings, documents) — 25MB cap
@@ -181,14 +200,20 @@ async function startServer() {
   fastify.decorate('authorize', (roles: string[]) => {
     return async (request: any, reply: any) => {
       await (fastify as any).authenticate(request, reply);
+      if (reply.sent) return;
       if (!roles.includes(request.user?.role)) {
         return reply.status(403).send({ error: 'FORBIDDEN', message: 'Insufficient permissions' });
       }
     };
   });
 
+  // --- Observability (correlation id + /metrics), before all app routes ---
+  await fastify.register(observabilityPlugin);
+
   // --- Routes ---
   await fastify.register(healthRoutes, { prefix: '/health' });
+  // Alias for probes/clients that expect the versioned path.
+  await fastify.register(healthRoutes, { prefix: '/api/v1/health' });
   await fastify.register(authRoutes, { prefix: '/api/v1/auth' });
   await fastify.register(userRoutes, { prefix: '/api/v1/users' });
   await fastify.register(driverRoutes, { prefix: '/api/v1/drivers' });
@@ -223,6 +248,7 @@ async function startServer() {
   await fastify.register(settlementRoutes, { prefix: '/api/v1' });
   await fastify.register(analyticsRoutes, { prefix: '/api/v1' });
   await fastify.register(questRoutes, { prefix: '/api/v1' });
+  await fastify.register(trustRoutes, { prefix: '/api/v1/admin' });
 
   // --- Idempotency hook (Redis-backed, spec §26.3) ---
   registerIdempotencyHook(fastify, redis);
@@ -269,30 +295,58 @@ async function startServer() {
     fastify.log.info(`🔌 Socket.IO realtime server on http://localhost:${SOCKET_IO_PORT}`);
   });
 
-  // --- BullMQ Matching Worker ---
-  startMatchingWorker(io, prisma, redis);
-  fastify.log.info('🧠 Matching worker started');
+  // --- Optional Redis adapter (required as soon as there is more than one
+  // API/worker process: rooms must be shared across processes) ---
+  if (process.env.SOCKET_REDIS_ADAPTER === 'true') {
+    attachRedisAdapter(io, redis);
+    fastify.log.info('🔗 Socket.IO Redis adapter enabled');
+  }
 
-  // --- BullMQ Negotiation Workers (fan-out + expiry) + realtime bridge ---
-  startNegotiationWorkers(io, prisma, redis);
+  // --- Workers: inline by default; set WORKERS_INLINE=false and run
+  // `npm run worker` to keep heavy jobs out of the API process. ---
+  const workersInline = process.env.WORKERS_INLINE !== 'false';
+  let suspensionExpiryTimer: NodeJS.Timeout | undefined;
+  let geoReconcilerTimer: NodeJS.Timeout | undefined;
 
-  // --- SharedRides materialization worker (5-min tick) ---
-  startSharedRidesWorker(prisma);
+  if (workersInline) {
+    // --- BullMQ Matching Worker ---
+    startMatchingWorker(io, prisma, redis);
+    fastify.log.info('🧠 Matching worker started');
 
-  // --- Scheduled maintenance: auto-lift expired temporary suspensions ---
-  // BusinessRules: "expired temporary suspensions are lifted automatically (cron)".
-  // Run once at startup, then hourly. This is a single-instance local deployment, so
-  // a simple interval is sufficient (no distributed lock required).
-  const runSuspensionExpiry = async () => {
-    try {
-      const { lifted } = await processExpiredSuspensions(prisma);
-      if (lifted > 0) fastify.log.info(`🔓 Auto-lifted ${lifted} expired suspension(s)`);
-    } catch (err) {
-      fastify.log.error({ err }, 'Failed to process expired suspensions');
-    }
-  };
-  void runSuspensionExpiry();
-  const suspensionExpiryTimer = setInterval(() => void runSuspensionExpiry(), 60 * 60 * 1000);
+    // --- BullMQ Negotiation Workers (fan-out + expiry) ---
+    startNegotiationJobs(prisma, redis);
+
+    // --- SharedRides materialization worker (5-min tick) ---
+    startSharedRidesWorker(prisma);
+
+    // --- Stale-state reaper (10-min tick): auto-cancel abandoned trips/deliveries ---
+    startStaleStateWorker(prisma, redis);
+
+    // --- Scheduled maintenance: auto-lift expired temporary suspensions ---
+    // BusinessRules: "expired temporary suspensions are lifted automatically (cron)".
+    // Run once at startup, then hourly. This is a single-instance local deployment, so
+    // a simple interval is sufficient (no distributed lock required).
+    const runSuspensionExpiry = async () => {
+      try {
+        const { lifted } = await processExpiredSuspensions(prisma);
+        if (lifted > 0) fastify.log.info(`🔓 Auto-lifted ${lifted} expired suspension(s)`);
+      } catch (err) {
+        fastify.log.error({ err }, 'Failed to process expired suspensions');
+      }
+    };
+    void runSuspensionExpiry();
+    suspensionExpiryTimer = setInterval(() => void runSuspensionExpiry(), 60 * 60 * 1000);
+
+    // --- Driver GEO ↔ DB status reconciliation (30s tick) ---
+    // Ensures ONLINE drivers with a known last position are always in the
+    // matching GEO index, even after a restart or a missed socket transition.
+    geoReconcilerTimer = startDriverGeoReconciler(prisma, redis);
+  } else {
+    fastify.log.info('⚙️ Workers run in a separate process (WORKERS_INLINE=false)');
+  }
+
+  // Realtime bridge: always in the process that owns Socket.IO.
+  startNegotiationBridge(io, redis);
 
   // --- Socket.IO HTTP server error guard (ResilienceAudit #14) ---
   // Without this, an EADDRINUSE (or any listen error) surfaces as an unhandled
@@ -312,7 +366,8 @@ async function startServer() {
   const shutdown = async (signal: string, exitCode = 0) => {
     // eslint-disable-next-line no-console
     console.log(`${signal} received, shutting down gracefully...`);
-    clearInterval(suspensionExpiryTimer);
+    if (suspensionExpiryTimer) clearInterval(suspensionExpiryTimer);
+    if (geoReconcilerTimer) clearInterval(geoReconcilerTimer);
     await fastify.close();
     await prisma.$disconnect();
     await redis.quit();

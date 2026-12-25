@@ -513,10 +513,22 @@ export const sharedRidesRoutes: FastifyPluginAsync = async (fastify: FastifyInst
       if (!booking || booking.rideId !== id) {
         return reply.status(404).send({ error: 'NOT_FOUND', message: 'Booking not found' });
       }
-      await prisma.seatBooking.update({
-        where: { id: bid },
+      if (booking.paymentMethod !== 'CASH' || booking.status !== 'CONFIRMED' || booking.cashCollectedByDriver) {
+        return reply.status(409).send({ error: 'INVALID_STATE', message: 'Cash is not awaiting collection for this booking' });
+      }
+      const updated = await prisma.seatBooking.updateMany({
+        where: {
+          id: bid,
+          rideId: id,
+          paymentMethod: 'CASH',
+          status: 'CONFIRMED',
+          cashCollectedByDriver: false,
+        },
         data: { cashCollectedByDriver: true, status: 'COMPLETED' },
       });
+      if (updated.count === 0) {
+        return reply.status(409).send({ error: 'ALREADY_CONFIRMED', message: 'Cash already confirmed' });
+      }
       return reply.send({ confirmed: true });
     },
   );

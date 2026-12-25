@@ -1,13 +1,15 @@
-/**
- * @ubercole/api — API client
- *
- * This package provides a typed HTTP client for communicating with the
- * UberCole backend (Fastify + Socket.IO).
- *
- * Import from apps/packages:
- *   import { ApiClient } from '@ubercole/api';
- */
-
-// Placeholder — API client implementation will be added as the project grows.
-
 export const API_CLIENT_VERSION = '0.0.1';
+
+export interface ApiClientOptions {
+  baseUrl: string;
+  getToken?: () => Promise<string | null>;
+  fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+}
+
+export interface ApiResult<T> {
+  ok: boolean;
+  data: T;
+  error?: string;
+  status?: number;
+}

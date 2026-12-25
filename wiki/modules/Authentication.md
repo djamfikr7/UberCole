@@ -197,7 +197,7 @@ See [[../../RiskRegister]] — entity-specific risks documented inline.
 - V2: Email/phone verification flow (currently auto-verified for MVP)
 - V2: OAuth/social login providers
 - V2: Multi-factor authentication
-- V2: Session management dashboard
+- Session management API implemented 2026-12-14 (`GET/DELETE /auth/sessions`, `revoke-others`, `revoke-all` in `auth.routes.ts`); client dashboard UI still pending. Access tokens remain valid up to 15 min after revoke (stateless JWT)
 
 ## Related
 

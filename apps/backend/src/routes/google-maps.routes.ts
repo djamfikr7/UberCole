@@ -17,7 +17,7 @@ import {
   googlePlacesDetails,
   googleForwardGeocode,
   GoogleMapsError,
-} from '../services/google-maps.service';
+} from '../services/google-maps.service.js';
 
 const autocompleteSchema = {
   type: 'object',

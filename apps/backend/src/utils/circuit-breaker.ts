@@ -105,3 +105,11 @@ export const osrmBreaker = new CircuitBreaker('osrm', {
   failureThreshold: 3,
   maxRetries: 0,
 });
+// The public OSRM demo is a different upstream than the local container: a
+// dead local instance must not open the breaker for the fallback (it did,
+// which silently degraded every route to a straight line).
+export const osrmFallbackBreaker = new CircuitBreaker('osrm-fallback', {
+  timeoutMs: 8000,
+  failureThreshold: 3,
+  maxRetries: 0,
+});

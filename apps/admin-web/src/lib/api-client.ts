@@ -1,4 +1,4 @@
-const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
+const API_URL = process.env.NEXT_PUBLIC_API_URL || (typeof window !== 'undefined' ? window.location.origin : '');
 
 const REQUEST_TIMEOUT_MS = 10_000;
 const MAX_GET_RETRIES = 2;
@@ -60,9 +60,11 @@ async function refreshToken(): Promise<string | null> {
     // Guard the refresh body — a non-JSON response just fails the refresh.
     const json = await res.json().catch(() => null);
     const newToken = json?.accessToken ?? json?.data?.accessToken;
+    const newRefreshToken = json?.refreshToken ?? json?.data?.refreshToken;
     if (newToken) {
       localStorage.setItem('access_token', newToken);
       document.cookie = `access_token=${newToken}; path=/; max-age=${60 * 60 * 24 * 7}; SameSite=Lax`;
+      if (newRefreshToken) localStorage.setItem('refresh_token', newRefreshToken);
     }
     return newToken ?? null;
   } catch {
@@ -72,7 +74,11 @@ async function refreshToken(): Promise<string | null> {
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const maxRetries = method === 'GET' ? MAX_GET_RETRIES : 0;
+  // Only send Content-Type when there IS a body — Fastify rejects empty JSON bodies
+  const bodyPayload: string | null = body !== undefined && body !== null ? JSON.stringify(body) : null;
   let token = typeof window !== 'undefined' ? localStorage.getItem('access_token') : null;
+  const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
+  if (bodyPayload !== null) headers['Content-Type'] = 'application/json';
   let refreshed = false;
 
   for (let attempt = 0; ; attempt++) {
@@ -80,11 +86,8 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
     try {
       res = await fetchWithTimeout(`${API_URL}${path}`, {
         method,
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
-        body: body ? JSON.stringify(body) : undefined,
+        headers,
+        ...(bodyPayload !== null ? { body: bodyPayload } : {}),
       });
     } catch {
       // Network error / timeout — retry GETs with backoff, then fail typed.
@@ -101,6 +104,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
       const newToken = await refreshTokenSingleFlight();
       if (newToken) {
         token = newToken;
+        headers['Authorization'] = `Bearer ${newToken}`;
         refreshed = true;
         continue;
       }
@@ -122,7 +126,9 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 
     // JSON parse guard — a non-JSON body on a 2xx is a protocol violation;
     // on an error response fall back to the HTTP error below.
-    let json: { error?: { code?: string; message?: string; details?: unknown }; data?: unknown } = {};
+    // Backend envelope is flat: { error: 'CODE', message } (Zod adds details).
+    // Some legacy paths send nested { error: { code, message } } — handle both.
+    let json: { error?: string | { code?: string; message?: string; details?: unknown }; message?: string; data?: unknown } = {};
     const text = await res.text();
     if (text) {
       try {
@@ -134,12 +140,14 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
       }
     }
     if (!res.ok) {
-      throw new ApiError(
-        json?.error?.code ?? 'UNKNOWN',
-        json?.error?.message ?? res.statusText,
-        res.status,
-        json?.error?.details
-      );
+      const code = typeof json?.error === 'string' ? json.error : (json?.error?.code ?? 'UNKNOWN');
+      const nestedMessage = typeof json?.error === 'object' ? json?.error?.message : undefined;
+      const nestedDetails = typeof json?.error === 'object' ? json?.error?.details : undefined;
+      // Keep the whole parsed body as details when the envelope has no explicit
+      // details: some endpoints answer an error status with a report payload
+      // (e.g. audit-chain verify returns its break list with 409).
+      const details = nestedDetails ?? (Object.keys(json ?? {}).length > 0 ? json : undefined);
+      throw new ApiError(code, json?.message ?? nestedMessage ?? res.statusText, res.status, details);
     }
     return (json.data ?? json) as T;
   }

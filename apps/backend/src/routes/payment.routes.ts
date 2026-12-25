@@ -23,7 +23,7 @@ import { notifyUser } from '../services/notification.service.js';
 const chargeSchema = z.object({
   tripId: z.string().min(1),
   amount: z.number().positive(),
-  currency: z.string().min(3).max(3).optional().default('USD'),
+  currency: z.string().min(3).max(3).optional().default('DZD'),
 });
 
 export const paymentRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) => {
@@ -53,8 +53,12 @@ export const paymentRoutes: FastifyPluginAsync = async (fastify: FastifyInstance
 
     const userId = (request as { user: { userId: string; role: string } }).user.userId;
     const role = (request as { user: { userId: string; role: string } }).user.role;
-    if (role === 'RIDER' && trip.riderId !== userId) {
+    if (role !== 'RIDER' || trip.riderId !== userId) {
       return reply.status(403).send({ error: 'FORBIDDEN' });
+    }
+    // The charge amount is always bound to the trip's settled fare.
+    if (Math.abs(amount - Number(trip.fareFinal ?? trip.fareEstimate)) > 0.01) {
+      return reply.status(422).send({ error: 'INVALID_AMOUNT', message: 'Amount does not match the trip fare' });
     }
 
     const result = await chargeTrip(prisma, {
@@ -107,7 +111,7 @@ export const paymentRoutes: FastifyPluginAsync = async (fastify: FastifyInstance
       void notifyUser(prisma, trip.riderId, {
         type: 'PAYMENT_CONFIRMED',
         title: 'Payment received',
-        body: `Your cash payment of $${Number(trip.fareEstimate).toFixed(2)} was confirmed by the driver. Thank you!`,
+        body: `Your cash payment of ${Number(trip.fareEstimate).toFixed(2)} DA was confirmed by the driver. Thank you!`,
         data: { tripId, paymentId: result.paymentId },
       });
     }
@@ -148,9 +152,21 @@ export const paymentRoutes: FastifyPluginAsync = async (fastify: FastifyInstance
     });
   });
 
-  // GET /payments/:tripId — payment summary
+  // GET /payments/:tripId — payment summary (only the trip's rider, driver, or staff)
   fastify.get('/:tripId', { preHandler: [authenticate] }, async (request, reply) => {
     const { tripId } = request.params as { tripId: string };
+    const { userId, role } = (request as { user: { userId: string; role: string } }).user;
+    const trip = await prisma.trip.findUnique({
+      where: { id: tripId },
+      select: { riderId: true, driver: { select: { userId: true } } },
+    });
+    if (!trip) return reply.status(404).send({ error: 'NOT_FOUND', message: 'Trip not found' });
+    const isOwner =
+      role === 'ADMIN' ||
+      role === 'DISPATCHER' ||
+      trip.riderId === userId ||
+      trip.driver?.userId === userId;
+    if (!isOwner) return reply.status(403).send({ error: 'FORBIDDEN' });
     const summary = await getTripPaymentSummary(prisma, tripId);
     if (!summary) {
       return reply.status(404).send({ error: 'NOT_FOUND', message: 'Trip not found' });

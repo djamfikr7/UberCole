@@ -1,9 +1,20 @@
 'use client';
+
 /**
  * A-016 System Settings
- * Platform-wide configuration: commission rate, support hours, maintenance mode.
+ * Platform-wide configuration: commission, payout day, cancellations,
+ * maintenance mode, support contacts, currency and timezone.
  */
-import { useEffect, useState } from 'react';
+
+import { useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Loader2, Save, Settings as SettingsIcon } from 'lucide-react';
+import { api } from '@/lib/api-client';
+import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
+import { ErrorState, Skeleton } from '@/components/ui/state-views';
+import { useToast } from '@/components/ui/toast';
 
 interface Settings {
   commissionRate: number;
@@ -17,108 +28,174 @@ interface Settings {
 }
 
 const DEFAULTS: Settings = {
-  commissionRate: 20, maxCancellationPerDay: 3, driverPayoutDay: 'THURSDAY',
-  maintenanceMode: false, supportEmail: 'support@ubercole.dz', supportPhone: '+213-555-000-000',
-  currency: 'DZD', timezone: 'Africa/Algiers',
+  commissionRate: 20,
+  maxCancellationPerDay: 3,
+  driverPayoutDay: 'THURSDAY',
+  maintenanceMode: false,
+  supportEmail: 'support@ubercole.dz',
+  supportPhone: '+213-555-000-000',
+  currency: 'DZD',
+  timezone: 'Africa/Algiers',
 };
 
+const PAYOUT_DAYS = ['MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'SUNDAY'];
+
+function Field({ label, children, hint }: { label: string; children: React.ReactNode; hint?: string }) {
+  return (
+    <div>
+      <label className="mb-1 block text-sm font-medium text-foreground dark:text-foreground">{label}</label>
+      {children}
+      {hint && <p className="mt-1 text-xs text-muted-foreground">{hint}</p>}
+    </div>
+  );
+}
+
 export default function SettingsPage() {
-  const [settings, setSettings] = useState<Settings>(DEFAULTS);
-  const [saving, setSaving] = useState(false);
-  const [saved, setSaved] = useState(false);
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const [form, setForm] = useState<Settings | null>(null);
 
-  useEffect(() => {
-    fetch('/api/v1/admin/settings', { headers: { Authorization: `Bearer ${localStorage.getItem('accessToken')}` } })
-      .then(r => r.json()).then(d => { if (d.settings) setSettings(d.settings); })
-      .catch(() => {});
-  }, []);
+  const { data, isLoading, error, refetch } = useQuery({
+    queryKey: ['admin-settings'],
+    queryFn: () => api.get<{ settings: Settings }>('/api/v1/admin/settings'),
+  });
 
-  const save = async () => {
-    setSaving(true);
-    await fetch('/api/v1/admin/settings', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${localStorage.getItem('accessToken')}` },
-      body: JSON.stringify(settings),
-    });
-    setSaving(false);
-    setSaved(true);
-    setTimeout(() => setSaved(false), 3000);
-  };
+  const settings = form ?? data?.settings ?? DEFAULTS;
+  const update = <K extends keyof Settings>(key: K, value: Settings[K]) => setForm({ ...settings, [key]: value });
+
+  const save = useMutation({
+    mutationFn: (payload: Settings) => api.put<{ saved: boolean; keys: string[] }>('/api/v1/admin/settings', payload),
+    onSuccess: (_res, payload) => {
+      qc.setQueryData(['admin-settings'], { settings: payload });
+      setForm(null);
+      toast('Settings saved');
+    },
+    onError: () => toast('Failed to save settings', 'error'),
+  });
 
   return (
-    <div className="p-8 max-w-3xl">
-      <h1 className="text-2xl font-bold mb-6">System Settings</h1>
-      {saved && <div className="bg-green-50 text-green-700 rounded p-3 mb-4 text-sm">Settings saved successfully!</div>}
+    <div className="max-w-3xl space-y-4 p-6">
+      <header className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold">Settings</h1>
+          <p className="mt-1 text-sm text-muted-foreground">Platform-wide configuration</p>
+        </div>
+        <SettingsIcon size={20} className="text-muted-foreground" />
+      </header>
 
-      <div className="bg-white rounded-lg border p-6 space-y-6">
-        {/* Financial */}
-        <section>
-          <h2 className="font-semibold text-gray-800 mb-3">Financial</h2>
-          <div className="grid grid-cols-2 gap-4">
-            <div>
-              <label className="block text-sm text-gray-600 mb-1">Commission Rate (%)</label>
-              <input className="w-full border rounded px-3 py-2" type="number" value={settings.commissionRate} onChange={e => setSettings({ ...settings, commissionRate: +e.target.value })} />
+      {error ? (
+        <ErrorState
+          title="Failed to load settings"
+          onRetry={() => refetch()}
+          className="rounded-lg border border-border bg-white dark:border-border dark:bg-card"
+        />
+      ) : isLoading ? (
+        <Card className="space-y-6 p-6">
+          {Array.from({ length: 4 }).map((_, i) => (
+            <div key={i} className="grid grid-cols-1 gap-4 md:grid-cols-2">
+              <div className="space-y-2">
+                <Skeleton className="h-3 w-28" />
+                <Skeleton className="h-10 w-full" />
+              </div>
+              <div className="space-y-2">
+                <Skeleton className="h-3 w-24" />
+                <Skeleton className="h-10 w-full" />
+              </div>
             </div>
-            <div>
-              <label className="block text-sm text-gray-600 mb-1">Driver Payout Day</label>
-              <select className="w-full border rounded px-3 py-2" value={settings.driverPayoutDay} onChange={e => setSettings({ ...settings, driverPayoutDay: e.target.value })}>
-                {['MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'SUNDAY'].map(d => <option key={d} value={d}>{d}</option>)}
-              </select>
+          ))}
+        </Card>
+      ) : (
+        <Card className="space-y-6 p-6">
+          {/* Financial */}
+          <section>
+            <h2 className="mb-3 font-semibold text-foreground">Financial</h2>
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+              <Field label="Commission Rate (%)">
+                <Input
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={settings.commissionRate}
+                  onChange={(e) => update('commissionRate', Number(e.target.value))}
+                />
+              </Field>
+              <Field label="Driver Payout Day">
+                <select
+                  className="h-10 w-full rounded-md border border-border bg-white px-3 text-sm dark:border-border dark:bg-card"
+                  value={settings.driverPayoutDay}
+                  onChange={(e) => update('driverPayoutDay', e.target.value)}
+                >
+                  {PAYOUT_DAYS.map((d) => <option key={d} value={d}>{d}</option>)}
+                </select>
+              </Field>
             </div>
-          </div>
-        </section>
+          </section>
 
-        {/* Operations */}
-        <section>
-          <h2 className="font-semibold text-gray-800 mb-3">Operations</h2>
-          <div className="grid grid-cols-2 gap-4">
-            <div>
-              <label className="block text-sm text-gray-600 mb-1">Max Cancellations/Day (rider)</label>
-              <input className="w-full border rounded px-3 py-2" type="number" value={settings.maxCancellationPerDay} onChange={e => setSettings({ ...settings, maxCancellationPerDay: +e.target.value })} />
+          {/* Operations */}
+          <section>
+            <h2 className="mb-3 font-semibold text-foreground">Operations</h2>
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+              <Field label="Max Cancellations/Day (rider)">
+                <Input
+                  type="number"
+                  min={0}
+                  value={settings.maxCancellationPerDay}
+                  onChange={(e) => update('maxCancellationPerDay', Number(e.target.value))}
+                />
+              </Field>
+              <div className="flex items-end">
+                <label className="flex cursor-pointer items-center gap-3 pb-2">
+                  <input
+                    type="checkbox"
+                    checked={settings.maintenanceMode}
+                    onChange={(e) => update('maintenanceMode', e.target.checked)}
+                    className="h-5 w-5 accent-primary"
+                  />
+                  <span className="text-sm text-foreground">
+                    Maintenance Mode
+                    {settings.maintenanceMode && <span className="ml-1 font-bold text-danger">(ON)</span>}
+                  </span>
+                </label>
+              </div>
             </div>
-            <div className="flex items-end">
-              <label className="flex items-center gap-3 cursor-pointer">
-                <input type="checkbox" checked={settings.maintenanceMode} onChange={e => setSettings({ ...settings, maintenanceMode: e.target.checked })} className="w-5 h-5" />
-                <span className="text-sm text-gray-700">Maintenance Mode {settings.maintenanceMode && <span className="text-red-600 font-bold">(ON)</span>}</span>
-              </label>
-            </div>
-          </div>
-        </section>
+          </section>
 
-        {/* Support */}
-        <section>
-          <h2 className="font-semibold text-gray-800 mb-3">Support</h2>
-          <div className="grid grid-cols-2 gap-4">
-            <div>
-              <label className="block text-sm text-gray-600 mb-1">Support Email</label>
-              <input className="w-full border rounded px-3 py-2" value={settings.supportEmail} onChange={e => setSettings({ ...settings, supportEmail: e.target.value })} />
+          {/* Support */}
+          <section>
+            <h2 className="mb-3 font-semibold text-foreground">Support</h2>
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+              <Field label="Support Email">
+                <Input
+                  type="email"
+                  value={settings.supportEmail}
+                  onChange={(e) => update('supportEmail', e.target.value)}
+                />
+              </Field>
+              <Field label="Support Phone">
+                <Input value={settings.supportPhone} onChange={(e) => update('supportPhone', e.target.value)} />
+              </Field>
             </div>
-            <div>
-              <label className="block text-sm text-gray-600 mb-1">Support Phone</label>
-              <input className="w-full border rounded px-3 py-2" value={settings.supportPhone} onChange={e => setSettings({ ...settings, supportPhone: e.target.value })} />
-            </div>
-          </div>
-        </section>
+          </section>
 
-        {/* Locale */}
-        <section>
-          <h2 className="font-semibold text-gray-800 mb-3">Locale</h2>
-          <div className="grid grid-cols-2 gap-4">
-            <div>
-              <label className="block text-sm text-gray-600 mb-1">Currency</label>
-              <input className="w-full border rounded px-3 py-2" value={settings.currency} onChange={e => setSettings({ ...settings, currency: e.target.value })} />
+          {/* Locale */}
+          <section>
+            <h2 className="mb-3 font-semibold text-foreground">Locale</h2>
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+              <Field label="Currency">
+                <Input value={settings.currency} onChange={(e) => update('currency', e.target.value)} />
+              </Field>
+              <Field label="Timezone">
+                <Input value={settings.timezone} onChange={(e) => update('timezone', e.target.value)} />
+              </Field>
             </div>
-            <div>
-              <label className="block text-sm text-gray-600 mb-1">Timezone</label>
-              <input className="w-full border rounded px-3 py-2" value={settings.timezone} onChange={e => setSettings({ ...settings, timezone: e.target.value })} />
-            </div>
-          </div>
-        </section>
+          </section>
 
-        <button onClick={save} disabled={saving} className={`w-full py-3 rounded-md text-white font-medium ${saving ? 'bg-blue-300' : 'bg-blue-600 hover:bg-blue-700'}`}>
-          {saving ? 'Saving...' : 'Save Settings'}
-        </button>
-      </div>
+          <Button fullWidth onClick={() => save.mutate(settings)} disabled={save.isPending}>
+            {save.isPending ? <Loader2 size={16} className="animate-spin" /> : <Save size={16} />}
+            {save.isPending ? 'Saving…' : 'Save Settings'}
+          </Button>
+        </Card>
+      )}
     </div>
   );
 }

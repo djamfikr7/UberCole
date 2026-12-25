@@ -1,0 +1,11 @@
+# Daily CPU pulse at 03:00 server time: 90 minutes of one core at nice 19.
+# Only needed if the stack stays stopped for several days (see busy.sh).
+
+[Unit]
+Description=UberCole daily CPU pulse
+
+[Service]
+Type=simple
+Nice=19
+Environment=PULSE_MINUTES=90
+ExecStart=/usr/local/bin/ubercole-busy

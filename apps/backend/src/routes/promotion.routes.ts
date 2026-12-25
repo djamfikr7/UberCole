@@ -16,7 +16,7 @@ import {
   createPromotion,
   listPromotions,
   validatePromo,
-} from '../services/promotions.service';
+} from '../services/promotions.service.js';
 
 const vehicleTypeSchema = z.enum(['ECONOMY', 'COMFORT', 'PREMIUM', 'XL', 'LUX', 'BIKE']);
 const createPromoSchema = z.object({

@@ -112,7 +112,7 @@ describe('calculateFareEstimate', () => {
     expect(result.bookingFee).toBe(1.0);
     expect(result.surgeMultiplier).toBe(1.0);
     expect(result.promoDiscount).toBe(0);
-    expect(result.currency).toBe('USD');
+    expect(result.currency).toBe('DZD');
   });
 
   it('respects minimum fare floor', async () => {

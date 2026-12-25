@@ -20,7 +20,8 @@ import {
   ActivityIndicator,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { useI18n } from '@ubercole/shared';
+import { formatCurrency, useI18n } from '@ubercole/shared';
+import type { Locale } from '@ubercole/shared';
 import { apiRequest } from '../../lib/api-client';
 
 // ---------------------------------------------------------------------------
@@ -52,12 +53,12 @@ interface PromoCard {
 // Helpers
 // ---------------------------------------------------------------------------
 
-function discountLabel(p: PromoCard): string {
+function discountLabel(p: PromoCard, locale: Locale): string {
   switch (p.type) {
     case 'PERCENTAGE':
       return `${p.value}% OFF`;
     case 'FIXED':
-      return `$${Number(p.value).toFixed(2)} OFF`;
+      return `${formatCurrency(p.value, locale)} OFF`;
     case 'FREE_RIDE':
       return 'FREE RIDE';
     default:
@@ -78,7 +79,7 @@ function fmtExpiry(iso: string): string {
 // ---------------------------------------------------------------------------
 
 export default function PromotionsScreen() {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [code, setCode] = useState('');
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -127,12 +128,12 @@ export default function PromotionsScreen() {
     >
       <View
         className="w-10 h-10 rounded-full items-center justify-center mr-md"
-        style={{ backgroundColor: p.active ? '#D1FAE5' : '#E2E8F0' }}
+        style={{ backgroundColor: p.active ? '#D1FAE5' : '#E2D8DD' }}
       >
         <Ionicons
           name={p.active ? 'checkmark-circle' : 'time-outline'}
           size={20}
-          color={p.active ? '#10B981' : '#94A3B8'}
+          color={p.active ? '#0E9F7B' : '#8C8294'}
         />
       </View>
       <View className="flex-1 pr-sm">
@@ -140,13 +141,13 @@ export default function PromotionsScreen() {
           <Text className="text-heading3 text-text-primary">{p.code}</Text>
           <View
             className="rounded-full px-sm py-xs ml-sm"
-            style={{ backgroundColor: p.active ? '#10B9811A' : '#94A3B81A' }}
+            style={{ backgroundColor: p.active ? '#0E9F7B1A' : '#8C82941A' }}
           >
             <Text
               className="text-caption font-bold"
-              style={{ color: p.active ? '#10B981' : '#94A3B8' }}
+              style={{ color: p.active ? '#0E9F7B' : '#8C8294' }}
             >
-              {discountLabel(p)}
+              {discountLabel(p, locale)}
             </Text>
           </View>
         </View>
@@ -155,7 +156,7 @@ export default function PromotionsScreen() {
         </Text>
         {p.minTripFare !== null && p.minTripFare > 0 && (
           <Text className="text-caption text-text-tertiary mt-xs">
-            Min trip fare ${Number(p.minTripFare).toFixed(2)}
+            Min trip fare {formatCurrency(p.minTripFare, locale)}
           </Text>
         )}
       </View>
@@ -174,7 +175,7 @@ export default function PromotionsScreen() {
         <TextInput
           className="flex-1 bg-surface-card rounded-md px-md py-sm text-body text-text-primary border border-border mr-sm"
           placeholder="Enter promo code"
-          placeholderTextColor="#94A3B8"
+          placeholderTextColor="#8C8294"
           value={code}
           onChangeText={setCode}
           autoCapitalize="characters"
@@ -201,7 +202,7 @@ export default function PromotionsScreen() {
 
       {error !== null && (
         <View className="flex-row items-center bg-surface-card rounded-lg p-md mb-md border border-brand-danger">
-          <Ionicons name="alert-circle-outline" size={18} color="#EF4444" style={{ marginRight: 8 }} />
+          <Ionicons name="alert-circle-outline" size={18} color="#FF5A6E" style={{ marginRight: 8 }} />
           <Text className="text-bodySmall text-brand-danger flex-1">{error}</Text>
         </View>
       )}
@@ -225,7 +226,7 @@ export default function PromotionsScreen() {
       {/* Empty state */}
       {promos.length === 0 && (
         <View className="items-center py-2xl">
-          <Ionicons name="ticket-outline" size={48} color="#94A3B8" />
+          <Ionicons name="ticket-outline" size={48} color="#8C8294" />
           <Text className="text-body text-text-tertiary mt-md text-center">
             No promotions yet{'\n'}Enter a code above to check it
           </Text>

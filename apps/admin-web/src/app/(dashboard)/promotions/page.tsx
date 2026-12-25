@@ -193,7 +193,7 @@ export default function PromotionsPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold">Promotions</h1>
-          <p className="mt-1 text-sm text-slate-500">Promo codes, discounts and usage limits</p>
+          <p className="mt-1 text-sm text-muted-foreground">Promo codes, discounts and usage limits</p>
         </div>
         <Button size="sm" onClick={() => setEditing({ id: null, form: EMPTY_FORM })}>
           <Plus size={14} /> New Promotion
@@ -203,7 +203,7 @@ export default function PromotionsPage() {
       {/* Filters */}
       <div className="flex flex-wrap items-center gap-3">
         <div className="relative">
-          <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+          <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
           <Input
             placeholder="Search by code…"
             className="w-56 pl-8"
@@ -218,8 +218,8 @@ export default function PromotionsPage() {
               onClick={() => setStatusFilter(s)}
               className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
                 statusFilter === s
-                  ? 'bg-sky-500 text-white'
-                  : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700'
+                  ? 'bg-primary text-primary-foreground'
+                  : 'bg-white text-muted-foreground border border-border hover:bg-background dark:bg-card dark:text-muted-foreground dark:border-border'
               }`}
             >
               {s}
@@ -229,9 +229,9 @@ export default function PromotionsPage() {
       </div>
 
       {error ? (
-        <ErrorState title="Failed to load promotions" onRetry={() => refetch()} className="rounded-lg border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-800" />
+        <ErrorState title="Failed to load promotions" onRetry={() => refetch()} className="rounded-lg border border-border bg-white dark:border-border dark:bg-card" />
       ) : (
-        <div className="rounded-lg border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-800/40">
+        <div className="rounded-lg border border-border bg-white dark:border-border dark:bg-card/40">
           {isLoading ? (
             <TableSkeleton rows={5} cols={7} />
           ) : promos.length === 0 ? (
@@ -255,22 +255,22 @@ export default function PromotionsPage() {
                     const pct = Math.min(100, (p.usesCount / Math.max(1, p.maxUses)) * 100);
                     return (
                       <TR key={p.id}>
-                        <TD><span className="font-mono font-bold text-sky-600 dark:text-sky-400">{p.code}</span></TD>
+                        <TD><span className="font-mono font-bold text-primary dark:text-primary">{p.code}</span></TD>
                         <TD className="font-medium">{discountLabel(p)}</TD>
                         <TD>
                           <div className="flex items-center gap-2">
-                            <div className="h-1.5 w-20 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700">
-                              <div className="h-full rounded-full bg-sky-500" style={{ width: `${pct}%` }} />
+                            <div className="h-1.5 w-20 overflow-hidden rounded-full bg-muted dark:bg-elevated">
+                              <div className="h-full rounded-full bg-primary" style={{ width: `${pct}%` }} />
                             </div>
-                            <span className="text-xs text-slate-500">{p.usesCount}/{p.maxUses}</span>
+                            <span className="text-xs text-muted-foreground">{p.usesCount}/{p.maxUses}</span>
                           </div>
                         </TD>
-                        <TD className="text-xs text-slate-500">
+                        <TD className="text-xs text-muted-foreground">
                           {new Date(p.validFrom).toLocaleDateString()} → {new Date(p.validTo).toLocaleDateString()}
                         </TD>
                         <TD>
                           {p.applicableVehicleTypes.length === 0 ? (
-                            <span className="text-xs text-slate-400">All</span>
+                            <span className="text-xs text-muted-foreground">All</span>
                           ) : (
                             <div className="flex flex-wrap gap-1">
                               {p.applicableVehicleTypes.map((v) => (
@@ -290,7 +290,7 @@ export default function PromotionsPage() {
                               <Pencil size={14} />
                             </Button>
                             <Button size="sm" variant="ghost" aria-label={`Delete ${p.code}`} onClick={() => setDeleting(p)}>
-                              <Trash2 size={14} className="text-red-500" />
+                              <Trash2 size={14} className="text-danger" />
                             </Button>
                           </div>
                         </TD>
@@ -338,7 +338,7 @@ export default function PromotionsPage() {
               <div>
                 <label className="mb-1 block text-sm font-medium">Type</label>
                 <select
-                  className="h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm dark:border-slate-600 dark:bg-slate-800"
+                  className="h-10 w-full rounded-md border border-border bg-white px-3 text-sm dark:border-border dark:bg-card"
                   value={f.type}
                   onChange={(e) => setField('type', e.target.value as PromoForm['type'])}
                 >
@@ -351,48 +351,48 @@ export default function PromotionsPage() {
 
             <div className="grid grid-cols-3 gap-3">
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-500">
+                <label className="mb-1 block text-xs font-medium text-muted-foreground">
                   {f.type === 'PERCENTAGE' ? 'Discount (%)' : f.type === 'FIXED' ? 'Discount (DZD)' : 'Value'}
                 </label>
                 <Input type="number" min="0" step="0.01" value={f.value} onChange={(e) => setField('value', e.target.value)} />
               </div>
               {f.type === 'PERCENTAGE' && (
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-500">Max discount (DZD)</label>
+                  <label className="mb-1 block text-xs font-medium text-muted-foreground">Max discount (DZD)</label>
                   <Input type="number" min="0" step="0.01" placeholder="optional" value={f.maxDiscount} onChange={(e) => setField('maxDiscount', e.target.value)} />
                 </div>
               )}
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-500">Min trip fare (DZD)</label>
+                <label className="mb-1 block text-xs font-medium text-muted-foreground">Min trip fare (DZD)</label>
                 <Input type="number" min="0" step="0.01" placeholder="optional" value={f.minTripFare} onChange={(e) => setField('minTripFare', e.target.value)} />
               </div>
             </div>
 
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-500">Max total uses</label>
+                <label className="mb-1 block text-xs font-medium text-muted-foreground">Max total uses</label>
                 <Input type="number" min="1" step="1" value={f.maxUses} onChange={(e) => setField('maxUses', e.target.value)} />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-500">Per-user limit</label>
+                <label className="mb-1 block text-xs font-medium text-muted-foreground">Per-user limit</label>
                 <Input type="number" min="1" step="1" value={f.perUserLimit} onChange={(e) => setField('perUserLimit', e.target.value)} />
               </div>
             </div>
 
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-500">Valid from</label>
+                <label className="mb-1 block text-xs font-medium text-muted-foreground">Valid from</label>
                 <Input type="date" value={f.validFrom} onChange={(e) => setField('validFrom', e.target.value)} />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-500">Valid to</label>
+                <label className="mb-1 block text-xs font-medium text-muted-foreground">Valid to</label>
                 <Input type="date" value={f.validTo} onChange={(e) => setField('validTo', e.target.value)} />
               </div>
             </div>
 
             <div>
-              <label className="mb-1 block text-xs font-medium text-slate-500">
-                Applicable vehicle types <span className="text-slate-400">(none = all)</span>
+              <label className="mb-1 block text-xs font-medium text-muted-foreground">
+                Applicable vehicle types <span className="text-muted-foreground">(none = all)</span>
               </label>
               <div className="flex flex-wrap gap-1.5">
                 {VEHICLE_TYPES.map((v) => {
@@ -404,8 +404,8 @@ export default function PromotionsPage() {
                       onClick={() => toggleVehicle(v)}
                       className={`rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
                         on
-                          ? 'border-sky-500 bg-sky-500 text-white'
-                          : 'border-slate-300 text-slate-600 hover:bg-slate-50 dark:border-slate-600 dark:text-slate-300'
+                          ? 'border-primary bg-primary text-primary-foreground'
+                          : 'border-border text-muted-foreground hover:bg-background dark:border-border dark:text-muted-foreground'
                       }`}
                     >
                       {v}

@@ -1,0 +1,177 @@
+/**
+ * aurora.css — Aurora theme bridge for the UberCole design system.
+ *
+ * Import AFTER ./tokens.css and after the Tailwind/NativeWind base:
+ *
+ *   @import './tokens.css';
+ *   @import './aurora.css';
+ *
+ * It keeps UberCole's existing variable NAMES (--brand-*, --surface-*, --map-*),
+ * so no component or screen changes: only the values move to the Aurora system
+ * from Cuxi/Yassir/design/tokens.css (dark-first, magenta signal, Arabic-first
+ * type, money-legible numerals).
+ *
+ * Theme switch stays UberCole's convention: `:root` = light (Aurora "paper"),
+ * `.dark` = dark (Aurora "ink"). Aurora is dark-first by intent, so app shells
+ * should mount with `dark` on the root by default — a one-line change, not a
+ * cascade inversion.
+ *
+ * Deliberate adaptations (documented, reversible):
+ *   - Aurora mint #37E0AE is a dark-theme success colour; on paper it is used as
+ *     #0E9F7B for text/icon contrast. Both are provided per theme below.
+ *   - Aurora plum #770653 replaces the generic violet as the "premium" hue.
+ */
+
+:root {
+  /* ── Brand: magenta is a SIGNAL, never a background field ── */
+  --brand-primary: #fb2576; /* Aurora signal */
+  --brand-primary-dark: #d91a60;
+  --brand-secondary: #0e9f7b; /* mint, darkened for paper */
+  --brand-accent: #ffb020; /* amber — ratings, caution */
+  --brand-danger: #ff5a6e;
+  --brand-purple: #770653; /* plum — premium class */
+  --brand-ink: #190610; /* accessible foreground on magenta/mint/amber */
+
+  /* ── Surfaces: warm paper, never pure white behind long text ── */
+  --surface-background: #f7f4f2;
+  --surface-card: #ffffff;
+  --surface-elevated: #ffffff;
+  --surface-subtle: #fcfaf9;
+  --surface-input: #f1ebe7;
+  --surface-overlay: rgba(26, 18, 36, 0.55);
+  --surface-dark-card: #1a1224; /* always-dark card (trip progress, fare hero) */
+  --surface-dark-elevated: #2b2036;
+
+  /* ── Text ── */
+  --text-primary: #17121c;
+  --text-secondary: #675d6d;
+  --text-tertiary: #8c8294;
+  /* Foreground for text placed ON brand fills (magenta/mint/amber).
+     Aurora rule: use ink, never white, on a signal colour (AA contrast). */
+  --text-inverse: #190610;
+  --text-on-dark: #ffffff;
+  --text-disabled: #c9bfc9;
+
+  /* ── Borders ── */
+  --border-default: rgba(23, 18, 28, 0.12);
+  --border-focus: #fb2576;
+  --border-error: #ff5a6e;
+
+  /* ── Status ── */
+  --status-success: #0e9f7b;
+  --status-warning: #ffb020;
+  --status-info: #6bb8ff;
+  --status-danger: #ff5a6e;
+
+  /* ── Map ── */
+  --map-bg: #ede6e1;
+  --map-route: #fb2576;
+  --map-route-completed: #c9bfc9;
+  --map-driver-pin: #0e9f7b;
+  --map-rider-pin: #fb2576;
+  --map-destination-pin: #ff5a6e;
+
+  /* ── Aurora additions (namespaced to avoid collisions) ── */
+  --aurora-paper: #f7f4f2;
+  --aurora-paper-2: #f1ebe7;
+  --aurora-signal-ink: #190610;
+  --aurora-font-lat: 'Gellix', 'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --aurora-font-ar:
+    'TheSansArab', 'IBM Plex Sans Arabic', 'Noto Kufi Arabic', system-ui, sans-serif;
+  --aurora-fs-12: 12px;
+  --aurora-lh-12: 18px;
+  --aurora-fs-14: 14px;
+  --aurora-lh-14: 21px;
+  --aurora-fs-16: 16px;
+  --aurora-lh-16: 24px;
+  --aurora-fs-22: 22px;
+  --aurora-lh-22: 28px;
+  --aurora-fs-28: 28px;
+  --aurora-lh-28: 34px;
+  --aurora-s-1: 4px;
+  --aurora-s-2: 8px;
+  --aurora-s-3: 12px;
+  --aurora-s-4: 16px;
+  --aurora-s-6: 24px;
+  --aurora-s-8: 32px;
+  --aurora-r-sm: 10px;
+  --aurora-r-md: 14px;
+  --aurora-r-lg: 20px;
+  --aurora-r-pill: 999px;
+  --aurora-t-fast: 120ms;
+  --aurora-t-base: 180ms;
+  --aurora-ease: cubic-bezier(0.2, 0, 0, 1);
+  --aurora-tap-min: 44px;
+  --aurora-tabbar-h: 66px;
+  --aurora-lh-ar-boost: 1.04;
+}
+
+.dark {
+  --brand-primary: #fb2576;
+  --brand-primary-dark: #ff4d8f;
+  --brand-secondary: #37e0ae; /* mint at full strength on ink */
+  --brand-accent: #ffb020;
+  --brand-danger: #ff5a6e;
+  --brand-purple: #b8337f; /* plum lifted for dark surfaces */
+  --brand-ink: #190610;
+
+  --surface-background: #0a0810; /* ink-950 */
+  --surface-card: #15101d; /* ink-800 */
+  --surface-elevated: #1f1829; /* ink-700 */
+  --surface-subtle: #100c17;
+  --surface-input: #211a2c;
+  --surface-overlay: rgba(0, 0, 0, 0.74);
+  --surface-dark-card: #0f0b16;
+  --surface-dark-elevated: #1c1526;
+
+  --text-primary: #f7f2f5;
+  --text-secondary: #b9aec2;
+  --text-tertiary: #918397;
+  /* Keep the same signal-foreground rule in dark mode. */
+  --text-inverse: #190610;
+  --text-on-dark: #f7f2f5;
+  --text-disabled: #5a4f63;
+
+  --border-default: rgba(255, 255, 255, 0.09);
+  --border-focus: #fb2576;
+  --border-error: #ff5a6e;
+
+  --status-success: #37e0ae;
+  --status-warning: #ffb020;
+  --status-info: #6bb8ff;
+  --status-danger: #ff5a6e;
+
+  --map-bg: #0a0810;
+  --map-route: #fb2576;
+  --map-route-completed: #4a3f55;
+  --map-driver-pin: #37e0ae;
+  --map-rider-pin: #fb2576;
+  --map-destination-pin: #ff5a6e;
+}
+
+/* ---------------------------------------------------------------------------
+   Numerals — money, ETA and range labels must never reflow or reorder in RTL.
+   This is the production defect observed in the reference app: "26 - 36 min"
+   rendered as "د 36 - 26". Isolating the numeric run fixes the whole class.
+   --------------------------------------------------------------------------- */
+.numeric,
+.money,
+.eta {
+  direction: ltr;
+  unicode-bidi: isolate;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Arabic type gets a touch more leading and its own family. */
+html[lang='ar'] body,
+html[lang='ar'] .type-body,
+html[lang='ar'] .type-h1,
+html[lang='ar'] .type-h2 {
+  font-family: var(--aurora-font-ar);
+  line-height: calc(1em * var(--aurora-lh-ar-boost));
+}
+
+/* Text on a magenta fill: use the pre-validated ink, never white. */
+.on-signal {
+  color: var(--aurora-signal-ink);
+}

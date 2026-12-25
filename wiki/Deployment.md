@@ -1,7 +1,7 @@
 ---
 title: Deployment Architecture & Production Runbook
 status: implemented
-last_updated: 2026-07-28
+last_updated: 2026-08-25
 ---
 
 # Deployment Architecture & Production Runbook
@@ -21,7 +21,9 @@ Local-first development with Docker Compose. Production deploys via Docker Compo
 | MinIO | 9000 (API), 9001 (console) | Object storage |
 | OSRM | 5000 | Routing |
 | Valhalla | 8002 | Alt routing |
-| Photon | 2322 | Geocoding |
+| ~~Photon~~ | ~~2322~~ | ~~Geocoding~~ **DISABLED** (2026-08-25): Official Docker image removed from Hub; backend falls back to public https://photon.komoot.io |
+
+**Note (2026-08-25):** Photon container is disabled in `docker-compose.yml` because the official `komoot/photon` image was removed from Docker Hub. The backend automatically falls back to the public Photon API when the local instance is unreachable. Re-enable if a valid Docker image becomes available.
 
 ### Start
 

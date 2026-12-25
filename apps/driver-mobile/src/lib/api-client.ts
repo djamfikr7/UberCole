@@ -10,6 +10,15 @@ export class ApiError extends Error {
   constructor(public code: string, message: string, public status: number) { super(message); }
 }
 
+/** Called when the access token cannot be refreshed (F12: no handshake loop). */
+let onSessionExpired: (() => void) | null = null;
+export function setSessionExpiredHandler(handler: (() => void) | null): void {
+  onSessionExpired = handler;
+}
+function signalSessionExpired(): void {
+  onSessionExpired?.();
+}
+
 /** fetch() with a hard timeout. RN has no AbortSignal.timeout, so use an
  *  AbortController + setTimeout (cleared once the request settles). */
 async function fetchWithTimeout(
@@ -52,6 +61,39 @@ export async function getToken(): Promise<string> {
     return localStorage.getItem('driver_access_token') ?? '';
   }
   return (await SecureStore.getItemAsync('driver_access_token')) ?? '';
+}
+
+/** JWT expiry (epoch ms) read without verifying the signature, or null. */
+function jwtExpiresAt(token: string): number | null {
+  try {
+    const payload = token.split('.')[1];
+    if (!payload) return null;
+    const json = JSON.parse(atob(payload.replace(/-/g, '+').replace(/_/g, '/')));
+    return typeof json.exp === 'number' ? json.exp * 1000 : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Access token guaranteed usable for a socket handshake. The Socket.IO
+ * client keeps its handshake auth for every reconnect attempt, so a token
+ * captured once at startup expires after 15 minutes and every later
+ * reconnect is rejected while the REST client (which refreshes on 401)
+ * keeps working. Refresh shortly before expiry instead.
+ */
+export async function getValidAccessToken(): Promise<string> {
+  const token = await getToken();
+  const expiresAt = token ? jwtExpiresAt(token) : null;
+  if (!token || (expiresAt !== null && expiresAt - Date.now() < 60_000)) {
+    const refreshed = await refreshAccessToken();
+    if (!refreshed) {
+      signalSessionExpired();
+      throw new ApiError('SESSION_EXPIRED', 'Session expired — please sign in again.', 401);
+    }
+    return refreshed;
+  }
+  return token;
 }
 
 async function getRefreshToken(): Promise<string> {

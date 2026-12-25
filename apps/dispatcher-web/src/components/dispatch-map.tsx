@@ -57,6 +57,13 @@ export function DispatchMap({ trips, selectedTripId }: DispatchMapProps) {
 
   const [webglFailed, setWebglFailed] = useState(false);
 
+  // No hardcoded Algiers fallback: center on the first active trip when present,
+  // otherwise show a neutral world view until real trip coordinates arrive.
+  const firstTrip = trips.find((t) => Number.isFinite(t.pickupLat) && Number.isFinite(t.pickupLng));
+  const initialCenter: LngLat = firstTrip
+    ? [firstTrip.pickupLng, firstTrip.pickupLat]
+    : [0, 0];
+
   // ── Map init (once) ──────────────────────────────────────────
   useEffect(() => {
     if (!containerRef.current) return;
@@ -65,8 +72,8 @@ export function DispatchMap({ trips, selectedTripId }: DispatchMapProps) {
       map = new maplibregl.Map({
         container: containerRef.current,
         style: resolveBaseStyle() as unknown as maplibregl.StyleSpecification,
-        center: [3.0588, 36.7538], // Algiers
-        zoom: 11,
+        center: initialCenter,
+        zoom: firstTrip ? 11 : 2,
       });
     } catch (e) {
       console.warn('WebGL not available, showing fallback', e);
@@ -260,7 +267,7 @@ export function DispatchMap({ trips, selectedTripId }: DispatchMapProps) {
         <div className="absolute bottom-4 left-4 z-10 w-72 rounded-lg border border-border bg-surface-card/95 p-3 text-sm shadow-xl backdrop-blur">
           <div className="mb-2 flex items-center justify-between">
             <span
-              className="rounded px-2 py-0.5 text-xs font-semibold text-slate-900"
+              className="rounded px-2 py-0.5 text-xs font-semibold text-foreground"
               style={{ backgroundColor: statusColor(selectedTrip.status) }}
             >
               {selectedTrip.status.replace(/_/g, ' ')}

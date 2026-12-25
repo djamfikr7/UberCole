@@ -17,7 +17,7 @@ export default function IndexScreen() {
   if (isLoading) {
     return (
       <View className="flex-1 items-center justify-center bg-surface-background">
-        <ActivityIndicator size="large" color="#0EA5E9" />
+        <ActivityIndicator size="large" color="#FB2576" />
       </View>
     );
   }

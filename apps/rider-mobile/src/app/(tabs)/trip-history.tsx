@@ -19,7 +19,8 @@ import {
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
-import { useI18n } from '@ubercole/shared';
+import { formatCurrency, useI18n } from '@ubercole/shared';
+import type { Locale } from '@ubercole/shared';
 import { apiRequest } from '../../lib/api-client';
 
 // ---------------------------------------------------------------------------
@@ -48,9 +49,9 @@ type Filter = (typeof FILTERS)[number];
 // Helpers
 // ---------------------------------------------------------------------------
 
-function fmtMoney(v: string | null | undefined): string {
+function fmtMoney(v: string | null | undefined, locale: Locale): string {
   const n = Number(v ?? 0);
-  return `$${(Number.isFinite(n) ? n : 0).toFixed(2)}`;
+  return formatCurrency(Number.isFinite(n) ? n : 0, locale);
 }
 
 function fmtDate(iso: string): string {
@@ -77,9 +78,9 @@ function statusLabel(status: string): string {
 
 /** Badge color per status (brand tokens — there are no `status.*` colors). */
 function statusColor(status: string): string {
-  if (status === 'COMPLETED') return '#10B981';
-  if (status.startsWith('CANCELLED') || status === 'NO_DRIVER_FOUND') return '#EF4444';
-  return '#F59E0B';
+  if (status === 'COMPLETED') return '#0E9F7B';
+  if (status.startsWith('CANCELLED') || status === 'NO_DRIVER_FOUND') return '#FF5A6E';
+  return '#FFB020';
 }
 
 function matchesFilter(status: string, filter: Filter): boolean {
@@ -93,7 +94,7 @@ function matchesFilter(status: string, filter: Filter): boolean {
 // ---------------------------------------------------------------------------
 
 export default function TripHistoryScreen() {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const router = useRouter();
   const [trips, setTrips] = useState<TripRow[]>([]);
   const [loading, setLoading] = useState(true);
@@ -146,9 +147,9 @@ export default function TripHistoryScreen() {
 
         <View className="flex-row justify-between items-center">
           <Text className="text-heading3 text-text-primary">
-            {fmtMoney(item.fareFinal ?? item.fareEstimate)}
+            {fmtMoney(item.fareFinal ?? item.fareEstimate, locale)}
           </Text>
-          <Ionicons name="chevron-forward" size={18} color="#94A3B8" />
+          <Ionicons name="chevron-forward" size={18} color="#8C8294" />
         </View>
       </TouchableOpacity>
     );
@@ -177,11 +178,11 @@ export default function TripHistoryScreen() {
 
       {loading ? (
         <View className="flex-1 items-center justify-center">
-          <ActivityIndicator size="large" color="#0EA5E9" />
+          <ActivityIndicator size="large" color="#FB2576" />
         </View>
       ) : filtered.length === 0 ? (
         <View className="flex-1 items-center justify-center px-lg">
-          <Ionicons name="car-outline" size={48} color="#94A3B8" />
+          <Ionicons name="car-outline" size={48} color="#8C8294" />
           <Text className="text-body text-text-tertiary mt-md text-center">
             {filter === 'All' ? 'No trips yet' : `No ${filter.toLowerCase()} trips`}
           </Text>
@@ -198,7 +199,7 @@ export default function TripHistoryScreen() {
                 setRefreshing(true);
                 void fetchTrips();
               }}
-              tintColor="#0EA5E9"
+              tintColor="#FB2576"
             />
           }
           contentContainerStyle={{ paddingBottom: 100 }}

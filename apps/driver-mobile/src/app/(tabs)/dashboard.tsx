@@ -1,26 +1,29 @@
 /**
  * (tabs)/dashboard.tsx — Driver Home (D-006)
  *
- * Green driver home screen: online/offline toggle, today's earnings stats,
- * current trip status, and the socket-driven ride offer. Tapping the active
- * trip card opens the navigation flow (active-trip).
+ * Driver home screen: online/offline hero, today's earnings, wallet balance,
+ * current trip, loyalty tier and socket-driven ride / negotiation offers.
+ * Tapping the active trip card opens the navigation flow (active-trip).
  *
  * Endpoints:
  *   GET /api/v1/drivers/me            — profile (rating, status)
  *   GET /api/v1/drivers/me/earnings   — today's totals
- *   GET /api/v1/wallet                — available balance
+ *   GET /api/v1/wallet               — available balance
  *   GET /api/v1/trips?status=active   — current trip (polled)
  */
 
-import { useCallback, useEffect, useState } from 'react';
-import { View, Text, Switch, TouchableOpacity, ScrollView, ActivityIndicator, RefreshControl } from 'react-native';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { View, Text, Switch, TouchableOpacity, ScrollView, ActivityIndicator, RefreshControl, Alert } from 'react-native';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useQuery } from '@tanstack/react-query';
+import * as Location from 'expo-location';
 import { useI18n } from '@ubercole/shared';
-import { useDriverStore, reportDriverLocation } from '../../store/driver-store';
+import { useTheme } from '@ubercole/ui';
+import { useDriverStore, reportDriverLocation, loadPendingPayments } from '../../store/driver-store';
 import { useAuth } from '../../lib/auth';
 import { api } from '../../lib/api-client';
+import { startDriverTracking, stopDriverTracking } from '../../lib/background-location';
 
 interface Earnings {
   totalEarnings: number;
@@ -61,8 +64,29 @@ const tripStatusLabel = (t: (k: string) => string, status: string): string => {
 export default function DashboardScreen() {
   const router = useRouter();
   const { user } = useAuth();
-  const { status, setStatus, currentOffer, acceptOffer, declineOffer, negotiationOffer } = useDriverStore();
+  const status = useDriverStore((s) => s.status);
+  const setStatus = useDriverStore((s) => s.setStatus);
+  const currentOffer = useDriverStore((s) => s.currentOffer);
+  const offerExpiresAt = useDriverStore((s) => s.offerExpiresAt);
+  const acceptOffer = useDriverStore((s) => s.acceptOffer);
+  const declineOffer = useDriverStore((s) => s.declineOffer);
+  const negotiationOffer = useDriverStore((s) => s.negotiationOffer);
+  const statusRejection = useDriverStore((s) => s.statusRejection);
+  const clearStatusRejection = useDriverStore((s) => s.clearStatusRejection);
+  const pendingPayments = useDriverStore((s) => s.pendingPayments);
+  const sessionExpired = useDriverStore((s) => s.sessionExpired);
   const isOnline = status === 'ONLINE';
+  const isOnTrip = status === 'ON_TRIP';
+  const isBusy = status === 'BUSY';
+  const shouldTrack = isOnline || isOnTrip;
+  const { isDark } = useTheme();
+  const { t, formatCurrency } = useI18n();
+
+  // Icon colors cannot come from className.
+  const ink = isDark ? '#F7F2F5' : '#17121C';
+  const muted = isDark ? '#918397' : '#8C8294';
+  const mint = isDark ? '#37E0AE' : '#0E9F7B';
+  const signal = '#FB2576';
 
   const [earnings, setEarnings] = useState<Earnings | null>(null);
   const [balance, setBalance] = useState<number | null>(null);
@@ -70,17 +94,41 @@ export default function DashboardScreen() {
   const [activeTrip, setActiveTrip] = useState<ActiveTrip | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [cashConfirmingId, setCashConfirmingId] = useState<string | null>(null);
+  const [suspension, setSuspension] = useState<{ isSuspended: boolean; reason: string | null } | null>(null);
+  const isSuspended = suspension?.isSuspended === true;
+  // Set while a toggleOnline PATCH is in flight so loadStats never reverts an
+  // optimistic status with a stale DB snapshot.
+  const trackingGenRef = useRef(0);
+  const toggleInFlightRef = useRef(false);
 
   const loadStats = useCallback(async () => {
     try {
-      const [earnRes, walletRes, meRes] = await Promise.all([
+      const [earnRes, walletRes, meRes, suspRes] = await Promise.all([
         api.get<Earnings>('/api/v1/drivers/me/earnings?period=daily').catch(() => null),
         api.get<{ wallet: WalletInfo }>('/api/v1/wallet').catch(() => null),
         api.get<{ driver: DriverProfile }>('/api/v1/drivers/me').catch(() => null),
+        api.get<{ isSuspended: boolean; activeSuspension?: { reason?: string } | null }>('/api/v1/drivers/me/suspension').catch(() => null),
       ]);
       if (earnRes) setEarnings(earnRes);
       if (walletRes) setBalance(Number(walletRes.wallet.balance));
-      if (meRes) setProfile(meRes.driver);
+      if (meRes) {
+        setProfile(meRes.driver);
+        // Hydrate the authoritative DB status without issuing a second status
+        // command. Location reporting below repopulates GEO for an online
+        // driver; the REST endpoint remains the only way to change availability.
+        const serverStatus = meRes.driver.status;
+        if (serverStatus === 'ONLINE' || serverStatus === 'OFFLINE' || serverStatus === 'ON_TRIP' || serverStatus === 'BUSY') {
+          const localStatus = useDriverStore.getState().status;
+          if (!toggleInFlightRef.current && !useDriverStore.getState().statusRejection && localStatus !== serverStatus) {
+            useDriverStore.setState({
+              status: serverStatus,
+              ...(serverStatus === 'OFFLINE' ? { riderLocation: null } : {}),
+            });
+          }
+        }
+      }
+      if (suspRes) setSuspension({ isSuspended: suspRes.isSuspended, reason: suspRes.activeSuspension?.reason ?? null });
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -100,56 +148,133 @@ export default function DashboardScreen() {
     useCallback(() => {
       void loadStats();
       void loadActiveTrip();
+      void loadPendingPayments().catch(() => undefined);
     }, [loadStats, loadActiveTrip]),
   );
 
   // Poll for an active trip so the home card appears after accepting/advancing.
   useEffect(() => {
-    const t = setInterval(() => void loadActiveTrip(), 5000);
-    return () => clearInterval(t);
+    const timer = setInterval(() => void loadActiveTrip(), 5000);
+    return () => clearInterval(timer);
   }, [loadActiveTrip]);
 
-  // Stream location to the backend while ONLINE so the driver is visible to
-  // GEO-based matching and negotiation fan-out. Falls back to the demo
-  // position when geolocation is unavailable (web dev).
+  // F06: unconfirmed cash payments remain actionable even after leaving the
+  // completed screen (GET /payments/pending → /drivers/me/pending-payments).
   useEffect(() => {
-    if (!isOnline) return;
+    const timer = setInterval(() => void loadPendingPayments().catch(() => undefined), 15_000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const confirmPendingCash = useCallback(async (paymentId: string) => {
+    if (cashConfirmingId) return;
+    setCashConfirmingId(paymentId);
+    try {
+      await api.post(`/api/v1/payments/${paymentId}/confirm`);
+      await loadPendingPayments().catch(() => undefined);
+    } catch (e) {
+      Alert.alert('Cash confirmation failed', e instanceof Error ? e.message : 'Could not confirm cash payment');
+    } finally {
+      setCashConfirmingId(null);
+    }
+  }, [cashConfirmingId]);
+
+  // Stream location to the backend while ONLINE so the driver is visible to
+  // GEO-based matching and negotiation fan-out. Uses real device GPS
+  // (expo-location, permission requested once). Never invent a position: if
+  // GPS gives nothing we keep the last real fix the server already has, so
+  // matching can never send us a ride from a made-up location.
+  const permRef = useRef<'granted' | 'denied' | null>(null);
+  useEffect(() => {
+    if (!shouldTrack) return;
     let cancelled = false;
-    const locate = () => {
-      const fallback = { lat: 36.7538, lng: 3.0588 };
-      if (typeof navigator !== 'undefined' && navigator.geolocation) {
-        navigator.geolocation.getCurrentPosition(
-          (pos) => {
-            if (!cancelled) reportDriverLocation(pos.coords.latitude, pos.coords.longitude);
-          },
-          () => {
-            if (!cancelled) reportDriverLocation(fallback.lat, fallback.lng);
-          },
-          { timeout: 5000, maximumAge: 30000 },
-        );
-      } else {
-        reportDriverLocation(fallback.lat, fallback.lng);
+    // Foreground service: keeps the process (and the socket) alive while the
+    // app is backgrounded so the driver stays visible to matching.
+    // F12: too many overlapping GPS streams (dashboard + active-trip + background);
+    // await start/stop and guard against races with a generation token.
+    const trackingGen = ++trackingGenRef.current;
+    void startDriverTracking().then((ok) => {
+      if (trackingGen !== trackingGenRef.current && !ok) return;
+    });
+    const locate = async () => {
+      try {
+        if (permRef.current === null) {
+          const req = await Location.requestForegroundPermissionsAsync();
+          if (cancelled) return;
+          permRef.current = req.status === 'granted' ? 'granted' : 'denied';
+        }
+        if (permRef.current === 'granted') {
+          // Last known fix is instant; the precise fix is bounded so a cold
+          // GPS never blocks the position stream (matching needs a GEO entry).
+          const last = await Location.getLastKnownPositionAsync();
+          const pos =
+            last ??
+            (await Promise.race([
+              Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced }),
+              new Promise<null>((resolve) => setTimeout(() => resolve(null), 6000)),
+            ]));
+          if (!cancelled && pos) {
+            reportDriverLocation(pos.coords.latitude, pos.coords.longitude);
+          }
+        }
+      } catch {
+        /* GPS hiccup — keep the last real position reported earlier */
       }
     };
-    locate();
-    const timer = setInterval(locate, 5000);
+    void locate();
+    const timer = setInterval(() => void locate(), 5000);
     return () => {
       cancelled = true;
       clearInterval(timer);
+      const gen = ++trackingGenRef.current;
+      void stopDriverTracking().then(() => {
+        if (gen !== trackingGenRef.current) return;
+      });
     };
-  }, [isOnline]);
+  }, [shouldTrack]);
 
   function toggleOnline() {
+    if (isSuspended || isOnTrip || isBusy || toggleInFlightRef.current) return;
     const next = isOnline ? 'OFFLINE' : 'ONLINE';
-    void setStatus(next);
-    void api.patch('/api/v1/drivers/me', { status: next }).catch(() => undefined);
+    toggleInFlightRef.current = true;
+    clearStatusRejection();
+    void setStatus(next)
+      .catch(() => {
+        if (!useDriverStore.getState().statusRejection) {
+          Alert.alert('Could not update availability', 'Check your connection and try again.');
+        }
+      })
+      .finally(() => {
+        toggleInFlightRef.current = false;
+      });
   }
+
+  // Surface a backend driver:status:rejected reason to the driver (in addition
+  // to the store's local status rollback).
+  // Never show a misleading "Account suspended" title for non-suspension
+  // rejections (e.g. ACTIVE_TRIP or INVALID_STATE).
+  useEffect(() => {
+    if (!statusRejection) return;
+    const reason = statusRejection.reason;
+    if (reason === 'DRIVER_SUSPENDED' || reason === 'USER_INACTIVE') {
+      Alert.alert(
+        t('driver.accountSuspended', 'Account suspended'),
+        'Your account is suspended — contact support to go online.',
+      );
+    } else {
+      Alert.alert(
+        'Availability not changed',
+        reason === 'ACTIVE_TRIP'
+          ? 'Finish your current ride before changing availability.'
+          : `Status change rejected: ${reason}`,
+      );
+    }
+    void loadStats();
+  }, [statusRejection, t, loadStats]);
 
   const firstName = (user?.fullName ?? 'Driver').split(' ')[0] ?? 'Driver';
   const rating = profile?.ratingAvg != null ? Number(profile.ratingAvg).toFixed(1) : '—';
 
   // Loyalty tier card (P04) — driver privileges: payout bonus %, heatmap access.
-  const { t, formatCurrency } = useI18n();
   const loyaltyQuery = useQuery({
     queryKey: ['loyalty', 'me'],
     queryFn: async () => {
@@ -159,53 +284,128 @@ export default function DashboardScreen() {
     refetchInterval: 30000,
   });
   const tier = loyaltyQuery.data?.tier ?? null;
-  const tierColor: Record<string, string> = { BRONZE: '#B45309', SILVER: '#64748B', GOLD: '#F59E0B', PLATINUM: '#8B5CF6' };
+  const tierColor: Record<string, string> = { BRONZE: '#B45309', SILVER: '#64748B', GOLD: '#FFB020', PLATINUM: '#B8337F' };
   const tierBg = tier ? tierColor[tier] ?? '#B45309' : '#B45309';
 
   return (
     <ScrollView
       className="flex-1 bg-surface-background"
-      contentContainerStyle={{ padding: 16, paddingTop: 56 }}
-      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); void loadStats(); }} tintColor="#10B981" />}
+      contentContainerStyle={{ padding: 16, paddingTop: 56, paddingBottom: 32 }}
+      refreshControl={
+        <RefreshControl
+          refreshing={refreshing}
+          onRefresh={() => { setRefreshing(true); void loadStats(); }}
+          tintColor={signal}
+        />
+      }
     >
-      {/* Greeting */}
-      <Text className="text-caption text-text-tertiary">{t('driver.welcomeBack')}</Text>
-      <Text className="text-heading1 text-text-primary mb-lg">{firstName}</Text>
+      {/* Header */}
+      <View className="flex-row items-center mb-lg">
+        <View className="w-12 h-12 rounded-full bg-brand-primary items-center justify-center mr-md">
+          <Text className="text-heading3 text-brand-ink">{firstName.charAt(0).toUpperCase()}</Text>
+        </View>
+        <View className="flex-1">
+          <Text className="text-caption text-text-tertiary">{t('driver.welcomeBack')}</Text>
+          <Text className="text-heading2 text-text-primary">{firstName}</Text>
+        </View>
+        <TouchableOpacity
+          className="w-11 h-11 rounded-full bg-surface-card border border-border items-center justify-center"
+          onPress={() => router.push('/(tabs)/notifications')}
+          accessibilityRole="button"
+          accessibilityLabel={t('nav.notifications')}
+          activeOpacity={0.8}
+        >
+          <Ionicons name="notifications-outline" size={20} color={ink} />
+        </TouchableOpacity>
+      </View>
 
-      {/* Online toggle card */}
-      <View className={`rounded-xl p-lg mb-lg border ${isOnline ? 'bg-status-success/10 border-status-success/30' : 'bg-surface-card border-border'}`}>
+      {/* F12: session expired banner */}
+      {sessionExpired && (
+        <View className="rounded-xl p-md mb-lg border bg-brand-danger/10 border-brand-danger/40">
+          <Text className="text-bodySmall text-brand-danger">
+            Session expired — please sign in again to appear online.
+          </Text>
+        </View>
+      )}
+
+      {/* Suspension banner (audit D9) — suspended drivers cannot go online */}
+      {suspension?.isSuspended === true && (
+        <View className="rounded-xl p-md mb-lg border bg-brand-danger/10 border-brand-danger/40 flex-row items-start">
+          <Ionicons name="alert-circle" size={20} color="#FF5A6E" />
+          <View className="flex-1 ml-sm">
+            <Text className="text-body font-semibold text-brand-danger">{t('driver.accountSuspended', 'Account suspended')}</Text>
+            <Text className="text-bodySmall text-text-secondary mt-xs">
+              {suspension.reason ?? 'Contact support to restore your account.'}
+            </Text>
+          </View>
+        </View>
+      )}
+
+      {/* Online hero */}
+      <View className="rounded-2xl bg-surface-dark-card p-lg mb-lg">
         <View className="flex-row items-center justify-between">
           <View className="flex-row items-center flex-1">
-            <View className={`w-3 h-3 rounded-full mr-md ${isOnline ? 'bg-status-success' : 'bg-text-disabled'}`} />
-            <View>
-              <Text className="text-heading3 text-text-primary">{isOnline ? t('driver.online') : t('driver.offline')}</Text>
-              <Text className="text-caption text-text-secondary">
-                {isOnline ? t('driver.receiving') : t('driver.goOnline')}
+            <View
+              className="w-12 h-12 rounded-full items-center justify-center mr-md"
+              style={{ backgroundColor: isOnline ? 'rgba(55,224,174,0.16)' : 'rgba(255,255,255,0.08)' }}
+            >
+              <Ionicons name={isOnline ? 'radio' : 'moon-outline'} size={22} color={isOnline ? mint : muted} />
+            </View>
+            <View className="flex-1">
+              <Text className="text-heading3 text-white">
+                {isOnTrip ? 'On trip' : isBusy ? 'Busy' : isOnline ? t('driver.online') : t('driver.offline')}
+              </Text>
+              <Text className="text-caption text-text-tertiary">
+                {isOnTrip ? 'Finishing current ride' : isBusy ? 'Not receiving requests' : isOnline ? t('driver.receiving') : t('driver.goOnline')}
               </Text>
             </View>
           </View>
-          <Switch value={isOnline} onValueChange={toggleOnline} trackColor={{ true: '#10B981', false: '#CBD5E1' }} />
+          <Switch
+            value={isOnline}
+            disabled={isSuspended || isOnTrip || isBusy}
+            onValueChange={toggleOnline}
+            trackColor={{ true: '#37E0AE', false: '#3A3145' }}
+            thumbColor="#FFFFFF"
+          />
         </View>
-      </View>
-
-      {/* Stats */}
-      <View className="flex-row gap-md mb-lg">
-        <StatCard label={t('common.today')} value={earnings ? formatCurrency(Number(earnings.totalEarnings)) : '—'} icon="cash-outline" />
-        <StatCard label={t('nav.trips')} value={earnings ? String(earnings.totalTrips) : '—'} icon="car-outline" />
-        <StatCard label={t('loyalty.stats.rating')} value={rating} icon="star-outline" />
+        <View className="flex-row mt-lg gap-md">
+          <View className="flex-1 rounded-xl bg-white/5 px-md py-sm">
+            <Text className="text-caption text-text-tertiary">{t('common.today')}</Text>
+            <Text className="text-heading3 text-white">
+              {earnings ? formatCurrency(Number(earnings.totalEarnings)) : '—'}
+            </Text>
+          </View>
+          <View className="flex-1 rounded-xl bg-white/5 px-md py-sm">
+            <Text className="text-caption text-text-tertiary">{t('nav.trips')}</Text>
+            <Text className="text-heading3 text-white">{earnings ? String(earnings.totalTrips) : '—'}</Text>
+          </View>
+          <View className="flex-1 rounded-xl bg-white/5 px-md py-sm">
+            <Text className="text-caption text-text-tertiary">{t('loyalty.stats.rating')}</Text>
+            <View className="flex-row items-center">
+              <Ionicons name="star" size={14} color="#FFB020" />
+              <Text className="text-heading3 text-white ml-xs">{rating}</Text>
+            </View>
+          </View>
+        </View>
       </View>
 
       {/* Wallet balance */}
       <TouchableOpacity
-        className="bg-brand-secondary rounded-xl p-lg mb-lg flex-row items-center justify-between"
+        className="bg-surface-card rounded-xl p-lg mb-lg border border-border flex-row items-center justify-between"
         onPress={() => router.push('/(tabs)/earnings')}
+        activeOpacity={0.85}
       >
-        <View>
-          <Text className="text-caption text-text-inverse">{t('payment.balance')}</Text>
-          <Text className="text-heading1 text-text-inverse">{balance !== null ? formatCurrency(balance) : '—'}</Text>
+        <View className="flex-row items-center">
+          <View className="w-11 h-11 rounded-full bg-brand-secondary/15 items-center justify-center mr-md">
+            <Ionicons name="wallet" size={20} color={mint} />
+          </View>
+          <View>
+            <Text className="text-caption text-text-tertiary">{t('payment.balance')}</Text>
+            <Text className="text-heading2 text-text-primary">{balance !== null ? formatCurrency(balance) : '—'}</Text>
+          </View>
         </View>
-        <View className="bg-text-inverse/20 rounded-full w-10 h-10 items-center justify-center">
-          <Ionicons name="chevron-forward" size={20} color="#fff" />
+        <View className="w-10 h-10 rounded-full bg-surface-input items-center justify-center">
+          <Ionicons name="chevron-forward" size={20} color={ink} />
         </View>
       </TouchableOpacity>
 
@@ -224,7 +424,7 @@ export default function DashboardScreen() {
               {t('driver.payoutBonus')}: {loyaltyQuery.data?.benefits?.rewardPct ?? 0}%
             </Text>
             <Text className="text-caption text-text-tertiary">
-              {t('loyalty.heatmap')}: {loyaltyQuery.data?.benefits?.heatmapAccess ? t('common.online') : '—'}
+              {t('loyalty.heatmap')}: {loyaltyQuery.data?.benefits?.heatmapAccess ? t('common.online', 'On') : '—'}
             </Text>
           </View>
         </View>
@@ -239,45 +439,124 @@ export default function DashboardScreen() {
               <Text className="text-caption text-status-info">{tripStatusLabel(t, activeTrip.status)}</Text>
             </View>
           </View>
-          <AddressRow dot="bg-map-riderPin" text={activeTrip.pickupAddress} />
-          <AddressRow dot="bg-map-destinationPin" text={activeTrip.destinationAddress} last />
+          <AddressRow dot="bg-brand-primary" text={activeTrip.pickupAddress} />
+          <AddressRow dot="bg-brand-danger" text={activeTrip.destinationAddress} last />
           <View className="flex-row justify-between mt-md pt-md border-t border-border mb-md">
-            <Text className="text-bodySmall text-text-secondary">Fare ${Number(activeTrip.fareEstimate).toFixed(2)}</Text>
+            <Text className="text-bodySmall text-text-secondary">
+              {t('ride.total')} {formatCurrency(Number(activeTrip.fareEstimate))}
+            </Text>
             <Text className="text-bodySmall text-text-secondary">{activeTrip.paymentMethod}</Text>
           </View>
-          <TouchableOpacity className="bg-brand-secondary rounded-lg py-md items-center" onPress={() => router.push('/(tabs)/active-trip')}>
-            <Text className="text-button text-text-inverse">
-              {activeTrip.status === 'IN_PROGRESS' ? 'Continue trip' : 'View navigation'}
+          <TouchableOpacity
+            className="bg-brand-primary rounded-lg py-md items-center flex-row justify-center"
+            onPress={() => router.push('/(tabs)/active-trip')}
+            activeOpacity={0.85}
+          >
+            <Ionicons name="navigate" size={16} color="#190610" />
+            <Text className="text-button text-brand-ink ml-xs">
+              {activeTrip.status === 'IN_PROGRESS' ? t('driver.continue') : t('driver.viewNavigation', 'View navigation')}
             </Text>
           </TouchableOpacity>
+        </View>
+      )}
+
+      {/* F06: uncollected cash payments */}
+      {pendingPayments.length > 0 && (
+        <View className="bg-surface-card rounded-xl p-lg mb-lg border border-brand-danger/40">
+          <View className="flex-row items-center mb-md">
+            <Ionicons name="cash-outline" size={20} color="#FF5A6E" />
+            <Text className="text-heading3 text-text-primary ml-sm">
+              Uncollected cash ({pendingPayments.length})
+            </Text>
+          </View>
+          {pendingPayments.map((p) => {
+            const tripId = p.trip?.id ?? p.id;
+            return (
+              <View key={p.id} className="flex-row items-center justify-between py-xs">
+                <View className="flex-1 mr-sm">
+                  <Text className="text-bodySmall text-text-primary">
+                    {formatCurrency(Number(p.trip?.fareFinal ?? p.trip?.fareEstimate ?? 0))}
+                  </Text>
+                  <Text className="text-caption text-text-tertiary" numberOfLines={1}>
+                    {p.trip?.pickupAddress ?? 'Completed trip'} → {p.trip?.destinationAddress ?? ''}
+                  </Text>
+                </View>
+                <TouchableOpacity
+                  className="bg-brand-secondary rounded-lg px-md py-sm"
+                  onPress={() => void confirmPendingCash(tripId)}
+                  disabled={cashConfirmingId !== null}
+                >
+                  {cashConfirmingId === tripId ? (
+                    <ActivityIndicator color="#fff" size="small" />
+                  ) : (
+                    <Text className="text-button text-text-inverse">Collect cash & confirm</Text>
+                  )}
+                </TouchableOpacity>
+              </View>
+            );
+          })}
         </View>
       )}
 
       {/* Ride offer (from socket) */}
       {currentOffer !== null && activeTrip === null && (
         <View className="bg-surface-card rounded-xl p-lg mb-lg border-2 border-status-success">
-          <View className="flex-row items-center mb-md">
-            <Ionicons name="notifications" size={18} color="#10B981" />
-            <Text className="text-heading3 text-text-primary ml-sm">{t('driver.newOffer')}</Text>
+          <View className="flex-row items-center justify-between mb-md">
+            <View className="flex-row items-center">
+              <View className="w-9 h-9 rounded-full bg-status-success/15 items-center justify-center mr-sm">
+                <Ionicons name="notifications" size={18} color={mint} />
+              </View>
+              <Text className="text-heading3 text-text-primary">{t('driver.newOffer')}</Text>
+            </View>
+            <TouchableOpacity
+              onPress={() => router.push('/(tabs)/incoming-request')}
+              accessibilityRole="button"
+              accessibilityLabel="Open full ride request"
+              hitSlop={8}
+            >
+              <Ionicons name="chevron-forward" size={18} color={muted} />
+            </TouchableOpacity>
           </View>
-          <Text className="text-bodySmall text-text-secondary mb-xs">
-            Fare ${Number(currentOffer.fare ?? 0).toFixed(2)} · {(Number(currentOffer.distanceMeters ?? 0) / 1000).toFixed(1)} km
-          </Text>
-          <Text className="text-bodySmall text-text-secondary mb-md" numberOfLines={1}>
-            {currentOffer.pickupAddress ?? 'Nearby'}
-          </Text>
+          <View className="flex-row items-center mb-xs">
+            <Text className="text-heading3 text-text-primary">
+              {formatCurrency(Number(currentOffer.fare ?? 0))}
+            </Text>
+            <Text className="text-bodySmall text-text-secondary ml-md">
+              {((Number(currentOffer.distanceMeters ?? 0)) / 1000).toFixed(1)} km
+            </Text>
+          </View>
+          <View className="flex-row items-center mb-md">
+            <Ionicons name="location" size={13} color={signal} />
+            <Text className="text-bodySmall text-text-secondary ml-xs" numberOfLines={1}>
+              {currentOffer.pickupAddress ?? 'Nearby'}
+            </Text>
+            {offerExpiresAt !== null && (
+              <Text className="text-caption text-text-tertiary ml-sm">
+                {Math.max(0, Math.ceil((offerExpiresAt - Date.now()) / 1000))}s
+              </Text>
+            )}
+          </View>
           <View className="flex-row gap-md">
-            <TouchableOpacity className="flex-1 bg-surface-input rounded-lg py-md items-center" onPress={declineOffer}>
+            <TouchableOpacity
+              className="flex-1 bg-surface-input rounded-lg py-md items-center"
+              onPress={declineOffer}
+              activeOpacity={0.8}
+            >
               <Text className="text-button text-text-secondary">Decline</Text>
             </TouchableOpacity>
             <TouchableOpacity
               className="flex-1 bg-brand-secondary rounded-lg py-md items-center"
-              onPress={() => {
-                acceptOffer();
-                router.push('/(tabs)/active-trip');
+              onPress={async () => {
+                try {
+                  if (await acceptOffer()) router.push('/(tabs)/active-trip');
+                  else Alert.alert(t('driver.offerExpired', 'Offer expired'), 'This ride request has expired.');
+                } catch {
+                  Alert.alert('Unable to accept ride', 'The ride could not be accepted. Please try again while the offer is still available.');
+                }
               }}
+              activeOpacity={0.85}
             >
-              <Text className="text-button text-text-inverse">Accept</Text>
+              <Text className="text-button text-brand-ink">Accept</Text>
             </TouchableOpacity>
           </View>
         </View>
@@ -285,23 +564,25 @@ export default function DashboardScreen() {
 
       {/* Fare-bargaining offer (negotiation:offer socket event) */}
       {negotiationOffer !== null && activeTrip === null && (
-        <View className="bg-surface-card rounded-xl p-lg mb-lg border-2 border-brand-secondary">
+        <View className="bg-surface-card rounded-xl p-lg mb-lg border-2 border-brand-primary">
           <View className="flex-row items-center mb-md">
-            <Ionicons name="pricetag" size={18} color="#0EA5E9" />
-            <Text className="text-heading3 text-text-primary ml-sm">{t('driver.fareOffer')}</Text>
+            <View className="w-9 h-9 rounded-full bg-brand-primary/15 items-center justify-center mr-sm">
+              <Ionicons name="pricetag" size={18} color={signal} />
+            </View>
+            <Text className="text-heading3 text-text-primary">{t('driver.fareOffer')}</Text>
           </View>
           <Text className="text-bodySmall text-text-secondary mb-xs">
-            Rider offered ${Number(negotiationOffer.offeredAmount ?? 0).toFixed(2)} ·{' '}
-            {negotiationOffer.vehicleType ?? 'ECONOMY'}
+            Rider offered {formatCurrency(Number(negotiationOffer.offeredAmount ?? 0))} · {negotiationOffer.vehicleType ?? 'ECONOMY'}
           </Text>
           <Text className="text-bodySmall text-text-secondary mb-md" numberOfLines={1}>
             {negotiationOffer.pickupAddress ?? 'Nearby'}
           </Text>
           <TouchableOpacity
-            className="bg-brand-secondary rounded-lg py-md items-center"
+            className="bg-brand-primary rounded-lg py-md items-center"
             onPress={() => router.push('/(tabs)/negotiation-offer')}
+            activeOpacity={0.85}
           >
-            <Text className="text-button text-text-inverse">Review offer</Text>
+            <Text className="text-button text-brand-ink">Review offer</Text>
           </TouchableOpacity>
         </View>
       )}
@@ -311,15 +592,17 @@ export default function DashboardScreen() {
         <TouchableOpacity
           className="flex-1 bg-surface-card rounded-xl p-md items-center border border-border"
           onPress={() => router.push('/(tabs)/shared-rides')}
+          activeOpacity={0.8}
         >
-          <Ionicons name="people" size={20} color="#0EA5E9" />
+          <Ionicons name="people" size={20} color={signal} />
           <Text className="text-caption text-text-secondary mt-xs">{t('shared.title')}</Text>
         </TouchableOpacity>
         <TouchableOpacity
           className="flex-1 bg-surface-card rounded-xl p-md items-center border border-border"
           onPress={() => router.push('/(tabs)/jobs')}
+          activeOpacity={0.8}
         >
-          <Ionicons name="briefcase" size={20} color="#0EA5E9" />
+          <Ionicons name="briefcase" size={20} color={signal} />
           <Text className="text-caption text-text-secondary mt-xs">{t('driver.jobs')}</Text>
         </TouchableOpacity>
       </View>
@@ -328,30 +611,20 @@ export default function DashboardScreen() {
       {activeTrip === null && currentOffer === null && (
         <View className="bg-surface-card rounded-xl p-2xl items-center border border-border">
           {loading ? (
-            <ActivityIndicator size="large" color="#10B981" />
+            <ActivityIndicator size="large" color={signal} />
           ) : (
             <>
-              <View className="w-16 h-16 rounded-full bg-surface-input items-center justify-center mb-md">
-                <Ionicons name={isOnline ? 'search-outline' : 'moon-outline'} size={28} color="#94A3B8" />
+              <View className={`w-16 h-16 rounded-full items-center justify-center mb-md ${isOnline ? 'bg-status-success/15' : 'bg-surface-input'}`}>
+                <Ionicons name={isOnline ? 'search-outline' : 'moon-outline'} size={28} color={isOnline ? mint : muted} />
               </View>
               <Text className="text-body text-text-secondary text-center">
-                {isOnline ? t('driver.waiting') : t('driver.goOnline')}
+                {isOnTrip ? 'Your ride is in progress' : isBusy ? 'You are marked busy' : isOnline ? t('driver.waiting') : t('driver.goOnline')}
               </Text>
             </>
           )}
         </View>
       )}
     </ScrollView>
-  );
-}
-
-function StatCard({ label, value, icon }: { label: string; value: string; icon: keyof typeof Ionicons.glyphMap }) {
-  return (
-    <View className="flex-1 bg-surface-card rounded-xl p-md border border-border items-center">
-      <Ionicons name={icon} size={20} color="#10B981" />
-      <Text className="text-heading3 text-text-primary mt-xs">{value}</Text>
-      <Text className="text-caption text-text-tertiary">{label}</Text>
-    </View>
   );
 }
 

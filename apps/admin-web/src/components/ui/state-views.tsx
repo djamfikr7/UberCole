@@ -26,11 +26,11 @@ export function EmptyState({
 }) {
   return (
     <div className={cn('flex flex-col items-center justify-center py-14 px-6 text-center', className)}>
-      <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-slate-100 text-slate-400 dark:bg-slate-800 dark:text-slate-500">
+      <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-muted text-muted-foreground dark:bg-card dark:text-muted-foreground">
         {icon ?? <Inbox size={26} />}
       </div>
-      <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">{title}</p>
-      {description && <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">{description}</p>}
+      <p className="text-sm font-semibold text-foreground dark:text-foreground">{title}</p>
+      {description && <p className="mt-1 text-sm text-muted-foreground dark:text-muted-foreground">{description}</p>}
       {action && <div className="mt-4">{action}</div>}
     </div>
   );
@@ -50,11 +50,11 @@ export function ErrorState({
 }) {
   return (
     <div className={cn('flex flex-col items-center justify-center py-14 px-6 text-center', className)}>
-      <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-red-50 text-red-500 dark:bg-red-900/30 dark:text-red-400">
+      <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-danger/5 text-danger dark:bg-danger/30 dark:text-danger">
         <AlertCircle size={26} />
       </div>
-      <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">{title}</p>
-      {description && <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">{description}</p>}
+      <p className="text-sm font-semibold text-foreground dark:text-foreground">{title}</p>
+      {description && <p className="mt-1 text-sm text-muted-foreground dark:text-muted-foreground">{description}</p>}
       {onRetry && (
         <Button variant="secondary" size="sm" className="mt-4" onClick={onRetry}>
           <RefreshCw size={14} /> Retry
@@ -66,7 +66,7 @@ export function ErrorState({
 
 // ─── Loading Skeleton ────────────────────────────────────────
 export function Skeleton({ className }: { className?: string }) {
-  return <div className={cn('animate-pulse rounded-md bg-slate-200 dark:bg-slate-700', className)} />;
+  return <div className={cn('animate-pulse rounded-md bg-muted dark:bg-elevated', className)} />;
 }
 
 export function TableSkeleton({ rows = 5, cols = 5 }: { rows?: number; cols?: number }) {
@@ -85,7 +85,7 @@ export function TableSkeleton({ rows = 5, cols = 5 }: { rows?: number; cols?: nu
 
 export function CardSkeleton({ className }: { className?: string }) {
   return (
-    <div className={cn('rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-700 dark:bg-slate-800', className)}>
+    <div className={cn('rounded-lg border border-border bg-white p-5 dark:border-border dark:bg-card', className)}>
       <Skeleton className="h-3 w-24" />
       <Skeleton className="mt-3 h-7 w-16" />
     </div>
@@ -95,14 +95,14 @@ export function CardSkeleton({ className }: { className?: string }) {
 // ─── Offline Banner ──────────────────────────────────────────
 export function OfflineBanner({ onRetry }: { onRetry?: () => void }) {
   return (
-    <div className="flex items-center gap-3 rounded-lg border border-slate-200 bg-slate-100 px-4 py-3 text-sm dark:border-slate-700 dark:bg-slate-800">
-      <WifiOff size={16} className="shrink-0 text-slate-500" />
+    <div className="flex items-center gap-3 rounded-lg border border-border bg-muted px-4 py-3 text-sm dark:border-border dark:bg-card">
+      <WifiOff size={16} className="shrink-0 text-muted-foreground" />
       <div className="min-w-0">
-        <p className="font-medium text-slate-700 dark:text-slate-200">Offline — limited functionality</p>
-        <p className="text-xs text-slate-500 dark:text-slate-400">Cached content available</p>
+        <p className="font-medium text-foreground dark:text-muted-foreground">Offline — limited functionality</p>
+        <p className="text-xs text-muted-foreground dark:text-muted-foreground">Cached content available</p>
       </div>
       {onRetry && (
-        <button onClick={onRetry} className="ml-auto shrink-0 text-sm font-medium text-sky-600 underline dark:text-sky-400">
+        <button onClick={onRetry} className="ml-auto shrink-0 text-sm font-medium text-primary underline dark:text-primary">
           Retry now
         </button>
       )}

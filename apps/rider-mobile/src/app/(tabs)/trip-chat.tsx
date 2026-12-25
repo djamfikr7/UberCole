@@ -28,7 +28,8 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { io, type Socket } from 'socket.io-client';
 import { useI18n } from '@ubercole/shared';
-import { apiRequest, getAccessToken } from '../../lib/api-client';
+import { apiRequest, getValidAccessToken } from '../../lib/api-client';
+import { getCurrentPositionAsync } from '../../lib/use-current-location';
 import { useTripStore } from '../../store/trip-store';
 import { startVoiceRecording, stopVoiceRecordingAndUpload } from '../../lib/voice-recorder';
 
@@ -64,7 +65,7 @@ type CallPhase = 'IDLE' | 'RINGING' | 'ACTIVE' | 'ENDED';
 
 const POLL_MS = 4000;
 const CALL_POLL_MS = 2500;
-const SOCKET_URL = (process.env as Record<string, string>).EXPO_PUBLIC_SOCKET_URL || 'http://localhost:3002';
+const SOCKET_URL = process.env.EXPO_PUBLIC_SOCKET_URL || 'http://localhost:3002';
 
 export default function TripChatScreen() {
   const { tripId: paramTripId } = useLocalSearchParams<{ tripId?: string }>();
@@ -148,12 +149,16 @@ export default function TripChatScreen() {
   // ── Load messages (poll) ───────────────────────────────────
   const loadMessages = useCallback(async () => {
     if (!tripId) return;
-    const res = await apiRequest<{ messages: ChatMessage[] }>(`/messages/conversation/${tripId}`);
-    if (res.ok && Array.isArray(res.data.messages)) {
-      setMessages(res.data.messages);
-      setError(null);
-    } else if (!res.ok && res.status !== 404) {
-      setError(res.error ?? 'Failed to load messages');
+    try {
+      const res = await apiRequest<{ messages: ChatMessage[] }>(`/messages/conversation/${tripId}`);
+      if (res.ok && Array.isArray(res.data.messages)) {
+        setMessages(res.data.messages);
+        setError(null);
+      } else if (!res.ok && res.status !== 404) {
+        setError(res.error ?? 'Failed to load messages');
+      }
+    } catch {
+      // Transient offline error — next poll retries.
     }
   }, [tripId]);
 
@@ -170,10 +175,15 @@ export default function TripChatScreen() {
     let socket: Socket | null = null;
     let cancelled = false;
     (async () => {
-      const token = await getAccessToken();
-      if (!token || cancelled) return;
-      socket = io(SOCKET_URL, { transports: ['websocket'], auth: { token } });
+      socket = io(SOCKET_URL, {
+        transports: ['websocket'],
+        // Refresh the JWT on every (re)connect; a static token expires after 15m.
+        auth: (cb) => {
+          void getValidAccessToken().then((t) => cb({ token: t }));
+        },
+      });
       socket.on('connect', () => socket?.emit('trip:join', tripId));
+      socket.on('reconnect', () => socket?.emit('trip:join', tripId));
       socket.on('message:new', (msg: ChatMessage) => {
         setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
       });
@@ -211,44 +221,61 @@ export default function TripChatScreen() {
     const content = draft.trim();
     if (!content || !tripId || sending) return;
     setSending(true);
-    const res = await apiRequest(`/messages/conversation/${tripId}/send`, {
-      method: 'POST',
-      body: { content, type: 'text' },
-    });
-    setSending(false);
-    if (res.ok) {
-      setDraft('');
-      void loadMessages();
-    } else {
-      setError(res.error ?? 'Failed to send');
+    try {
+      const res = await apiRequest(`/messages/conversation/${tripId}/send`, {
+        method: 'POST',
+        body: { content, type: 'text' },
+      });
+      if (res.ok) {
+        setDraft('');
+        void loadMessages();
+      } else {
+        setError(res.error ?? 'Failed to send');
+      }
+    } catch {
+      setError('Failed to send. Check your connection.');
+    } finally {
+      setSending(false);
     }
   };
 
   const initiateCall = async () => {
     if (!tripId || !counterpart || callBusy) return;
     setCallBusy(true);
-    const res = await apiRequest<{ call: CallRecord }>('/calls', {
-      method: 'POST',
-      body: { tripId, calleeId: counterpart.userId },
-    });
-    setCallBusy(false);
-    if (res.ok) {
-      setCall(res.data.call);
-      setCallPhase('RINGING');
-      setError(null);
-    } else {
-      setError((res.data as { error?: string }).error ?? 'Call failed');
+    try {
+      const res = await apiRequest<{ call: CallRecord }>('/calls', {
+        method: 'POST',
+        body: { tripId, calleeId: counterpart.userId },
+      });
+      if (res.ok) {
+        setCall(res.data.call);
+        setCallPhase('RINGING');
+        setError(null);
+      } else {
+        setError(res.error ?? 'Call failed');
+      }
+    } catch {
+      setError('Call failed. Check your connection.');
+    } finally {
+      setCallBusy(false);
     }
   };
 
   const answerCall = async () => {
     if (!call || callBusy) return;
     setCallBusy(true);
-    const res = await apiRequest<{ call: CallRecord }>(`/calls/${call.id}/answer`, { method: 'POST' });
-    setCallBusy(false);
-    if (res.ok) {
-      setCall(res.data.call);
-      setCallPhase('ACTIVE');
+    try {
+      const res = await apiRequest<{ call: CallRecord }>(`/calls/${call.id}/answer`, { method: 'POST' });
+      if (res.ok) {
+        setCall(res.data.call);
+        setCallPhase('ACTIVE');
+      } else {
+        setError(res.error ?? 'Could not answer the call');
+      }
+    } catch {
+      setError('Could not answer the call. Check your connection.');
+    } finally {
+      setCallBusy(false);
     }
   };
 
@@ -270,11 +297,18 @@ export default function TripChatScreen() {
   const endCall = async () => {
     if (!call || callBusy) return;
     setCallBusy(true);
-    const res = await apiRequest<{ call: CallRecord }>(`/calls/${call.id}/end`, { method: 'POST' });
-    setCallBusy(false);
-    if (res.ok) {
-      setCall(res.data.call);
-      setCallPhase('ENDED');
+    try {
+      const res = await apiRequest<{ call: CallRecord }>(`/calls/${call.id}/end`, { method: 'POST' });
+      if (res.ok) {
+        setCall(res.data.call);
+        setCallPhase('ENDED');
+      } else {
+        setError(res.error ?? 'Could not end the call');
+      }
+    } catch {
+      setError('Could not end the call. Check your connection.');
+    } finally {
+      setCallBusy(false);
     }
   };
 
@@ -285,34 +319,49 @@ export default function TripChatScreen() {
       role: m.senderId === myUserId ? 'rider' : 'driver',
       text: m.content,
     }));
-    const res = await apiRequest<AssistResult>('/chat/assist', {
-      method: 'POST',
-      body: { tripId, messages: recent },
-    });
-    setAssistBusy(false);
-    if (res.ok) {
-      setAssist(res.data);
-      setAssistOpen(true);
-    } else {
-      setError(res.error ?? 'AI assist unavailable');
+    try {
+      const res = await apiRequest<AssistResult>('/chat/assist', {
+        method: 'POST',
+        body: { tripId, messages: recent },
+      });
+      if (res.ok) {
+        setAssist(res.data);
+        setAssistOpen(true);
+      } else {
+        setError(res.error ?? 'AI assist unavailable');
+      }
+    } catch {
+      setError('AI assist unavailable. Check your connection.');
+    } finally {
+      setAssistBusy(false);
     }
   };
 
   const triggerSos = async () => {
     if (!tripId) return;
-    // Use the trip's pickup coordinates as the reported position.
-    const tripRes = await apiRequest<{ trip: { pickupLat: number; pickupLng: number } }>(`/trips/${tripId}`);
-    const lat = tripRes.ok ? tripRes.data.trip.pickupLat : 36.7538;
-    const lng = tripRes.ok ? tripRes.data.trip.pickupLng : 3.0588;
-    const res = await apiRequest('/sos', {
-      method: 'POST',
-      body: { lat, lng, type: 'SOS', tripId, note: 'SOS from rider chat' },
-    });
-    if (res.ok) {
-      setError(null);
-      router.push('/(tabs)/safety');
-    } else {
-      setError(res.error ?? 'SOS failed');
+    // F10: report the rider's live GPS fix — never the pickup pin, never a
+    // fabricated coordinate. Without a real fix the SOS is refused with a
+    // visible error so the rider can dial emergency services directly.
+    const fix = await getCurrentPositionAsync();
+    const lat = fix?.latitude;
+    const lng = fix?.longitude;
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+      setError('Position indisponible — impossible d\'envoyer le SOS sans votre position.');
+      return;
+    }
+    try {
+      const res = await apiRequest('/sos', {
+        method: 'POST',
+        body: { lat, lng, type: 'SOS', tripId, note: 'SOS from rider chat' },
+      });
+      if (res.ok) {
+        setError(null);
+        router.push('/(tabs)/safety');
+      } else {
+        setError(res.error ?? 'SOS failed');
+      }
+    } catch {
+      setError('SOS failed. Check your connection and dial emergency services.');
     }
   };
 
@@ -327,7 +376,7 @@ export default function TripChatScreen() {
       {/* Header */}
       <View className="flex-row items-center px-md py-sm border-b border-border bg-surface-card">
         <TouchableOpacity onPress={() => router.back()} className="mr-sm p-xs">
-          <Ionicons name="arrow-back" size={22} color="#0F172A" />
+          <Ionicons name="arrow-back" size={22} color="#17121C" />
         </TouchableOpacity>
         <View className="flex-1">
           <Text className="text-heading3 text-text-primary">{t('chat.title')}</Text>
@@ -336,10 +385,10 @@ export default function TripChatScreen() {
           </Text>
         </View>
         <TouchableOpacity onPress={runAssist} className="p-sm" disabled={assistBusy}>
-          <Ionicons name="sparkles-outline" size={22} color="#8B5CF6" />
+          <Ionicons name="sparkles-outline" size={22} color="#770653" />
         </TouchableOpacity>
         <TouchableOpacity onPress={triggerSos} className="p-sm">
-          <Ionicons name="warning-outline" size={22} color="#EF4444" />
+          <Ionicons name="warning-outline" size={22} color="#FF5A6E" />
         </TouchableOpacity>
       </View>
 
@@ -356,7 +405,7 @@ export default function TripChatScreen() {
           <Ionicons
             name={callPhase === 'ACTIVE' ? 'call' : callPhase === 'RINGING' ? 'call-outline' : 'call'}
             size={18}
-            color={callPhase === 'ENDED' ? '#64748B' : '#0EA5E9'}
+            color={callPhase === 'ENDED' ? '#64748B' : '#FB2576'}
           />
           <Text className="flex-1 text-bodySmall text-text-primary ml-sm">
             {callPhase === 'RINGING' && t('call.ringing')}
@@ -382,7 +431,7 @@ export default function TripChatScreen() {
               >
                 <View className="flex-row items-center">
                   {recordingVoice && <View className="w-2 h-2 rounded-full bg-brand-danger mr-xs" />}
-                  <Ionicons name={recordingVoice ? 'stop' : 'mic-outline'} size={14} color={recordingVoice ? '#EF4444' : '#0EA5E9'} />
+                  <Ionicons name={recordingVoice ? 'stop' : 'mic-outline'} size={14} color={recordingVoice ? '#FF5A6E' : '#FB2576'} />
                   <Text className={`text-button text-xs ml-xs ${recordingVoice ? 'text-brand-danger' : 'text-text-primary'}`}>
                     {recordingVoice ? t('call.recording') : t('call.record')}
                   </Text>
@@ -406,7 +455,7 @@ export default function TripChatScreen() {
       {assistOpen && assist && (
         <View className="mx-md mt-sm bg-violet-50 rounded-xl border border-violet-200 p-md">
           <View className="flex-row items-center justify-between">
-            <Text className="text-bodySmall font-semibold text-violet-700">{t('chat.assist.summary')}</Text>
+            <Text className="text-bodySmall font-semibold text-violet-700">{t('chat.assist.summary')} (rule-based beta)</Text>
             <TouchableOpacity onPress={() => setAssistOpen(false)}>
               <Ionicons name="close" size={16} color="#7C3AED" />
             </TouchableOpacity>
@@ -442,7 +491,7 @@ export default function TripChatScreen() {
         onContentSizeChange={() => scrollRef.current?.scrollToEnd({ animated: true })}
       >
         {loading ? (
-          <ActivityIndicator className="mt-xl" color="#0EA5E9" />
+          <ActivityIndicator className="mt-xl" color="#FB2576" />
         ) : messages.length === 0 ? (
           <Text className="text-bodySmall text-text-tertiary text-center mt-xl">{t('chat.empty')}</Text>
         ) : (
@@ -470,7 +519,7 @@ export default function TripChatScreen() {
         <TextInput
           className="flex-1 bg-surface-input rounded-full px-md py-sm text-body text-text-primary"
           placeholder={t('chat.message')}
-          placeholderTextColor="#94A3B8"
+          placeholderTextColor="#8C8294"
           value={draft}
           onChangeText={setDraft}
           onSubmitEditing={() => void sendMessage()}

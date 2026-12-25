@@ -3,11 +3,11 @@ import { cn } from '@/lib/cn';
 
 export type Variant = 'neutral' | 'success' | 'danger' | 'warning' | 'info';
 const STYLES: Record<Variant, string> = {
-  neutral: 'bg-slate-100 text-slate-700 dark:bg-slate-700 dark:text-slate-200',
-  success: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300',
-  danger: 'bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-300',
-  warning: 'bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300',
-  info: 'bg-sky-100 text-sky-700 dark:bg-sky-900/40 dark:text-sky-300',
+  neutral: 'bg-muted text-foreground dark:bg-elevated dark:text-muted-foreground',
+  success: 'bg-secondary/10 text-secondary dark:bg-secondary/40 dark:text-secondary',
+  danger: 'bg-danger/10 text-danger dark:bg-danger/40 dark:text-danger',
+  warning: 'bg-accent/15 text-accent dark:bg-accent/40 dark:text-accent',
+  info: 'bg-primary/10 text-primary dark:bg-primary/40 dark:text-primary',
 };
 
 export function Badge({ children, variant = 'neutral' }: { children: ReactNode; variant?: Variant }) {

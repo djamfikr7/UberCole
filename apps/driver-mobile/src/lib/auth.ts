@@ -1,32 +1,9 @@
 import { create } from 'zustand';
-import { Platform } from 'react-native';
-import * as SecureStore from 'expo-secure-store';
-import { api, ApiError, registerDeviceToken, unregisterDeviceToken } from './api-client';
-import { disconnectDriverSocket } from '../store/driver-store';
-
-// Web-compatible secure storage
-export async function secureGet(key: string): Promise<string | null> {
-  if (Platform.OS === 'web') {
-    return typeof window !== 'undefined' ? localStorage.getItem(key) : null;
-  }
-  return SecureStore.getItemAsync(key);
-}
-
-export async function secureSet(key: string, value: string): Promise<void> {
-  if (Platform.OS === 'web') {
-    if (typeof window !== 'undefined') localStorage.setItem(key, value);
-    return;
-  }
-  await SecureStore.setItemAsync(key, value);
-}
-
-export async function secureDelete(key: string): Promise<void> {
-  if (Platform.OS === 'web') {
-    if (typeof window !== 'undefined') localStorage.removeItem(key);
-    return;
-  }
-  await SecureStore.deleteItemAsync(key);
-}
+import { api, ApiError, getValidAccessToken, registerDeviceToken, setSessionExpiredHandler, unregisterDeviceToken } from './api-client';
+import { secureGet, secureSet, secureDelete } from './secure-storage';
+import { disconnectDriverSocket, initDriverSocket, loadPendingPayments, useDriverStore } from '../store/driver-store';
+import { getDriverSocket } from '../store/driver-socket';
+import { stopDriverTracking } from './background-location';
 
 export type DriverRole = 'RIDER' | 'DRIVER' | 'ADMIN' | 'DISPATCHER';
 interface User { id: string; email: string; phone?: string; fullName: string; role: DriverRole; }
@@ -43,7 +20,6 @@ interface AuthState {
 
 export const useAuth = create<AuthState>((set) => ({
   user: null, isLoading: true, isAuthenticating: false, error: null,
-
   async login(email, password) {
     set({ isAuthenticating: true, error: null });
     try {
@@ -54,6 +30,12 @@ export const useAuth = create<AuthState>((set) => ({
       await secureSet('driver_refresh_token', res.refreshToken);
       set({ user: res.user, isLoading: false, isAuthenticating: false });
       void registerDeviceToken(); // G2: push token
+      // The socket is a module singleton torn down on logout. Re-create it
+      // with the fresh JWT so trip:offer / negotiation:offer / driver:location
+      // start flowing immediately after sign-in (the root layout only inits
+      // once at cold start when there may be no token yet).
+      void loadPendingPayments().catch(() => undefined);
+      void initDriverSocket();
     } catch (e) {
       const msg = e instanceof ApiError ? e.message : 'Login failed';
       set({ isLoading: false, isAuthenticating: false, error: msg });
@@ -70,8 +52,40 @@ export const useAuth = create<AuthState>((set) => ({
     } catch {
       // Fire-and-forget — clear local state even if server call fails
     }
+    // Leave ONLINE and stop the foreground GPS service BEFORE tearing down the
+    // socket, so the backend records the driver offline and no background task
+    // resurrects the socket after sign-out.
+    const state = useDriverStore.getState();
+    if (state.status !== 'OFFLINE') {
+      await state.setStatus('OFFLINE').catch(() => undefined);
+    }
+    // F05/F12: emit OFFLINE over the socket, wait briefly for delivery, and
+    // use REST PATCH as a fallback so no OFFLINE ghost remains on the server.
+    try {
+      const socket = getDriverSocket();
+      if (socket.connected) {
+        socket.emit('driver:status', { status: 'OFFLINE' }, () => undefined);
+        await new Promise((r) => setTimeout(r, 250));
+      }
+    } catch {
+      /* socket already gone */
+    }
+    await api.patch('/api/v1/drivers/me', { status: 'OFFLINE' }).catch(() => undefined);
+    await stopDriverTracking();
     // Tear down the socket singleton so the next login starts clean
     disconnectDriverSocket();
+    // Clear all driver session state so negotiationOffer/chosenTripId from the
+    // previous account cannot leak into the next login.
+    useDriverStore.setState({
+      status: 'OFFLINE',
+      currentOffer: null,
+      offerExpiresAt: null,
+      negotiationOffer: null,
+      chosenTripId: null,
+      riderLocation: null,
+      statusRejection: null,
+    });
+    // disconnectDriverSocket() clears the last reported GPS fix.
     await secureDelete('driver_access_token');
     await secureDelete('driver_refresh_token');
     set({ user: null });
@@ -88,11 +102,26 @@ export const useAuth = create<AuthState>((set) => ({
       const res = await api.get<{ user: User }>('/api/v1/auth/me');
       set({ user: res.user, isLoading: false });
       void registerDeviceToken(); // G2: re-attach this install's push token
-    } catch {
-      // Token invalid/expired — clear and show login
+    } catch (err) {
+      // Only clear tokens on an auth failure. Transient NETWORK_ERROR / 5xx
+      // must keep the persisted session so the driver can restore offline.
+      const unauthorized =
+        (err instanceof ApiError && (err.status === 401 || err.status === 403)) ||
+        (err instanceof ApiError && err.code === 'UNAUTHORIZED');
+      if (!unauthorized) {
+        set({ isLoading: false });
+        return;
+      }
       await secureDelete('driver_access_token');
       await secureDelete('driver_refresh_token');
       set({ user: null, isLoading: false });
     }
   },
 }));
+
+// F12: on refresh failure, disconnect the socket and expose "Session expired"
+// instead of looping socket handshakes with an empty token.
+setSessionExpiredHandler(() => {
+  disconnectDriverSocket();
+  useDriverStore.getState().setSessionExpired(true);
+});

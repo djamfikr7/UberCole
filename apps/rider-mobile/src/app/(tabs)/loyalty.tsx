@@ -23,8 +23,8 @@ const TIER_ORDER = ['BRONZE', 'SILVER', 'GOLD', 'PLATINUM'];
 const TIER_COLORS: Record<string, string> = {
   BRONZE: '#B45309',
   SILVER: '#64748B',
-  GOLD: '#F59E0B',
-  PLATINUM: '#8B5CF6',
+  GOLD: '#FFB020',
+  PLATINUM: '#770653',
 };
 
 export default function LoyaltyScreen() {
@@ -58,7 +58,7 @@ export default function LoyaltyScreen() {
       <Text className="text-heading2 text-text-primary mb-md">{t('loyalty.title')}</Text>
 
       {query.isLoading ? (
-        <ActivityIndicator className="mt-xl" color="#0EA5E9" />
+        <ActivityIndicator className="mt-xl" color="#FB2576" />
       ) : !me ? (
         <Text className="text-bodySmall text-text-tertiary text-center mt-xl">{t('common.error')}</Text>
       ) : (
@@ -81,7 +81,7 @@ export default function LoyaltyScreen() {
                 <View key={tierName} className="items-center flex-1">
                   <View
                     className="w-2.5 h-2.5 rounded-full mb-xs"
-                    style={{ backgroundColor: i <= currentIdx ? TIER_COLORS[tierName] : '#CBD5E1' }}
+                    style={{ backgroundColor: i <= currentIdx ? TIER_COLORS[tierName] : '#C9BFC9' }}
                   />
                   <Text className={`text-overline ${i === currentIdx ? 'text-text-primary font-bold' : 'text-text-tertiary'}`}>
                     {t(`loyalty.tier.${tierName}`)}
@@ -119,7 +119,7 @@ export default function LoyaltyScreen() {
             {benefits.map((b, i) => (
               <View key={b.label} className={`flex-row items-center px-md py-md ${i > 0 ? 'border-t border-border' : ''}`}>
                 <View className="w-8 h-8 rounded-full items-center justify-center bg-surface-input mr-md">
-                  <Ionicons name={b.icon} size={16} color="#475569" />
+                  <Ionicons name={b.icon} size={16} color="#675D6D" />
                 </View>
                 <Text className="flex-1 text-body text-text-primary">{b.label}</Text>
                 <Text className="text-bodySmall text-brand-primary">{b.value}</Text>
@@ -133,14 +133,14 @@ export default function LoyaltyScreen() {
             disabled={!me.benefits.heatmapAccess}
             onPress={() => void undefined}
           >
-            <Ionicons name="flame" size={20} color={me.benefits.heatmapAccess ? '#F59E0B' : '#94A3B8'} />
+            <Ionicons name="flame" size={20} color={me.benefits.heatmapAccess ? '#FFB020' : '#8C8294'} />
             <View className="flex-1 ml-md">
               <Text className="text-body text-text-primary">{t('loyalty.heatmap.title')}</Text>
               <Text className="text-caption text-text-tertiary">
                 {me.benefits.heatmapAccess ? t('common.online') : t('loyalty.heatmap.gated')}
               </Text>
             </View>
-            {me.benefits.heatmapAccess && <Ionicons name="chevron-forward" size={16} color="#94A3B8" />}
+            {me.benefits.heatmapAccess && <Ionicons name="chevron-forward" size={16} color="#8C8294" />}
           </TouchableOpacity>
         </>
       )}

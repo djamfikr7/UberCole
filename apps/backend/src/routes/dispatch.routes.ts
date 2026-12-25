@@ -8,28 +8,42 @@
  *  POST /dispatch/alerts/:id/acknowledge — mark an alert acknowledged
  *  POST /dispatch/broadcast     — send a broadcast notification to drivers
  *  GET  /dispatch/reports       — daily shift reports
+ *  GET  /dispatch/zones         — list all surge zones
+ *  POST /dispatch/zones         — create a surge zone
+ *  PATCH /dispatch/zones/:id    — update a surge zone
  *
  * All endpoints require DISPATCHER or ADMIN role.
  */
 
 import type { FastifyInstance, FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
+import type { DriverStatus } from '@prisma/client';
+import { ACTIVE_TRIP_STATUSES, activeSince } from '../services/trip-status.js';
+import { claimTripDriver, releaseDriverIfIdle, transitionTrip } from '../services/trip-state-machine.js';
+import { removeDemand } from '../services/surge.service.js';
+import { notifyUser } from '../services/notification.service.js';
+import { emitDispatchAlert, emitDriverStatus, emitMatchFound, emitTripStatus } from '../realtime/socket.handlers.js';
 
-// In-memory alert store (alerts are generated on-the-fly from trip state;
-// acknowledged IDs are tracked here so they don't reappear).
-const acknowledgedAlerts = new Set<string>();
+const ALERT_ACK_ACTION = 'DISPATCH_ALERT_ACK';
 
 export const dispatchRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) => {
-  const { prisma, authorize } = fastify as unknown as {
+  const { prisma, redis, authorize } = fastify as unknown as {
     prisma: import('@prisma/client').PrismaClient;
+    redis: import('ioredis').default;
     authorize: (roles: string[]) => (req: unknown) => void;
   };
 
   const guard = { preHandler: [authorize(['DISPATCHER', 'ADMIN'])] };
 
-  // GET /dispatch/drivers — fleet list
-  fastify.get('/drivers', guard, async (_request, reply) => {
+  // GET /dispatch/drivers — fleet list (honors ?status= when given; the
+  // dispatcher assign panel requests ?status=ONLINE so offline drivers are
+  // not offered — audit 2026-09-16 D6)
+  fastify.get('/drivers', guard, async (request, reply) => {
+    const { status } = (request.query ?? {}) as { status?: DriverStatus };
+    const VALID_DRIVER_STATUSES: readonly DriverStatus[] = ['ONLINE', 'OFFLINE', 'BUSY', 'ON_TRIP', 'SUSPENDED_TEMPORARY', 'SUSPENDED_PERMANENT'];
+    const where = status != null && VALID_DRIVER_STATUSES.includes(status) ? { status } : {};
     const profiles = await prisma.driverProfile.findMany({
+      where,
       include: {
         user: { select: { id: true, fullName: true, phone: true } },
         activeVehicle: { select: { make: true, model: true, plateNumber: true, type: true, color: true } },
@@ -60,17 +74,28 @@ export const dispatchRoutes: FastifyPluginAsync = async (fastify: FastifyInstanc
     const now = new Date();
     const fiveMinAgo = new Date(now.getTime() - 5 * 60 * 1000);
 
+    // Queue definition (audit 2026-09-16 C2): only UNMATCHED trips requested
+    // in the last 15 min. Terminal NO_DRIVER_FOUND rows are history, not a
+    // queue, and unbounded counts poisoned the KPI (49,797 junk on staging).
+    const fifteenMinAgo = new Date(now.getTime() - 15 * 60 * 1000);
     const [activeTrips, onlineDrivers, busyDrivers, recentRequests, completedToday] = await Promise.all([
-      prisma.trip.count({ where: { status: { in: ['MATCHED', 'DRIVER_ARRIVING', 'ARRIVED', 'IN_PROGRESS'] } } }),
+      prisma.trip.count({
+        where: {
+          OR: [
+            { status: { in: [...ACTIVE_TRIP_STATUSES.filter((s) => s !== 'SCHEDULED')] }, requestedAt: { gte: activeSince() } },
+            { status: 'SCHEDULED', scheduledFor: { gte: now } },
+          ],
+        },
+      }),
       prisma.driverProfile.count({ where: { status: 'ONLINE' } }),
       prisma.driverProfile.count({ where: { status: 'BUSY' } }),
-      prisma.trip.count({ where: { status: { in: ['REQUESTED', 'MATCHING', 'NO_DRIVER_FOUND'] } } }),
+      prisma.trip.count({ where: { status: { in: ['REQUESTED', 'MATCHING'] }, requestedAt: { gte: fifteenMinAgo } } }),
       prisma.trip.count({ where: { status: 'COMPLETED', completedAt: { gte: new Date(now.getFullYear(), now.getMonth(), now.getDate()) } } }),
     ]);
 
-    // Average wait time for currently-waiting trips
+    // Average wait time for currently-waiting trips (same window as the queue)
     const waitingTrips = await prisma.trip.findMany({
-      where: { status: { in: ['REQUESTED', 'MATCHING', 'NO_DRIVER_FOUND'] }, requestedAt: { gte: fiveMinAgo } },
+      where: { status: { in: ['REQUESTED', 'MATCHING'] }, requestedAt: { gte: fifteenMinAgo } },
       select: { requestedAt: true },
       take: 50,
     });
@@ -93,15 +118,29 @@ export const dispatchRoutes: FastifyPluginAsync = async (fastify: FastifyInstanc
     });
   });
 
+  // Alert acknowledgement state is persisted in AuditLog (no shared in-memory Set).
+  const getAcknowledgedAlertIds = async (): Promise<Set<string>> => {
+    const logs = await prisma.auditLog.findMany({
+      where: { action: ALERT_ACK_ACTION },
+      select: { resourceId: true },
+      orderBy: { createdAt: 'desc' },
+      take: 1000,
+    });
+    return new Set(logs.map((l) => l.resourceId).filter((id): id is string => id != null));
+  };
+
   // GET /dispatch/alerts — generated from current trip/driver state
   fastify.get('/alerts', guard, async (_request, reply) => {
     const now = new Date();
     const threeMinAgo = new Date(now.getTime() - 3 * 60 * 1000);
     const tenMinAgo = new Date(now.getTime() - 10 * 60 * 1000);
 
-    // Long-wait alerts: trips waiting > 3 minutes
+    // Long-wait alerts: trips waiting > 3 minutes AND requested in the last
+    // hour (audit 2026-09-16 C3: no upper bound surfaced month-old junk as
+    // live "critical" incidents — e.g. "Long wait — 60000m").
+    const oneHourAgo = new Date(now.getTime() - 60 * 60 * 1000);
     const longWaits = await prisma.trip.findMany({
-      where: { status: { in: ['REQUESTED', 'MATCHING', 'NO_DRIVER_FOUND'] }, requestedAt: { lt: threeMinAgo } },
+      where: { status: { in: ['REQUESTED', 'MATCHING', 'NO_DRIVER_FOUND'] }, requestedAt: { lt: threeMinAgo, gte: oneHourAgo } },
       include: { rider: { select: { fullName: true } } },
       take: 10,
     });
@@ -123,6 +162,8 @@ export const dispatchRoutes: FastifyPluginAsync = async (fastify: FastifyInstanc
       acknowledged: boolean;
       createdAt: string;
     }
+
+    const acknowledgedAlerts = await getAcknowledgedAlertIds();
 
     const alerts: AlertItem[] = [];
 
@@ -165,11 +206,33 @@ export const dispatchRoutes: FastifyPluginAsync = async (fastify: FastifyInstanc
     return reply.send({ alerts });
   });
 
-  // POST /dispatch/alerts/:id/acknowledge
+  // POST /dispatch/alerts/:id/acknowledge — persisted, actor-scoped audit record.
   fastify.post('/alerts/:id/acknowledge', guard, async (request, reply) => {
     const { id } = request.params as { id: string };
-    acknowledgedAlerts.add(id);
-    return reply.send({ message: 'Alert acknowledged', id });
+    const dispatcherId = (request as { user: { userId: string } }).user.userId;
+    const existing = await prisma.auditLog.findFirst({
+      where: { action: ALERT_ACK_ACTION, resourceId: id },
+      select: { adminId: true },
+    });
+    if (existing) {
+      return reply.send({ message: 'Alert already acknowledged', id, acknowledgedBy: existing.adminId });
+    }
+    await prisma.auditLog.create({
+      data: {
+        adminId: dispatcherId,
+        action: ALERT_ACK_ACTION,
+        resource: 'DispatchAlert',
+        resourceId: id,
+        changes: { acknowledgedBy: dispatcherId },
+      },
+    });
+    emitDispatchAlert({
+      id,
+      type: 'ALERT_ACKNOWLEDGED',
+      acknowledged: true,
+      acknowledgedBy: dispatcherId,
+    });
+    return reply.send({ message: 'Alert acknowledged', id, acknowledgedBy: dispatcherId });
   });
 
   // POST /dispatch/broadcast — send notification to drivers
@@ -253,6 +316,13 @@ export const dispatchRoutes: FastifyPluginAsync = async (fastify: FastifyInstanc
         ? completed.reduce((s, t) => s + Number(t.fareFinal ?? 0), 0) / completed.length
         : 0;
 
+      // Real peak hour from completed-trip request times (audit 2026-09-16
+      // C10: was hardcoded '18:00' for every non-zero day).
+      const hourBuckets = new Array<number>(24).fill(0);
+      for (const t of completed) hourBuckets[t.requestedAt.getHours()]++;
+      const peakIdx = hourBuckets.indexOf(Math.max(...hourBuckets));
+      const peakHour = completed.length > 0 ? `${String(peakIdx).padStart(2, '0')}:00` : '—';
+
       reports.push({
         date: dayStart.toISOString().split('T')[0],
         totalTrips,
@@ -262,7 +332,7 @@ export const dispatchRoutes: FastifyPluginAsync = async (fastify: FastifyInstanc
         avgFare: Math.round(avgFare * 100) / 100,
         totalRevenue: Number(revenue._sum.amount ?? 0),
         activeDrivers,
-        peakHour: totalTrips > 0 ? '18:00' : '—',
+        peakHour,
       });
     }
 
@@ -324,38 +394,163 @@ export const dispatchRoutes: FastifyPluginAsync = async (fastify: FastifyInstanc
     return reply.send({ trip });
   });
 
-  // POST /dispatch/trips/:tripId/assign — assign a driver (by userId) to an unassigned trip
+  // POST /dispatch/trips/:tripId/assign — assign a driver (by userId OR driverProfileId)
+  // Unifies admin (profile.id) and dispatcher (userId) console semantics (D05/S09).
   fastify.post('/trips/:tripId/assign', guard, async (request, reply) => {
     const { tripId } = request.params as { tripId: string };
     const { driverId } = (request.body ?? {}) as { driverId?: string };
     if (!driverId) {
       return reply.status(400).send({ error: 'VALIDATION_ERROR', message: 'driverId required' });
     }
+    const dispatcherId = (request as { user: { userId: string } }).user.userId;
     const trip = await prisma.trip.findUnique({ where: { id: tripId } });
     if (!trip) return reply.status(404).send({ error: 'NOT_FOUND', message: 'Trip not found' });
-    if (!['REQUESTED', 'MATCHING', 'NO_DRIVER_FOUND'].includes(trip.status)) {
-      return reply.status(409).send({ error: 'CANNOT_ASSIGN', message: `Trip is ${trip.status}` });
-    }
-    const driver = await prisma.driverProfile.findUnique({ where: { userId: driverId } });
+
+    // Resolve either a driverProfile.id or a driver's userId to the profile.
+    const driver =
+      (await prisma.driverProfile.findUnique({ where: { id: driverId } })) ??
+      (await prisma.driverProfile.findUnique({ where: { userId: driverId } }));
     if (!driver || driver.status !== 'ONLINE') {
       return reply.status(422).send({ error: 'DRIVER_UNAVAILABLE', message: 'Driver not found or offline' });
     }
-    const updated = await prisma.trip.update({
-      where: { id: tripId },
-      data: { driverId: driver.id, status: 'MATCHED', matchedAt: new Date() },
+    const [suspension, busyTrip] = await Promise.all([
+      prisma.driverSuspension.findFirst({ where: { driverId: driver.id, liftedAt: null }, select: { id: true } }),
+      prisma.trip.findFirst({
+        where: { driverId: driver.id, status: { in: ['MATCHED', 'DRIVER_ARRIVING', 'ARRIVED', 'IN_PROGRESS'] as any } },
+        select: { id: true },
+      }),
+    ]);
+    if (suspension) {
+      return reply.status(422).send({ error: 'DRIVER_SUSPENDED', message: 'Driver is suspended' });
+    }
+    if (busyTrip) {
+      return reply.status(409).send({ error: 'DRIVER_BUSY', message: 'Driver already has an active trip' });
+    }
+
+    if (trip.status === 'REQUESTED') {
+      const matching = await transitionTrip({
+        prisma,
+        tripId,
+        from: ['REQUESTED'],
+        to: 'MATCHING',
+        actorRole: 'DISPATCHER',
+        actorId: dispatcherId,
+        reason: 'DISPATCH_MATCHING_STARTED',
+      });
+      if (!matching.ok) return reply.status(409).send({ error: 'CANNOT_ASSIGN', message: 'Trip state changed concurrently' });
+      emitTripStatus(tripId, 'MATCHING', undefined, 'DISPATCHER');
+    } else if (trip.status !== 'MATCHING') {
+      return reply.status(409).send({ error: 'CANNOT_ASSIGN', message: `Trip is ${trip.status}; terminal rides need a new request` });
+    }
+
+    const transition = await claimTripDriver({
+      prisma,
+      redis,
+      tripId,
+      driverProfileId: driver.id,
+      actorRole: 'DISPATCHER',
+      actorId: dispatcherId,
+      reason: 'DISPATCH_ASSIGN',
     });
-    return reply.send({ trip: updated });
+    if (!transition.ok) {
+      return reply.status(409).send({
+        error: transition.reason === 'DRIVER_BUSY' ? 'DRIVER_BUSY' : 'CANNOT_ASSIGN',
+        message: transition.reason === 'DRIVER_BUSY' ? 'Driver has another active trip or is no longer online' : `Trip is ${trip.status}`,
+      });
+    }
+
+    void removeDemand(redis, tripId);
+    emitDriverStatus(driver.userId, 'ON_TRIP');
+    await prisma.auditLog.create({
+      data: {
+        adminId: dispatcherId,
+        action: 'DISPATCH_ASSIGN',
+        resource: 'Trip',
+        resourceId: tripId,
+        changes: { driverProfileId: driver.id, previousStatus: trip.status },
+      },
+    });
+    emitTripStatus(tripId, 'MATCHED', undefined, 'DISPATCHER');
+    emitMatchFound(tripId, trip.riderId, driver.userId);
+    void notifyUser(prisma, trip.riderId, {
+      type: 'RIDE_MATCHED',
+      title: 'Driver assigned',
+      body: 'A dispatcher has assigned a driver to your trip.',
+      data: { tripId, driverProfileId: driver.id, source: 'DISPATCHER' },
+    });
+    void notifyUser(prisma, driver.userId, {
+      type: 'TRIP_ASSIGNED',
+      title: 'Dispatch assignment',
+      body: `You have been manually assigned a trip. Pickup: ${trip.pickupAddress}`,
+      data: { tripId, source: 'DISPATCHER' },
+    });
+    return reply.send({ trip: transition.trip });
   });
 
-  // POST /dispatch/trips/:tripId/cancel — dispatcher override cancel
+  // POST /dispatch/trips/:tripId/cancel — dispatcher override cancel.
+  // Guarded to active statuses only (audit 2026-09-16 D8): previously a
+  // COMPLETED or already-cancelled trip could be silently flipped, which
+  // rewrote history and confused the rider's summary/history screens.
   fastify.post('/trips/:tripId/cancel', guard, async (request, reply) => {
     const { tripId } = request.params as { tripId: string };
+    const dispatcherId = (request as { user: { userId: string } }).user.userId;
     const trip = await prisma.trip.findUnique({ where: { id: tripId } });
     if (!trip) return reply.status(404).send({ error: 'NOT_FOUND', message: 'Trip not found' });
-    const updated = await prisma.trip.update({
-      where: { id: tripId },
-      data: { status: 'CANCELLED_BY_SYSTEM', cancelledAt: new Date(), cancelReason: 'Dispatcher override' },
+
+    const transition = await transitionTrip({
+      prisma,
+      tripId,
+      from: [...ACTIVE_TRIP_STATUSES],
+      to: 'CANCELLED_BY_SYSTEM',
+      data: { cancelledAt: new Date(), cancelReason: 'Dispatcher override' },
+      actorRole: 'DISPATCHER',
+      actorId: dispatcherId,
+      reason: 'DISPATCHER_OVERRIDE_CANCEL',
     });
-    return reply.send({ trip: updated });
+    if (!transition.ok) {
+      return reply.status(409).send({ error: 'CANNOT_CANCEL', message: `Trip is ${trip.status}, cannot cancel` });
+    }
+
+    void removeDemand(redis, tripId);
+    emitTripStatus(tripId, 'CANCELLED_BY_SYSTEM', { cancelReason: 'Dispatcher override' }, 'DISPATCHER');
+    if (trip.driverId) {
+      const released = await releaseDriverIfIdle({ prisma, redis, driverProfileId: trip.driverId, finishedTripId: tripId });
+      if (released) {
+        const driver = await prisma.driverProfile.findUnique({ where: { id: trip.driverId }, select: { userId: true } });
+        if (driver) emitDriverStatus(driver.userId, 'ONLINE');
+      }
+    }
+    await prisma.auditLog.create({
+      data: {
+        adminId: dispatcherId,
+        action: 'DISPATCH_CANCEL',
+        resource: 'Trip',
+        resourceId: tripId,
+        changes: { previousStatus: trip.status, cancelReason: 'Dispatcher override' },
+      },
+    });
+
+    if (trip.driverId) {
+      const driver = await prisma.driverProfile.findUnique({
+        where: { id: trip.driverId },
+        select: { userId: true },
+      });
+      if (driver) {
+        void notifyUser(prisma, driver.userId, {
+          type: 'TRIP_CANCELLED',
+          title: 'Trip cancelled',
+          body: 'Dispatch cancelled this trip.',
+          data: { tripId, reason: 'DISPATCHER_OVERRIDE_CANCEL' },
+        });
+      }
+    }
+    void notifyUser(prisma, trip.riderId, {
+      type: 'TRIP_CANCELLED',
+      title: 'Trip cancelled',
+      body: 'Dispatch cancelled your trip.',
+      data: { tripId, reason: 'DISPATCHER_OVERRIDE_CANCEL' },
+    });
+
+    return reply.send({ trip: transition.trip });
   });
 };

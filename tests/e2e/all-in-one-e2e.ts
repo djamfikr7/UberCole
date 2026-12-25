@@ -29,6 +29,7 @@
 import { io } from 'socket.io-client';
 import { PrismaClient } from '@prisma/client';
 import Redis from 'ioredis';
+import { postLedgerTx } from '../../apps/backend/src/services/ledger.service.js';
 
 const API = 'http://localhost:3001/api/v1';
 const SOCKET = 'http://localhost:3002';
@@ -81,14 +82,84 @@ const p95 = (arr: number[]) => {
 };
 
 // ─── Setup helpers ──────────────────────────────────────────
+// Fund a wallet through the double-entry ledger as well as the Wallet cache:
+// the books refuse spends that were never recorded. It first brings the books
+// up to the cache (legacy direct writes), then tops both up to `target`.
+let fundSeq = 0;
+async function ledgerWalletBalance(userId: string): Promise<number> {
+  const lw = await prisma.ledgerWallet.findUnique({
+    where: { ownerType_ownerId_currency: { ownerType: 'USER', ownerId: userId, currency: 'DZD' } },
+  });
+  if (!lw) return 0;
+  const account = await prisma.ledgerAccount.findUnique({ where: { walletId_kind: { walletId: lw.id, kind: 'USER_WALLET' } } });
+  return account ? Number(account.balance) : 0;
+}
+
+async function fundWallet(userId: string, target: number): Promise<void> {
+  const wallet = await prisma.wallet.upsert({ where: { userId }, update: {}, create: { userId, balance: 0 } });
+  const round2 = (n: number) => Math.round(n * 100) / 100;
+  const cache = Number(wallet.balance);
+  const books = await ledgerWalletBalance(userId);
+  const alignDelta = Math.max(0, round2(cache - books));
+  const targetDelta = Math.max(0, round2(target - cache));
+  const total = round2(alignDelta + targetDelta);
+  if (total <= 0) return;
+
+  fundSeq += 1;
+  await prisma.$transaction(async (tx) => {
+    await tx.wallet.update({ where: { id: wallet.id }, data: { balance: round2(cache + targetDelta) } });
+    await postLedgerTx(tx, {
+      type: 'E2E_FUNDING',
+      idempotencyKey: `e2e-funding:${wallet.id}:${Date.now()}-${fundSeq}`,
+      postings: [
+        { ownerType: 'PLATFORM', ownerId: 'platform', kind: 'PLATFORM_FLOAT', direction: 'DEBIT', amount: total },
+        { ownerType: 'USER', ownerId: userId, kind: 'USER_WALLET', direction: 'CREDIT', amount: total },
+      ],
+    });
+  });
+}
+
+// Self-healing: a fresh database has no extra driver, so create the user,
+// profile and wallet when they are missing instead of assuming an old seed.
 async function ensureDriver(email: string): Promise<{ userId: string; profileId: string }> {
-  const user = await prisma.user.findUnique({ where: { email } });
+  let user = await prisma.user.findUnique({ where: { email } });
+  if (!user) {
+    user = await prisma.user.create({
+      data: {
+        email,
+        passwordHash: (await prisma.user.findUnique({ where: { email: 'driver@ubercole.test' } }))!.passwordHash,
+        fullName: `E2E ${email}`,
+        role: 'DRIVER',
+        isVerified: true,
+        emailVerified: true,
+        driverProfile: { create: { status: 'ONLINE' } },
+      },
+    });
+  }
   const profile = await prisma.driverProfile.update({
-    where: { userId: user!.id },
+    where: { userId: user.id },
     data: { status: 'ONLINE' },
   });
-  await redis.geoadd('drivers:locations', 3.0588, 36.7538, user!.id);
-  return { userId: user!.id, profileId: profile.id };
+  // The negotiation/matching fan-out only considers drivers with an ACTIVE
+  // vehicle of the requested type, so provision one when missing.
+  if (!profile.activeVehicleId) {
+    const vehicle = await prisma.vehicle.create({
+      data: {
+        driverId: profile.id,
+        make: 'E2E',
+        model: 'Fixture',
+        year: 2024,
+        color: 'White',
+        plateNumber: `E2E-${user.id.slice(-8)}`,
+        type: 'ECONOMY',
+        status: 'ACTIVE',
+      },
+    });
+    await prisma.driverProfile.update({ where: { id: profile.id }, data: { activeVehicleId: vehicle.id } });
+  }
+  await prisma.wallet.upsert({ where: { userId: user.id }, update: {}, create: { userId: user.id, balance: 0 } });
+  await redis.geoadd('drivers:locations', 3.0588, 36.7538, user.id);
+  return { userId: user.id, profileId: profile.id };
 }
 
 async function registerRider(email: string): Promise<string> {
@@ -117,7 +188,8 @@ async function sharedRideFixture(driverT: string): Promise<string> {
       { sequence: 1, type: 'DROPOFF', lat: 36.7186, lng: 3.1773, address: 'Bab Ezzouar' },
     ],
   });
-  const dp = await prisma.driverProfile.findUnique({ where: { userId: 'cmrrnkimz00045q45yrtxqiy4' }, select: { activeVehicleId: true } });
+  const driverUser = await prisma.user.findUnique({ where: { email: 'driver@ubercole.test' }, select: { id: true } });
+  const dp = await prisma.driverProfile.findUnique({ where: { userId: driverUser!.id }, select: { activeVehicleId: true } });
   const tpl = await api('POST', `/shared-routes/${route.json.route.id}/templates`, driverT, {
     vehicleId: dp!.activeVehicleId,
     totalSeats: 4,
@@ -144,10 +216,14 @@ const riderT = await login('rider@ubercole.test', 'rider12345');
 const driverT = await login('driver@ubercole.test', 'driver12345');
 const adminT = await login('admin@ubercole.test', 'admin12345');
 const dispatcherT = await login('dispatcher@ubercole.test', 'dispatcher12345');
-await prisma.wallet.update({ where: { userId: 'cmrrnkiks00025q457i4sd3g0' }, data: { balance: 5000 } });
+const seedRider = await prisma.user.findUnique({ where: { email: 'rider@ubercole.test' }, select: { id: true } });
+await fundWallet(seedRider!.id, 5000);
 const { userId: negUserId, profileId: negProfileId } = await ensureDriver('negdriver@ubercole.test');
 await prisma.wallet.upsert({ where: { userId: negUserId }, update: {}, create: { userId: negUserId, balance: 0 } });
 await ensureDriver('driver@ubercole.test');
+// Roadside jobs require the driver to be a registered service provider.
+const providerMe = await api('GET', '/services/providers/me', driverT);
+if (!providerMe.json.provider) await api('POST', '/services/providers/register', driverT, { type: 'ROADSIDE' });
 // Pre-run cleanup: cancel any stale active trips so repeated runs are isolated
 const rider = await prisma.user.findUnique({ where: { email: 'rider@ubercole.test' } });
 await prisma.trip.updateMany({
@@ -189,10 +265,14 @@ waited = 0;
 while (!received.chosen && waited < 5000) { await new Promise((r) => setTimeout(r, 300)); waited += 300; }
 ok('A1', !!received.chosen, 'driver socket received negotiation:chosen');
 
-// Trip lifecycle via simulator advance + complete
-for (const st of ['DRIVER_ARRIVING', 'ARRIVED', 'IN_PROGRESS']) {
-  await api('POST', `/trips/${journeyTripId}/sim-advance`, driverT, { status: st });
-}
+// Trip lifecycle via the production driver flow (sim-advance is dev-only):
+// driver marks arrival, starts with the rider's pickup PIN, then completes.
+const arrive = await api('POST', `/trips/${journeyTripId}/arrive`, negToken, {});
+ok('A2', arrive.status === 200 && arrive.json.trip?.status === 'ARRIVED', `driver arrived (${arrive.status})`);
+const riderView = await api('GET', `/trips/${journeyTripId}`, riderT);
+const startPin = riderView.json.trip?.startPin;
+const start = await api('POST', `/trips/${journeyTripId}/start`, negToken, startPin ? { pin: startPin } : {});
+ok('A2', start.status === 200 && start.json.trip?.status === 'IN_PROGRESS', `trip started (${start.status})`);
 const complete = await api('POST', `/trips/${journeyTripId}/complete`, negToken, {});
 ok('A2', complete.status === 200 && complete.json.trip?.status === 'COMPLETED', `trip COMPLETED (${complete.status})`);
 
@@ -250,7 +330,32 @@ const courierDone = await api('POST', `/deliveries/${courier.json.delivery.id}/d
 ok('A6', courierDone.json.delivery?.status === 'DELIVERED' && courierDone.json.delivery?.codCollected === true, 'courier delivered + COD collected');
 
 // 5. Food journey
-const merchant = await prisma.merchant.findFirst({ include: { items: true } });
+// Fresh databases have no merchant, so provision one (user + merchant + item).
+let merchant = await prisma.merchant.findFirst({ include: { items: true } });
+if (!merchant) {
+  const merchantUser = await prisma.user.upsert({
+    where: { email: 'merchant@ubercole.test' },
+    update: {},
+    create: {
+      email: 'merchant@ubercole.test',
+      passwordHash: (await prisma.user.findUnique({ where: { email: 'rider@ubercole.test' } }))!.passwordHash,
+      fullName: 'E2E Merchant',
+      role: 'MERCHANT',
+      isVerified: true,
+      emailVerified: true,
+    },
+  });
+  merchant = await prisma.merchant.create({
+    data: {
+      userId: merchantUser.id,
+      name: 'E2E Kitchen',
+      kind: 'RESTAURANT',
+      status: 'ACTIVE',
+      items: { create: [{ name: 'Couscous', price: 350 }] },
+    },
+    include: { items: true },
+  });
+}
 const item = merchant!.items[0]!;
 const order = await api('POST', `/merchants/${merchant!.id}/orders`, riderT, {
   items: [{ itemId: item.id, qty: 1 }],
@@ -642,7 +747,11 @@ g6RiderSock.emit('message:send', { tripId: g6TripId, content: 'G6 socket echo te
 await new Promise((r) => setTimeout(r, 1200));
 ok('G6', g6Echo.some((m) => m.content === 'G6 socket echo test'), `socket send → realtime echo (${g6Echo.length} events)`);
 
-// Driver socket joins the room → rider REST-sends → bridge delivers
+// Driver socket joins the room → rider REST-sends → bridge delivers.
+// Post-hardening (audit A2) a driver must be the ASSIGNED driver to join a
+// trip room — the old test joined an unassigned driver, which the server now
+// correctly refuses. Assign first, as in the real rider↔driver chat flow.
+await api('POST', '/dispatcher/assign', dispatcherT, { tripId: g6TripId, driverProfileId: seedDriverProfile!.id });
 const g6DriverSock = io(SOCKET, { transports: ['websocket'], auth: { token: driverT } });
 await new Promise((r) => setTimeout(r, 800));
 const g6Bridged: Array<{ content?: string; id?: string }> = [];
@@ -782,12 +891,17 @@ const jTrip = await api('POST', '/trips', riderT, {
 });
 const jTripId = jTrip.json.trip?.id;
 await api('POST', '/dispatcher/assign', dispatcherT, { tripId: jTripId, driverProfileId: jDriverProfile!.id });
-const jSock = io(SOCKET, { transports: ['websocket'], auth: { token: driverT } });
-await new Promise((r) => setTimeout(r, 700));
-jSock.emit('trip:status', { tripId: jTripId, status: 'IN_PROGRESS' });
-await new Promise((r) => setTimeout(r, 400));
+// Real production lifecycle (audit remediation): the old test drove IN_PROGRESS
+// through the unauthenticated socket hole, which is now closed (driver-owned,
+// ARRIVED-only). Use the actual flow: /arrive → rider reads PIN → /start.
+const jArrive = await api('POST', `/trips/${jTripId}/arrive`, driverT, {});
+ok('J3a', jArrive.status === 200 && jArrive.json.trip?.status === 'ARRIVED', `driver marks arrival (${jArrive.status})`);
+const jRiderView = await api('GET', `/trips/${jTripId}`, riderT);
+const jPin = jRiderView.json.trip?.startPin;
+ok('J3b', jRiderView.status === 200 && /^\d{4}$/.test(String(jPin)), `rider sees pickup PIN (${jPin})`);
+const jStart = await api('POST', `/trips/${jTripId}/start`, driverT, { pin: jPin });
+ok('J3c', jStart.status === 200 && jStart.json.trip?.status === 'IN_PROGRESS', `PIN start accepted (${jStart.status})`);
 const jComplete = await api('POST', `/trips/${jTripId}/complete`, driverT, {});
-jSock.close();
 await new Promise((r) => setTimeout(r, 600)); // fire-and-forget progress hook
 const jAfter = await api('GET', '/quests/me', driverT);
 const jAfterQ = jAfter.json.quests?.find((q: { id: string }) => q.id === jQuestId);
@@ -883,7 +997,7 @@ const raceVeh = await api('POST', '/fleet/admin/vehicles', adminT, { type: 'SCOO
 const fundEmails = ['stress-fund@test.com'];
 const fundRider = await registerRider(`stress-fund@test.com`);
 const fundUser = await prisma.user.findUnique({ where: { email: 'stress-fund@test.com' } });
-await prisma.wallet.upsert({ where: { userId: fundUser!.id }, update: { balance: 1000 }, create: { userId: fundUser!.id, balance: 1000 } });
+await fundWallet(fundUser!.id, 1000);
 const unlockRace = await Promise.all([
   api('POST', `/fleet/vehicles/${raceVeh.json.vehicle.id}/unlock`, riderT, {}),
   api('POST', `/fleet/vehicles/${raceVeh.json.vehicle.id}/unlock`, fundRider, {}),

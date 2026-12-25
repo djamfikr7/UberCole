@@ -8,6 +8,7 @@
 import { FastifyInstance, FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
 import { FeatureFlagService } from '../services/feature-flags.service.js';
+import { verifyAuditChain } from '../services/audit-chain.service.js';
 
 export const adminExtendedRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) => {
   const { prisma, redis } = fastify as any;
@@ -46,6 +47,26 @@ export const adminExtendedRoutes: FastifyPluginAsync = async (fastify: FastifyIn
       prisma.auditLog.count({ where }),
     ]);
     return reply.send({ logs, total, page: parseInt(page), limit: parseInt(limit) });
+  });
+
+  // ─── GET /api/v1/admin-ext/audit-logs/verify ───────────────
+  // Recomputes the append-only hash chain over the audit trail.
+  // 200 = chain intact, 409 = tampering detected (break points listed).
+  fastify.get('/audit-logs/verify', {
+    preHandler: [(fastify as any).authorize(['ADMIN'])],
+  }, async (_request: any, reply) => {
+    try {
+      const result = await verifyAuditChain(prisma);
+      return reply.status(result.ok ? 200 : 409).send(result);
+    } catch (err: any) {
+      if (String(err?.message ?? '').includes('AUDIT_CHAIN_NOT_INITIALISED')) {
+        return reply.status(503).send({
+          error: 'AUDIT_CHAIN_NOT_INITIALISED',
+          message: 'Audit chain is not initialised — apply prisma migrations',
+        });
+      }
+      throw err;
+    }
   });
 
   // ─── GET /api/v1/admin-ext/feature-flags ───────────────────

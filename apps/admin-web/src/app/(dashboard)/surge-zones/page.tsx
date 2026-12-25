@@ -95,7 +95,7 @@ export default function SurgeZonesPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold">Surge Zones</h1>
-          <p className="mt-1 text-sm text-slate-500">Geographic surge pricing multipliers</p>
+          <p className="mt-1 text-sm text-muted-foreground">Geographic surge pricing multipliers</p>
         </div>
         <Button size="sm" onClick={() => setEditing({ id: null, form: EMPTY_FORM })}>
           <Plus size={14} /> Add Zone
@@ -103,9 +103,9 @@ export default function SurgeZonesPage() {
       </div>
 
       {error ? (
-        <ErrorState title="Failed to load surge zones" onRetry={() => refetch()} className="rounded-lg border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-800" />
+        <ErrorState title="Failed to load surge zones" onRetry={() => refetch()} className="rounded-lg border border-border bg-white dark:border-border dark:bg-card" />
       ) : (
-        <div className="rounded-lg border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-800/40">
+        <div className="rounded-lg border border-border bg-white dark:border-border dark:bg-card/40">
           {isLoading ? (
             <TableSkeleton rows={4} cols={5} />
           ) : zones.length === 0 ? (
@@ -128,19 +128,19 @@ export default function SurgeZonesPage() {
                     <TR key={z.id}>
                       <TD>
                         <div className="flex items-center gap-2 font-medium">
-                          <Zap size={14} className={z.isActive ? 'text-amber-500' : 'text-slate-400'} />
+                          <Zap size={14} className={z.isActive ? 'text-accent' : 'text-muted-foreground'} />
                           {z.name}
                         </div>
                       </TD>
                       <TD>
                         <div className="flex items-center gap-2">
-                          <div className="h-1.5 w-24 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700">
+                          <div className="h-1.5 w-24 overflow-hidden rounded-full bg-muted dark:bg-elevated">
                             <div
-                              className="h-full rounded-full bg-amber-500"
+                              className="h-full rounded-full bg-accent"
                               style={{ width: `${((z.multiplier - 1) / 4) * 100}%` }}
                             />
                           </div>
-                          <span className="font-semibold text-amber-600 dark:text-amber-400">{z.multiplier.toFixed(1)}×</span>
+                          <span className="font-semibold text-accent dark:text-accent">{z.multiplier.toFixed(1)}×</span>
                         </div>
                       </TD>
                       <TD>
@@ -148,7 +148,7 @@ export default function SurgeZonesPage() {
                           <Badge variant={z.isActive ? 'success' : 'neutral'}>{z.isActive ? 'Active' : 'Inactive'}</Badge>
                         </button>
                       </TD>
-                      <TD className="text-slate-500">{new Date(z.createdAt).toLocaleDateString()}</TD>
+                      <TD className="text-muted-foreground">{new Date(z.createdAt).toLocaleDateString()}</TD>
                       <TD>
                         <div className="flex justify-end gap-1">
                           <Button
@@ -160,7 +160,7 @@ export default function SurgeZonesPage() {
                             <Pencil size={14} />
                           </Button>
                           <Button size="sm" variant="ghost" aria-label={`Delete ${z.name}`} onClick={() => setDeleting(z)}>
-                            <Trash2 size={14} className="text-red-500" />
+                            <Trash2 size={14} className="text-danger" />
                           </Button>
                         </div>
                       </TD>
@@ -203,10 +203,10 @@ export default function SurgeZonesPage() {
             </div>
 
             {/* Multiplier slider — updates in real time */}
-            <div className="rounded-lg border border-slate-200 p-4 dark:border-slate-700">
+            <div className="rounded-lg border border-border p-4 dark:border-border">
               <div className="mb-2 flex items-center justify-between">
                 <label className="text-sm font-medium">Surge multiplier</label>
-                <span className="rounded-md bg-amber-100 px-2 py-0.5 text-sm font-bold text-amber-700 dark:bg-amber-900/40 dark:text-amber-300">
+                <span className="rounded-md bg-accent/15 px-2 py-0.5 text-sm font-bold text-accent dark:bg-accent/40 dark:text-accent">
                   {f.multiplier.toFixed(1)}×
                 </span>
               </div>
@@ -217,10 +217,10 @@ export default function SurgeZonesPage() {
                 step="0.1"
                 value={f.multiplier}
                 onChange={(e) => setField('multiplier', parseFloat(e.target.value))}
-                className="w-full accent-amber-500"
+                className="w-full accent-accent"
                 aria-label="Surge multiplier"
               />
-              <div className="flex justify-between text-xs text-slate-400">
+              <div className="flex justify-between text-xs text-muted-foreground">
                 <span>1.0×</span><span>2.5×</span><span>5.0×</span>
               </div>
             </div>
@@ -228,7 +228,7 @@ export default function SurgeZonesPage() {
             <div>
               <label className="mb-1 block text-sm font-medium">GeoJSON polygon</label>
               <textarea
-                className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 font-mono text-xs dark:border-slate-600 dark:bg-slate-800"
+                className="w-full rounded-md border border-border bg-white px-3 py-2 font-mono text-xs dark:border-border dark:bg-card"
                 rows={4}
                 placeholder='{"type":"Polygon","coordinates":[[[3.05,36.75],[3.07,36.75],[3.07,36.77],[3.05,36.77],[3.05,36.75]]]}'
                 value={f.zoneGeo}

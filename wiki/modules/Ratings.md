@@ -1,13 +1,13 @@
 ---
 title: Ratings
 status: implemented
-last_updated: 2026-07-29
+last_updated: 2026-12-14
 parent_module: Ratings
 ---
 
 # Ratings
 
-Post-trip 1–5 star ratings with optional comments, profile average recalculation, and driver suspension evaluation.
+Post-trip 1–5 star ratings with optional comments, recency-weighted profile averages (90-day half-life), and driver suspension evaluation.
 
 ---
 
@@ -30,11 +30,12 @@ Specific rules this module enforces:
 - All entities validate input via Zod schemas
 - Ratings are 1–5 stars (integer); submitted via `POST /trips/:id/rate`
 - Each user can rate only once per trip (duplicate check before creation)
-- Rating updates the receiver's `ratingAvg` via aggregate recalculation (not incremental)
+- Rating updates the receiver's `ratingAvg` via recalculation (not incremental). Since 2026-12-14 the stored value is the **recency-weighted** average (exponential 90-day half-life, `src/services/rating.service.ts`); aggregate endpoints also return the raw arithmetic `avgRating` for transparency
 - Driver ratings trigger suspension evaluation (low rating average threshold)
 - Rating records are immutable once created (no edit or delete)
 - Trip must be in `COMPLETED` status to be rated
 - The `riderRating` and `driverRating` fields on Trip are set for quick reference
+- **Auto-navigation to rating prompt (2026-08-25):** Rider app automatically navigates from trip-tracking screen to trip-summary screen 2.5 seconds after trip completion. The trip-summary screen displays the rating prompt. This ensures riders are prompted to rate immediately after their trip ends, improving rating completion rates.
 
 ## Architecture
 
@@ -44,6 +45,17 @@ Pattern: Rating creation is handled in `trip.routes.ts` (`POST /trips/:id/rate`)
 src/
   routes/trip.routes.ts    # POST /trips/:id/rate (creation + avg update)
   routes/rating.routes.ts  # GET /ratings/user/:userId, GET /ratings/me
+```
+
+**Rider app flow (2026-08-25):**
+
+```
+trip-tracking.tsx (status === 'completed')
+  ↓ wait 2.5s
+  ↓ auto-navigate
+trip-summary.tsx (displays receipt + rating prompt)
+  ↓ user submits rating
+POST /trips/:id/rate
 ```
 
 ## Database
@@ -74,7 +86,7 @@ REST endpoints (versioned `/api/v1/ratings/...`):
 }
 ```
 
-**Response:** `{ rating, newAverage }`
+**Response:** `{ rating, newAverage, ratingSummary }` — `newAverage` is the recency-weighted value now stored on the profile
 
 **Flow:**
 1. Verify trip is COMPLETED
@@ -86,7 +98,7 @@ REST endpoints (versioned `/api/v1/ratings/...`):
 
 ### GET /ratings/user/:userId
 
-**Response:** `{ average, total, recent: [{ score, comment, trip, createdAt }] }`
+**Response:** `{ avgRating, weightedRating, totalRatings, halfLifeDays, recent: [...] }` (see `rating.routes.ts`; `totalRatings` is the true count, aggregates sample up to 500 most recent ratings)
 
 ### GET /ratings/me
 

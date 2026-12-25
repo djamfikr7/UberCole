@@ -27,8 +27,9 @@ const buildSections = (t: (k: string) => string): { title: string; items: Item[]
   {
     title: t('settings.account'),
     items: [
-      { label: t('settings.editProfile'), icon: 'person-outline' },
-      { label: t('settings.savedPlaces'), icon: 'location-outline', route: '/(tabs)/home' },
+      { label: t('settings.editProfile'), icon: 'person-outline', route: '/(tabs)/edit-profile' },
+      { label: t('settings.savedPlaces'), icon: 'location-outline', route: '/(tabs)/saved-places' },
+      { label: 'Active sessions', icon: 'phone-portrait-outline', route: '/sessions' },
       { label: t('settings.paymentMethods'), icon: 'card-outline', route: '/(tabs)/wallet' },
     ],
   },
@@ -119,7 +120,13 @@ export default function SettingsScreen() {
       <Text className="text-heading2 text-text-primary mb-md">{t('nav.settings')}</Text>
 
       {/* Profile header */}
-      <View className="flex-row items-center bg-surface-card rounded-xl p-lg border border-border mb-lg">
+      <TouchableOpacity
+        className="flex-row items-center bg-surface-card rounded-xl p-lg border border-border mb-lg"
+        activeOpacity={0.8}
+        onPress={() => router.push('/(tabs)/edit-profile')}
+        accessibilityRole="button"
+        accessibilityLabel="Edit profile"
+      >
         <View className="w-14 h-14 rounded-full items-center justify-center bg-brand-primary mr-md">
           <Text className="text-heading2 text-text-inverse font-bold">{initials(name)}</Text>
         </View>
@@ -127,8 +134,8 @@ export default function SettingsScreen() {
           <Text className="text-heading3 text-text-primary">{name}</Text>
           {email.length > 0 && <Text className="text-bodySmall text-text-tertiary mt-xs">{email}</Text>}
         </View>
-        <Ionicons name="chevron-forward" size={18} color="#94A3B8" />
-      </View>
+        <Ionicons name="chevron-forward" size={18} color="#8C8294" />
+      </TouchableOpacity>
 
       {/* Language switcher (P05) — FR / AR / EN with DZD + unit formatting */}
       <View className="mb-lg">
@@ -184,15 +191,15 @@ export default function SettingsScreen() {
           {channelRows.map((c, i) => (
             <View key={c.key} className={`flex-row items-center px-md py-md ${i > 0 ? 'border-t border-border' : ''}`}>
               <View className="w-8 h-8 rounded-full items-center justify-center bg-surface-input mr-md">
-                <Ionicons name={c.icon as keyof typeof Ionicons.glyphMap} size={16} color="#475569" />
+                <Ionicons name={c.icon as keyof typeof Ionicons.glyphMap} size={16} color="#675D6D" />
               </View>
               <Text className="flex-1 text-body text-text-primary">{c.label}</Text>
               <Switch
                 value={prefs?.[c.key] ?? true}
                 onValueChange={(v) => updatePrefs.mutate({ [c.key]: v })}
-                trackColor={{ false: '#CBD5E1', true: '#0EA5E9' }}
+                trackColor={{ false: '#C9BFC9', true: '#FB2576' }}
                 thumbColor="#FFFFFF"
-                ios_backgroundColor="#CBD5E1"
+                ios_backgroundColor="#C9BFC9"
               />
             </View>
           ))}
@@ -209,12 +216,13 @@ export default function SettingsScreen() {
                 className={`flex-row items-center px-md py-md ${i > 0 ? 'border-t border-border' : ''}`}
                 activeOpacity={0.7}
                 onPress={() => onItem(item)}
+                accessibilityState={item.route ? undefined : { disabled: true }}
               >
                 <View className="w-8 h-8 rounded-full items-center justify-center bg-surface-input mr-md">
-                  <Ionicons name={item.icon} size={16} color="#475569" />
+                  <Ionicons name={item.icon} size={16} color="#675D6D" />
                 </View>
                 <Text className="flex-1 text-body text-text-primary">{item.label}</Text>
-                <Ionicons name="chevron-forward" size={16} color="#94A3B8" />
+                <Ionicons name="chevron-forward" size={16} color="#8C8294" />
               </TouchableOpacity>
             ))}
           </View>

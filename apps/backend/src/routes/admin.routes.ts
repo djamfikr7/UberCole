@@ -7,7 +7,11 @@ import { FastifyInstance, FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
 import { applySuspension, liftSuspension, getDriverPerformance } from '../services/driver-suspension.service.js';
 import { notifyUser } from '../services/notification.service.js';
+import { ACTIVE_TRIP_STATUSES, activeSince } from '../services/trip-status.js';
+import { LedgerDirection, postWalletMovement } from '../services/ledger.service.js';
 import { AppError } from '../utils/app-error.js';
+
+const REQUIRED_DRIVER_DOCUMENT_TYPES = ['DRIVERS_LICENSE', 'VEHICLE_INSURANCE', 'VEHICLE_REGISTRATION', 'PROFILE_PHOTO', 'VEHICLE_PHOTO'] as const;
 
 const approveDriverSchema = z.object({
   approved: z.boolean(),
@@ -59,7 +63,12 @@ export const adminRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
     if (!user) return reply.status(404).send({ error: 'NOT_FOUND' });
 
     const recentTrips = await prisma.trip.findMany({
-      where: { OR: [{ riderId: id }, { driverId: id }] },
+      where: {
+        OR: [
+          { riderId: id },
+          ...(user.driverProfile ? [{ driver: { userId: id } }] : []),
+        ],
+      },
       take: 10,
       orderBy: { requestedAt: 'desc' },
     });
@@ -239,16 +248,74 @@ export const adminRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
     const parseResult = approveDriverSchema.safeParse(request.body);
     if (!parseResult.success) return reply.status(400).send({ error: 'VALIDATION_ERROR' });
 
-    const driver = await prisma.driverProfile.update({ where: { id }, data: { vehicles: { updateMany: { where: { status: 'PENDING' }, data: { status: parseResult.data.approved ? 'ACTIVE' : 'REJECTED' } } } } });
+    const result = await prisma.$transaction(async (tx) => {
+      const profile = await tx.driverProfile.findUnique({
+        where: { id },
+        select: {
+          id: true,
+          documents: { select: { type: true, status: true } },
+          vehicles: { select: { status: true } },
+        },
+      });
+      if (!profile) return { ok: false as const, reason: 'NOT_FOUND' as const };
 
-    // Update all pending documents
-    await prisma.driverDocument.updateMany({
-      where: { driverId: id, status: 'PENDING' },
-      data: { status: parseResult.data.approved ? 'APPROVED' : 'REJECTED', reviewedBy: (request.user as any).userId, reviewedAt: new Date(), rejectionReason: parseResult.data.rejectionReason },
-    });
+      if (parseResult.data.approved) {
+        const submittedTypes = new Set(
+          profile.documents
+            .filter((document) => document.status === 'PENDING' || document.status === 'APPROVED')
+            .map((document) => document.type),
+        );
+        const missingDocuments = REQUIRED_DRIVER_DOCUMENT_TYPES.filter((type) => !submittedTypes.has(type));
+        const hasVehicle = profile.vehicles.some((vehicle) => vehicle.status === 'PENDING' || vehicle.status === 'ACTIVE');
+        if (missingDocuments.length > 0 || !hasVehicle) {
+          return { ok: false as const, reason: 'INELIGIBLE' as const, missingDocuments, hasVehicle };
+        }
+      }
 
-    await prisma.auditLog.create({ data: { adminId: (request.user as any).userId, action: parseResult.data.approved ? 'APPROVE_DRIVER' : 'REJECT_DRIVER', resource: 'DriverProfile', resourceId: id, changes: { rejectionReason: parseResult.data.rejectionReason } } });
-    return reply.send({ driver });
+      const driver = await tx.driverProfile.update({
+        where: { id },
+        data: {
+          vehicles: {
+            updateMany: {
+              where: { status: 'PENDING' },
+              data: { status: parseResult.data.approved ? 'ACTIVE' : 'REJECTED' },
+            },
+          },
+        },
+      });
+      await tx.driverDocument.updateMany({
+        where: { driverId: id, status: 'PENDING' },
+        data: {
+          status: parseResult.data.approved ? 'APPROVED' : 'REJECTED',
+          reviewedBy: (request.user as any).userId,
+          reviewedAt: new Date(),
+          rejectionReason: parseResult.data.rejectionReason,
+        },
+      });
+      await tx.auditLog.create({
+        data: {
+          adminId: (request.user as any).userId,
+          action: parseResult.data.approved ? 'APPROVE_DRIVER' : 'REJECT_DRIVER',
+          resource: 'DriverProfile',
+          resourceId: id,
+          changes: { rejectionReason: parseResult.data.rejectionReason },
+        },
+      });
+      return { ok: true as const, driver };
+    }, { isolationLevel: 'Serializable' });
+
+    if (!result.ok && result.reason === 'NOT_FOUND') {
+      return reply.status(404).send({ error: 'DRIVER_NOT_FOUND' });
+    }
+    if (!result.ok && result.reason === 'INELIGIBLE') {
+      return reply.status(422).send({
+        error: 'DRIVER_APPROVAL_REQUIREMENTS_NOT_MET',
+        missingDocuments: result.missingDocuments,
+        hasVehicle: result.hasVehicle,
+      });
+    }
+    if (!result.ok) return reply.status(409).send({ error: 'DRIVER_APPROVAL_CONFLICT' });
+    return reply.send({ driver: result.driver });
   });
 
   // GET /admin/stats — dashboard KPIs
@@ -256,15 +323,27 @@ export const adminRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
     const now = new Date();
     const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
 
-    const [totalUsers, totalDrivers, activeTrips, tripsToday, revenueToday] = await Promise.all([
+    // Dashboard definitions (audit 2026-09-16 C1/C4): totalDrivers counts ALL
+    // registered profiles; driversOnline is the on-duty subset. activeTrips
+    // drops stale rows (non-terminal >24h) so abandoned demos don't haunt
+    // the KPI; SCHEDULED counts while its pickup window is still ahead.
+    const [totalUsers, totalDrivers, driversOnline, activeTrips, tripsToday, revenueToday] = await Promise.all([
       prisma.user.count({ where: { role: 'RIDER', status: 'ACTIVE' } }),
+      prisma.driverProfile.count(),
       prisma.driverProfile.count({ where: { status: 'ONLINE' } }),
-      prisma.trip.count({ where: { status: { in: ['IN_PROGRESS', 'MATCHED', 'DRIVER_ARRIVING'] } } }),
+      prisma.trip.count({
+        where: {
+          OR: [
+            { status: { in: [...ACTIVE_TRIP_STATUSES.filter((s) => s !== 'SCHEDULED')] }, requestedAt: { gte: activeSince() } },
+            { status: 'SCHEDULED', scheduledFor: { gte: now } },
+          ],
+        },
+      }),
       prisma.trip.count({ where: { status: 'COMPLETED', completedAt: { gte: today } } }),
       prisma.payment.aggregate({ where: { status: 'SUCCESS', createdAt: { gte: today } }, _sum: { amount: true } }),
     ]);
 
-    return reply.send({ totalUsers, totalDrivers, activeTrips, tripsToday, revenueToday: Number(revenueToday._sum.amount || 0) });
+    return reply.send({ totalUsers, totalDrivers, driversOnline, activeTrips, tripsToday, revenueToday: Number(revenueToday._sum.amount || 0) });
   });
 
   // GET /admin/audit-log
@@ -531,44 +610,64 @@ export const adminRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
     }
 
     const adminId = (request.user as any).userId;
-    const amount = Number(topUp.amount);
 
-    // Atomic: credit wallet + ledger transaction + mark top-up confirmed
+    // Atomic: credit wallet + ledger transaction + mark top-up confirmed, with
+    // a conditional PENDING status guard so double-confirm cannot double-credit.
     const confirmed = await prisma.$transaction(async (tx: any) => {
-      let wallet = await tx.wallet.findUnique({ where: { userId: topUp.userId } });
-      if (!wallet) wallet = await tx.wallet.create({ data: { userId: topUp.userId } });
+      const claimed = await tx.walletTopUp.updateMany({
+        where: { id, status: 'PENDING' },
+        data: { status: 'CONFIRMED', confirmedBy: adminId, confirmedAt: new Date() },
+      });
+      if (claimed.count !== 1) {
+        return null;
+      }
+
+      const topUpRow = await tx.walletTopUp.findUniqueOrThrow({ where: { id } });
+      const amount = Number(topUpRow.amount);
+      let wallet = await tx.wallet.findUnique({ where: { userId: topUpRow.userId } });
+      if (!wallet) wallet = await tx.wallet.create({ data: { userId: topUpRow.userId } });
 
       const newBalance = Number(wallet.balance) + amount;
       await tx.wallet.update({ where: { id: wallet.id }, data: { balance: newBalance } });
-      await tx.walletTransaction.create({
+      const walletTx = await tx.walletTransaction.create({
         data: {
           walletId: wallet.id,
           type: 'TOP_UP',
           amount,
           balanceAfter: newBalance,
-          description: `Cash top-up confirmed (ref ${topUp.reference ?? topUp.id})`,
-          reference: topUp.reference ?? topUp.id,
+          description: `Cash top-up confirmed (ref ${topUpRow.reference ?? topUpRow.id})`,
+          reference: topUpRow.reference ?? topUpRow.id,
         },
       });
-      return tx.walletTopUp.update({
-        where: { id },
-        data: { status: 'CONFIRMED', confirmedBy: adminId, confirmedAt: new Date() },
+      await postWalletMovement(tx, {
+        walletTxId: walletTx.id,
+        userId: topUpRow.userId,
+        amount,
+        type: 'TOP_UP',
+        direction: LedgerDirection.CREDIT,
+        refType: 'WalletTopUp',
+        refId: id,
       });
+      await tx.auditLog.create({
+        data: { adminId, action: 'CONFIRM_WALLET_TOPUP', resource: 'WalletTopUp', resourceId: id, changes: { amount, userId: topUpRow.userId } },
+      });
+      return { topUp: await tx.walletTopUp.findUniqueOrThrow({ where: { id } }), amount, userId: topUpRow.userId };
     });
 
-    await prisma.auditLog.create({
-      data: { adminId, action: 'CONFIRM_WALLET_TOPUP', resource: 'WalletTopUp', resourceId: id, changes: { amount, userId: topUp.userId } },
-    });
+    if (!confirmed) {
+      const current = await prisma.walletTopUp.findUnique({ where: { id } });
+      return reply.status(409).send({ error: 'TOPUP_ALREADY_PROCESSED', message: `Top-up is ${current?.status ?? 'PROCESSED'}` });
+    }
 
     // Notify user their top-up was confirmed
-    void notifyUser(prisma, topUp.userId, {
+    void notifyUser(prisma, confirmed.userId, {
       type: 'TOPUP_CONFIRMED',
       title: 'Wallet top-up confirmed',
-      body: `Your cash top-up of $${amount.toFixed(2)} has been confirmed. Your wallet balance has been updated.`,
-      data: { topUpId: id, amount },
+      body: `Your cash top-up of $${confirmed.amount.toFixed(2)} has been confirmed. Your wallet balance has been updated.`,
+      data: { topUpId: id, amount: confirmed.amount },
     });
 
-    return reply.send({ topUp: confirmed });
+    return reply.send({ topUp: confirmed.topUp });
   });
 
   // POST /admin/wallet-topups/:id/reject — reject a top-up request (no balance change)
@@ -584,17 +683,27 @@ export const adminRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
       return reply.status(409).send({ error: 'TOPUP_ALREADY_PROCESSED', message: `Top-up is ${topUp.status}` });
     }
 
-    const updated = await prisma.walletTopUp.update({
-      where: { id },
-      data: { status: 'REJECTED', rejectionReason: reason, confirmedBy: (request.user as any).userId, confirmedAt: new Date() },
+    const adminId = (request.user as any).userId;
+    const updated = await prisma.$transaction(async (tx: any) => {
+      const claimed = await tx.walletTopUp.updateMany({
+        where: { id, status: 'PENDING' },
+        data: { status: 'REJECTED', rejectionReason: reason, confirmedBy: adminId, confirmedAt: new Date() },
+      });
+      if (claimed.count !== 1) return null;
+      const row = await tx.walletTopUp.findUniqueOrThrow({ where: { id } });
+      await tx.auditLog.create({
+        data: { adminId, action: 'REJECT_WALLET_TOPUP', resource: 'WalletTopUp', resourceId: id, changes: { reason, userId: row.userId } },
+      });
+      return row;
     });
 
-    await prisma.auditLog.create({
-      data: { adminId: (request.user as any).userId, action: 'REJECT_WALLET_TOPUP', resource: 'WalletTopUp', resourceId: id, changes: { reason, userId: topUp.userId } },
-    });
+    if (!updated) {
+      const current = await prisma.walletTopUp.findUnique({ where: { id } });
+      return reply.status(409).send({ error: 'TOPUP_ALREADY_PROCESSED', message: `Top-up is ${current?.status ?? 'PROCESSED'}` });
+    }
 
     // Notify user their top-up was rejected
-    void notifyUser(prisma, topUp.userId, {
+    void notifyUser(prisma, updated.userId, {
       type: 'TOPUP_REJECTED',
       title: 'Wallet top-up rejected',
       body: reason
@@ -749,7 +858,14 @@ export const adminRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
       prisma.user.count({ where: { role: 'RIDER', status: 'ACTIVE' } }),
       prisma.driverProfile.count(),
       prisma.driverProfile.count({ where: { status: 'ONLINE' } }),
-      prisma.trip.count({ where: { status: { in: ['MATCHING', 'MATCHED', 'DRIVER_ARRIVING', 'ARRIVED', 'IN_PROGRESS'] } } }),
+      prisma.trip.count({
+        where: {
+          OR: [
+            { status: { in: [...ACTIVE_TRIP_STATUSES.filter((s) => s !== 'SCHEDULED')] }, requestedAt: { gte: activeSince() } },
+            { status: 'SCHEDULED', scheduledFor: { gte: now } },
+          ],
+        },
+      }),
       prisma.trip.count({ where: { completedAt: { gte: today }, status: 'COMPLETED' } }),
       prisma.trip.count({ where: { requestedAt: { gte: since }, status: 'COMPLETED' } }),
       prisma.payment.aggregate({ where: { status: 'SUCCESS', createdAt: { gte: today } }, _sum: { amount: true } }),

@@ -1,0 +1,462 @@
+asyncapi: 2.6.0
+info:
+  title: Yassir Event Backbone (Reconstructed + Observed)
+  version: 1.2.0
+  description: |
+    Two layers, deliberately kept apart:
+
+    * **Observed** (`/workers/*` channels, `x-observed: true`) — Socket.IO namespaces and room/event names
+      extracted from the rider and driver APKs. The names are literal strings from the shipped bundles; the
+      *payload shapes are not recovered* and are modelled as open objects. See docs/05 §4.
+    * **Proposed** (`<domain>.<entity>.<verb>` topics) — the domain-event backbone this reconstruction
+      recommends. Topic naming is `<domain>.<entity>.<verb>`; all events carry an envelope with a ULID, market
+      and trace id.
+
+    Where the two disagree, the observed layer wins for describing today's wire behaviour; the proposed layer is
+    design, not description. Observed channels carry `x-builds` (which builds declare them): the 1.3.x React Native
+    builds and the current native builds do **not** expose the same namespace set.
+defaultContentType: application/json
+
+servers:
+  production:
+    url: events.yassir.example
+    protocol: kafka
+    description: Illustrative Kafka-compatible cluster for the **proposed** domain topics.
+
+  mobile_socket:
+    url: https://api.yassir.io
+    protocol: socket.io
+    description: |
+      **Observed** in both APKs (`socket.io-client`, `SOCKET_URL` in `app/utils/env.js`). The namespaced paths
+      below are appended to this host. HTTP polling on the same host remains a fallback, so the socket is an
+      accelerator rather than a hard dependency.
+
+channels:
+  ride.quote.created:
+    description: A price was quoted to a rider.
+    subscribe:
+      message:
+        $ref: '#/components/messages/QuoteCreated'
+
+  ride.requested:
+    description: A rider committed to a quote.
+    subscribe:
+      message:
+        $ref: '#/components/messages/RideRequested'
+
+  ride.assigned:
+    description: A driver accepted and is now locked to the trip.
+    subscribe:
+      message:
+        $ref: '#/components/messages/RideAssigned'
+
+  ride.completed:
+    description: Trip finished; final fare is authoritative.
+    subscribe:
+      message:
+        $ref: '#/components/messages/RideCompleted'
+
+  ride.cancelled:
+    description: Trip cancelled by rider, driver, or system.
+    subscribe:
+      message:
+        $ref: '#/components/messages/RideCancelled'
+
+  order.placed:
+    description: A commerce order was accepted into the system.
+    subscribe:
+      message:
+        $ref: '#/components/messages/OrderPlaced'
+
+  order.accepted:
+    description: Merchant accepted the order and committed a prep time.
+    subscribe:
+      message:
+        $ref: '#/components/messages/OrderAccepted'
+
+  delivery.delivered:
+    description: Courier delivered with proof.
+    subscribe:
+      message:
+        $ref: '#/components/messages/DeliveryDelivered'
+
+  wallet.posted:
+    description: A balanced ledger transaction was posted.
+    subscribe:
+      message:
+        $ref: '#/components/messages/WalletPosted'
+
+  payment.succeeded:
+    description: PSP confirmed settlement.
+    subscribe:
+      message:
+        $ref: '#/components/messages/PaymentSucceeded'
+
+  travel.ticketed:
+    description: Supplier issued tickets and a PNR.
+    subscribe:
+      message:
+        $ref: '#/components/messages/TravelTicketed'
+
+  supply.online:
+    description: A driver or courier became available.
+    subscribe:
+      message:
+        $ref: '#/components/messages/SupplyOnline'
+
+  fraud.flagged:
+    description: Risk engine raised a score above threshold.
+    subscribe:
+      message:
+        $ref: '#/components/messages/FraudFlagged'
+
+  # ---------------------------------------------------------------------------------------------------
+  # OBSERVED — Socket.IO namespaces, literal strings from the shipped bundles (docs/02 §9, docs/05 §4).
+  # Payload shapes are NOT recovered; they require an authenticated capture.
+  # ---------------------------------------------------------------------------------------------------
+
+  /workers/trips/status:
+    description: |
+      Trip lifecycle for a single trip. Observed in **both** apps (`SOCKET_TRIPS_STATUS`, room `trips.status`).
+      The client joins with the trip id and re-joins on `reconnect`.
+    servers: [mobile_socket]
+    x-observed: true
+    x-builds: ["1.3.x", "4.19.1", "2.58.0"]
+    publish:
+      operationId: joinTripStatusRoom
+      summary: Client emits `room.join` with the trip id
+      message:
+        $ref: '#/components/messages/RoomJoin'
+    subscribe:
+      operationId: onTripStatusChanged
+      summary: Server pushes a trip status change into the room
+      message:
+        $ref: '#/components/messages/TripStatusChanged'
+
+  /workers/trips/assign:
+    description: |
+      Dispatch channel for the driver app (`SOCKET_TRIPS_ASSIGN`, event `trips.assign`). The client joins with
+      its own driver id. That the room carries **offers** is inferred from the driver app's offer screens, not
+      observed.
+    servers: [mobile_socket]
+    x-observed: true
+    x-builds: ["1.3.x", "2.58.0"]
+    publish:
+      operationId: joinTripAssignRoom
+      summary: Client emits `room.join` with the driver id
+      message:
+        $ref: '#/components/messages/RoomJoin'
+    subscribe:
+      operationId: onTripAssigned
+      summary: Server pushes an offer into the driver room
+      message:
+        $ref: '#/components/messages/TripAssigned'
+
+  /workers/trips/extension:
+    description: |
+      Present in **both current native builds** and absent from the 1.3.x bundles. The event name is not recovered;
+      by analogy with the sibling namespaces it extends a trip (time/state), but that reading is inference.
+    servers: [mobile_socket]
+    x-observed: true
+    x-builds: ["4.19.1", "2.58.0"]
+    publish:
+      operationId: joinTripExtensionRoom
+      summary: Client emits `room.join`
+      message:
+        $ref: '#/components/messages/RoomJoin'
+    subscribe:
+      operationId: onTripExtension
+      summary: Server pushes a trip-extension update
+      message:
+        $ref: '#/components/messages/TripExtension'
+
+  /workers/drivers/status:
+    description: Driver duty/availability state (`SOCKET_DRIVERS_STATUS`, room `drivers.status`). Driver app only.
+    servers: [mobile_socket]
+    x-observed: true
+    x-builds: ["1.3.x"]
+    publish:
+      operationId: joinDriversStatusRoom
+      summary: Client emits `room.join`
+      message:
+        $ref: '#/components/messages/RoomJoin'
+    subscribe:
+      operationId: onDriverStatusChanged
+      summary: Server pushes a duty status change into the room
+      message:
+        $ref: '#/components/messages/DriverStatusChanged'
+
+  /workers/drivers/locations:
+    description: |
+      Live driver locations (`/workers/drivers/locations`, event `drivers.locations`). Rider app only — this is
+      what feeds the map pins endpoint `/b2c/rider/locations/map/pins` when the socket is up.
+    servers: [mobile_socket]
+    x-observed: true
+    x-builds: ["1.3.x", "4.19.1"]
+    subscribe:
+      operationId: onDriverLocations
+      summary: Server pushes driver position updates
+      message:
+        $ref: '#/components/messages/DriverLocations'
+
+components:
+  messages:
+    QuoteCreated:
+      name: ride.quote.created
+      payload:
+        $ref: '#/components/schemas/QuoteCreatedPayload'
+    RideRequested:
+      name: ride.requested
+      payload:
+        $ref: '#/components/schemas/RideRequestedPayload'
+    RideAssigned:
+      name: ride.assigned
+      payload:
+        $ref: '#/components/schemas/RideAssignedPayload'
+    RideCompleted:
+      name: ride.completed
+      payload:
+        $ref: '#/components/schemas/RideCompletedPayload'
+    RideCancelled:
+      name: ride.cancelled
+      payload:
+        $ref: '#/components/schemas/RideCancelledPayload'
+    OrderPlaced:
+      name: order.placed
+      payload:
+        $ref: '#/components/schemas/OrderPlacedPayload'
+    OrderAccepted:
+      name: order.accepted
+      payload:
+        $ref: '#/components/schemas/OrderAcceptedPayload'
+    DeliveryDelivered:
+      name: delivery.delivered
+      payload:
+        $ref: '#/components/schemas/DeliveryDeliveredPayload'
+    WalletPosted:
+      name: wallet.posted
+      payload:
+        $ref: '#/components/schemas/WalletPostedPayload'
+    PaymentSucceeded:
+      name: payment.succeeded
+      payload:
+        $ref: '#/components/schemas/PaymentSucceededPayload'
+    TravelTicketed:
+      name: travel.ticketed
+      payload:
+        $ref: '#/components/schemas/TravelTicketedPayload'
+    SupplyOnline:
+      name: supply.online
+      payload:
+        $ref: '#/components/schemas/SupplyOnlinePayload'
+    FraudFlagged:
+      name: fraud.flagged
+      payload:
+        $ref: '#/components/schemas/FraudFlaggedPayload'
+
+    # --- observed socket messages (names literal, shapes unknown) -----------------------------------
+
+    RoomJoin:
+      name: room.join
+      summary: Client-to-server room subscription
+      payload:
+        type: string
+        description: |
+          Room identifier sent as the raw event argument: a trip id on `/workers/trips/status`, the driver id on
+          `/workers/trips/assign`. Re-sent on `reconnect` because the client owns re-subscription.
+
+    TripStatusChanged:
+      name: trips.status
+      summary: Trip status change pushed into the trip room
+      payload:
+        $ref: '#/components/schemas/ObservedUnrecoveredPayload'
+
+    TripAssigned:
+      name: trips.assign
+      summary: Offer delivered to a driver room
+      payload:
+        $ref: '#/components/schemas/ObservedUnrecoveredPayload'
+
+    TripExtension:
+      name: trips.extension (inferred label)
+      summary: Trip-extension update on the extension room
+      payload:
+        $ref: '#/components/schemas/ObservedUnrecoveredPayload'
+
+    DriverStatusChanged:
+      name: drivers.status
+      summary: Driver duty status change
+      payload:
+        $ref: '#/components/schemas/ObservedUnrecoveredPayload'
+
+    DriverLocations:
+      name: drivers.locations
+      summary: Driver position stream for the rider map
+      payload:
+        $ref: '#/components/schemas/ObservedUnrecoveredPayload'
+
+  schemas:
+    Envelope:
+      type: object
+      required: [id, type, occurred_at, market_id, trace_id]
+      properties:
+        id: { type: string, description: ULID }
+        type: { type: string }
+        occurred_at: { type: string, format: date-time }
+        market_id: { type: string }
+        trace_id: { type: string }
+        schema_version: { type: integer, default: 1 }
+
+    Money:
+      type: object
+      required: [amount, currency]
+      properties:
+        amount: { type: integer, description: Minor units }
+        currency: { type: string }
+
+    QuoteCreatedPayload:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            quote_id: { type: string }
+            tier: { type: string }
+            fare_total: { $ref: '#/components/schemas/Money' }
+            surge_multiplier: { type: number }
+
+    RideRequestedPayload:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            ride_id: { type: string }
+            rider_id: { type: string }
+            tier: { type: string }
+            origin: { type: object, properties: { lat: { type: number }, lng: { type: number } } }
+            payment_method: { type: string, enum: [cash, wallet, card] }
+
+    RideAssignedPayload:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            ride_id: { type: string }
+            driver_id: { type: string }
+            eta_pickup_s: { type: integer }
+            offer_latency_ms: { type: integer }
+
+    RideCompletedPayload:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            ride_id: { type: string }
+            driver_id: { type: string }
+            distance_m: { type: integer }
+            duration_s: { type: integer }
+            fare_final: { $ref: '#/components/schemas/Money' }
+            payment_method: { type: string }
+
+    RideCancelledPayload:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            ride_id: { type: string }
+            actor: { type: string, enum: [rider, driver, system] }
+            reason_code: { type: string }
+            fee: { $ref: '#/components/schemas/Money' }
+
+    OrderPlacedPayload:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            order_id: { type: string }
+            store_id: { type: string }
+            customer_id: { type: string }
+            line_count: { type: integer }
+            total: { $ref: '#/components/schemas/Money' }
+
+    OrderAcceptedPayload:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            order_id: { type: string }
+            store_id: { type: string }
+            prep_time_s: { type: integer }
+
+    DeliveryDeliveredPayload:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            task_id: { type: string }
+            order_id: { type: string }
+            courier_id: { type: string }
+            pod_ref: { type: string }
+            on_time: { type: boolean }
+
+    WalletPostedPayload:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            txn_id: { type: string }
+            account_id: { type: string }
+            direction: { type: string, enum: [debit, credit] }
+            amount: { $ref: '#/components/schemas/Money' }
+            balance_after: { $ref: '#/components/schemas/Money' }
+            ref_type: { type: string }
+            ref_id: { type: string }
+
+    PaymentSucceededPayload:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            intent_id: { type: string }
+            psp: { type: string, enum: [satim, stripe, agent] }
+            amount: { $ref: '#/components/schemas/Money' }
+
+    TravelTicketedPayload:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            order_id: { type: string }
+            pnr: { type: string }
+            tickets:
+              type: array
+              items: { type: string }
+
+    SupplyOnlinePayload:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            subject_id: { type: string }
+            role: { type: string, enum: [driver, courier] }
+            vehicle_class: { type: string }
+            cell: { type: string }
+
+    FraudFlaggedPayload:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            subject_id: { type: string }
+            subject_type: { type: string }
+            score: { type: number }
+            signals:
+              type: array
+              items: { type: string }
+
+    ObservedUnrecoveredPayload:
+      type: object
+      additionalProperties: true
+      description: |
+        The event name and its room were recovered from the bundle; the payload was **not**. No authenticated
+        capture was made, so any field list here would be invention. Meaning is inferred from the room, the
+        event name and the client reducers (`trip`, `mainControls`, `connection` in the driver app).

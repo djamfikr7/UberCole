@@ -3,7 +3,7 @@
 # UberCole MVP smoke-test script.
 #
 # Prerequisites:
-#   - PostgreSQL running on localhost:5434 with database `ubercole` + user `ubercole`/`ubercole`
+#   - PostgreSQL running on localhost:5432 with database `ubercole` + user `ubercole`/`ubercole`
 #   - Redis running on localhost:6379
 #   - Backend running on localhost:3001 (SOCKET_IO_PORT=3002)
 #   - `jq` installed
@@ -22,9 +22,9 @@
 set -euo pipefail
 
 BASE=http://localhost:3001
-RIDER_EMAIL=${RIDER_EMAIL:-rider@ubercole.test}
+RIDER_EMAIL=${RIDER_EMAIL:-'[EMAIL_3]'}
 RIDER_PASSWORD=${RIDER_PASSWORD:-rider12345}
-DRIVER_EMAIL=${DRIVER_EMAIL:-driver@ubercole.test}
+DRIVER_EMAIL=${DRIVER_EMAIL:-'[EMAIL_4]'}
 DRIVER_PASSWORD=${DRIVER_PASSWORD:-driver12345}
 # Postgres connection for the auto-assign step (defaults to local docker container)
 export DATABASE_URL=${DATABASE_URL:-postgresql://ubercole:ubercole@localhost:5432/ubercole?schema=public}
@@ -82,7 +82,7 @@ echo "--- driver wallet after settlement ---"
 curl -s "$BASE/api/v1/wallet" -H "Authorization: Bearer $DRIVER_TOKEN" | jq '.wallet | {balance, currency}'
 
 echo "=== 8. Wallet top-up reconciliation (rider requests → admin confirms) ==="
-ADMIN_EMAIL=${ADMIN_EMAIL:-admin@ubercole.test}
+ADMIN_EMAIL=${ADMIN_EMAIL:-'[EMAIL_1]'}
 ADMIN_PASSWORD=${ADMIN_PASSWORD:-admin12345}
 # 8a. Rider requests a $20 cash top-up (PENDING — balance NOT credited yet)
 TOPUP_RES=$(curl -s -X POST "$BASE/api/v1/wallet/topup" \

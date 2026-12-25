@@ -1,0 +1,25 @@
+# UberCole platform as a systemd service: starts the stack on boot and keeps it
+# running after reboots or Oracle host maintenance.
+#
+# Install: infrastructure/oracle/bootstrap.sh copies this to
+#          /etc/systemd/system/ubercole.service
+# Manual:  systemctl daemon-reload && systemctl enable --now ubercole
+
+[Unit]
+Description=UberCole platform (docker compose, prod + arm64 override)
+Documentation=file:/opt/ubercole/docs/integration/15-oracle-oci-free-tier.md
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/opt/ubercole/infrastructure
+Environment=COMPOSE_PROJECT_NAME=ubercole
+ExecStart=/usr/local/bin/ubercole-stack up -d
+ExecStop=/usr/local/bin/ubercole-stack down
+TimeoutStartSec=0
+
+[Install]
+WantedBy=multi-user.target

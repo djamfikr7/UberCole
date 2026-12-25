@@ -1,7 +1,7 @@
 ---
 title: Payments
 status: implemented
-last_updated: 2026-07-29
+last_updated: 2026-08-25
 parent_module: Payments
 ---
 
@@ -73,6 +73,12 @@ Errors follow [[../../APIStandards#error-format]].
 **Payment methods:**
 - **CASH** — driver-collected. On trip completion the payment is created as PENDING and the driver's `unconfirmedPayments` counter increments. The driver confirms receipt via `POST /payments/:tripId/confirm`, which atomically transitions PENDING → SUCCESS, credits the driver wallet (75%), and decrements `unconfirmedPayments`. Confirmations later than 24h after completion are flagged as late for performance scoring.
 - **WALLET** — deducted from the rider's wallet balance immediately on completion (requires sufficient balance) → SUCCESS, and the driver wallet is credited instantly.
+
+**Unconfirmed payment tracking (2026-08-25):**
+- `UNCONFIRMED_PAYMENT_SUSPENSION_THRESHOLD = 15` (raised from 5 on 2026-08-25)
+- Threshold defined in `apps/backend/src/services/payments.service.ts`
+- When driver accumulates 15+ unconfirmed cash payments, automatic suspension review is triggered
+- Threshold raised to accommodate high-volume cash testing and real-world payment workflows where drivers may complete many trips before confirming receipts
 
 **Settlement:** Driver gets 75% of `fareFinal`, platform keeps 25% (`calculateSettlement`).
 

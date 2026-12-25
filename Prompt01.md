@@ -440,6 +440,10 @@ Stripe
 
 Regional gateways
 
+> MVP ruling (ADR-0004/0007/0013, reaffirmed 2026-09-10): local auth (email/phone +
+> password, auto-verified) and Cash + Wallet only. Phone/Email OTP, Google/Apple
+> OAuth, Stripe and regional gateways are deferred to V2.
+
 Push
 
 Firebase Cloud Messaging

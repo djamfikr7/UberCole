@@ -32,6 +32,33 @@ export class ApiError extends Error {
   }
 }
 
+/** JWT expiry (epoch ms) read without verifying the signature, or null. */
+function jwtExpiresAt(token: string): number | null {
+  try {
+    const payload = token.split('.')[1];
+    if (!payload) return null;
+    const json = JSON.parse(atob(payload.replace(/-/g, '+').replace(/_/g, '/')));
+    return typeof json.exp === 'number' ? json.exp * 1000 : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Access token guaranteed usable for a Socket.IO handshake. The socket client
+ * keeps its handshake auth for every reconnect attempt, so a token captured
+ * once at startup expires after 15 min and later reconnects are rejected while
+ * the REST client (which refreshes on 401) keeps working. Refresh before expiry.
+ */
+export async function getValidAccessToken(): Promise<string> {
+  const token = await getAccessToken();
+  const expiresAt = token ? jwtExpiresAt(token) : null;
+  if (!token || (expiresAt !== null && expiresAt - Date.now() < 60_000)) {
+    return (await refreshAccessToken()) ?? token ?? '';
+  }
+  return token;
+}
+
 const TOKEN_KEY = 'ubercole_access_token';
 const REFRESH_KEY = 'ubercole_refresh_token';
 
@@ -60,7 +87,7 @@ async function secureDelete(key: string): Promise<void> {
 }
 
 const BASE_URL =
-  (process.env as Record<string, string>).EXPO_PUBLIC_API_URL || 'http://localhost:3001';
+  process.env.EXPO_PUBLIC_API_URL || 'http://localhost:3001';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -70,7 +97,8 @@ export async function getAccessToken(): Promise<string | null> {
   return secureGet(TOKEN_KEY);
 }
 
-async function getRefreshToken(): Promise<string | null> {
+/** Stored refresh token for the current device (used by session management). */
+export async function getRefreshToken(): Promise<string | null> {
   return secureGet(REFRESH_KEY);
 }
 
@@ -219,7 +247,10 @@ export interface ApiResponse<T = unknown> {
   ok: boolean;
   status: number;
   data: T;
+  /** Machine-readable error code (string `error` or `error.code`), on failure. */
   error?: string;
+  /** Human-readable error message, on failure. */
+  message?: string;
 }
 
 export async function apiRequest<T = unknown>(
@@ -233,7 +264,8 @@ export async function apiRequest<T = unknown>(
   // Only send Content-Type when there IS a body — Fastify rejects
   // "Body cannot be empty when content-type is set to application/json"
   // on bodyless POSTs (e.g. negotiation withdraw).
-  const bodyPayload: string | null = body !== null ? JSON.stringify(body) : null;
+  const bodyPayload =
+    body !== undefined && body !== null ? JSON.stringify(body) : null;
 
   const reqHeaders: Record<string, string> = {
     ...headers,
@@ -304,14 +336,33 @@ export async function apiRequest<T = unknown>(
     }
 
     const ok = res.status >= 200 && res.status < 300;
+    // Backend sends either `{ error: { code, message } }` (AppError handler)
+    // or `{ error: 'CODE', message }` (e.g. 409 ACTIVE_TRIP_EXISTS).
+    // `error` is always the machine code; `message` is the text.
+    const rawError = json.error as { code?: unknown; message?: unknown } | string | undefined;
+    const errCode =
+      typeof rawError === 'string'
+        ? rawError
+        : typeof rawError?.code === 'string'
+          ? rawError.code
+          : undefined;
     const errMsg =
-      (json.message as string | undefined) || (json.error as string | undefined);
+      (typeof json.message === 'string' ? json.message : undefined) ??
+      (typeof rawError === 'string'
+        ? undefined
+        : typeof rawError?.message === 'string'
+          ? rawError.message
+          : undefined) ??
+      errCode ??
+      `HTTP ${res.status}`;
 
     return {
       ok,
       status: res.status,
       data: json as T,
-      ...(!ok ? { error: errMsg || `HTTP ${res.status}` } : {}),
+      ...(!ok
+        ? { error: errCode ?? `HTTP ${res.status}`, message: errMsg }
+        : {}),
     };
   }
 }

@@ -121,7 +121,7 @@ export default function NotificationsScreen() {
         onPress={() => void markOneRead(item)}
       >
         <View className="w-10 h-10 rounded-full items-center justify-center bg-surface-input mr-md">
-          <Ionicons name={typeIcon(item.type)} size={18} color="#0EA5E9" />
+          <Ionicons name={typeIcon(item.type)} size={18} color="#FB2576" />
         </View>
         <View className="flex-1 pr-sm">
           <Text className={`text-body ${unread ? 'text-text-primary font-semibold' : 'text-text-secondary'}`}>
@@ -140,7 +140,7 @@ export default function NotificationsScreen() {
   if (loading) {
     return (
       <View className="flex-1 items-center justify-center bg-surface-background">
-        <ActivityIndicator size="large" color="#0EA5E9" />
+        <ActivityIndicator size="large" color="#FB2576" />
       </View>
     );
   }
@@ -156,7 +156,7 @@ export default function NotificationsScreen() {
 
       {notifications.length === 0 ? (
         <View className="flex-1 items-center justify-center">
-          <Ionicons name="notifications-off-outline" size={48} color="#94A3B8" />
+          <Ionicons name="notifications-off-outline" size={48} color="#8C8294" />
           <Text className="text-body text-text-tertiary mt-md">{t('notif.empty')}</Text>
         </View>
       ) : (
@@ -171,7 +171,7 @@ export default function NotificationsScreen() {
                 setRefreshing(true);
                 void fetchNotifications();
               }}
-              tintColor="#0EA5E9"
+              tintColor="#FB2576"
             />
           }
           contentContainerStyle={{ paddingBottom: 100 }}

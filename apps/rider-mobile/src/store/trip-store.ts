@@ -11,6 +11,13 @@
 import { create } from 'zustand';
 import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
+import { apiRequest } from '../lib/api-client';
+import {
+  mapServerTripStatus,
+  canAdvanceRiderPhase,
+  STATUS_RANK,
+  type RiderPhase,
+} from '../lib/trip-status';
 
 // ─── G7: snapshot persistence (web localStorage / native SecureStore) ──
 const SNAPSHOT_KEY = 'ubercole_trip_snapshot';
@@ -38,22 +45,13 @@ async function storageRemove(key: string): Promise<void> {
   await SecureStore.deleteItemAsync(key);
 }
 
-export type TripStatus =
-  | 'idle'
-  | 'estimating'
-  | 'searching'
-  | 'driver_matched'
-  | 'driver_arriving'
-  | 'arrived'
-  | 'in_progress'
-  | 'completed'
-  | 'no_driver_found'
-  | 'cancelled';
+export type TripStatus = RiderPhase;
 
 export interface Location {
   latitude: number;
   longitude: number;
   address?: string;
+  heading?: number;
 }
 
 export interface FareEstimate {
@@ -77,6 +75,7 @@ export interface TripDriver {
     model: string;
     color: string;
     licensePlate: string;
+    type?: string;
   };
   location?: Location;
 }
@@ -90,18 +89,30 @@ export interface CurrentTrip {
   driver?: TripDriver;
   driverEta?: number; // seconds
   createdAt?: string;
+  /** ISO pickup time for scheduled (Later) rides; absent = ASAP. */
+  scheduledFor?: string;
 }
 
 /** G7: server trip status → store TripStatus mapping (home card states). */
 const SERVER_TO_STORE: Record<string, TripStatus> = {
   REQUESTED: 'searching',
   MATCHING: 'searching',
+  SCHEDULED: 'searching',
   NO_DRIVER_FOUND: 'no_driver_found',
+  COMPLETED: 'completed',
+  CANCELLED_BY_RIDER: 'cancelled',
+  CANCELLED_BY_DRIVER: 'cancelled',
+  CANCELLED_BY_SYSTEM: 'cancelled',
   MATCHED: 'driver_matched',
   DRIVER_ARRIVING: 'driver_arriving',
   ARRIVED: 'arrived',
   IN_PROGRESS: 'in_progress',
 };
+
+/** Server statuses a rider may cancel before a retry (F04). */
+const RIDER_RETRY_CANCELLABLE_STATUSES = new Set([
+  'REQUESTED', 'MATCHING', 'SCHEDULED', 'MATCHED', 'DRIVER_ARRIVING',
+]);
 
 export interface ServerTrip {
   id: string;
@@ -114,11 +125,13 @@ export interface ServerTrip {
   destinationAddress?: string | null;
   fareEstimate?: number | null;
   createdAt?: string;
+  scheduledFor?: string | null;
   driver?: {
     id: string;
-    fullName: string;
     ratingAvg: number;
-    phone?: string | null;
+    currentLat: number | null;
+    currentLng: number | null;
+    user?: { fullName: string; phone?: string | null } | null;
     activeVehicle?: { make: string; model: string; color: string; plateNumber: string } | null;
   } | null;
 }
@@ -141,6 +154,14 @@ interface TripState {
 
   // G7: restart resilience
   rehydrateTrip: () => Promise<void>;
+
+  /**
+   * Reset local trip state AND clear any lingering non-terminal server trip
+   * for this rider. Called before retrying a ride (e.g. after NO_DRIVER_FOUND)
+   * so a stale snapshot or server-side MATCHING/IN_PROGRESS row can never
+   * block the next request with ACTIVE_TRIP_EXISTS.
+   */
+  resetTripState: () => Promise<void>;
 }
 
 export const useTripStore = create<TripState>()((set, get) => ({
@@ -159,16 +180,27 @@ export const useTripStore = create<TripState>()((set, get) => ({
   setIsEstimating: (v) => set({ isEstimating: v }),
 
   setTrip: (trip) => {
+    const existing = get().currentTrip;
+    // F03: never allow a delayed event/poll to regress the rider's phase or
+    // overwrite a terminal state (completed / no_driver_found / cancelled).
+    if (existing && existing.tripId === trip.tripId) {
+      if (!canAdvanceRiderPhase(existing.status, trip.status)) return;
+    }
     set({ currentTrip: trip });
-    // G7: persist snapshot so a restart can restore the active-trip card
-    if (trip.status !== 'completed' && trip.status !== 'cancelled') {
+    // G7: persist snapshot so a restart can restore the active-trip card.
+    // Terminal states must never be persisted — otherwise a restart or a
+    // retry can resurrect a dead NO_DRIVER_FOUND / cancelled trip.
+    if (trip.status !== 'completed' && trip.status !== 'cancelled' && trip.status !== 'no_driver_found') {
       void storageSet(SNAPSHOT_KEY, JSON.stringify(trip)).catch(() => {});
+    } else {
+      void storageRemove(SNAPSHOT_KEY).catch(() => {});
     }
   },
 
   updateTripStatus: (status) => {
     const trip = get().currentTrip;
     if (trip) {
+      if (!canAdvanceRiderPhase(trip.status, status)) return;
       const next = { ...trip, status };
       set({ currentTrip: next });
       if (status === 'completed' || status === 'cancelled' || status === 'no_driver_found') {
@@ -198,27 +230,37 @@ export const useTripStore = create<TripState>()((set, get) => ({
       if (snapshot) {
         try {
           const parsed = JSON.parse(snapshot) as CurrentTrip;
-          set({ currentTrip: parsed });
+          // Never resurrect a terminal trip from a local snapshot.
+          if (
+            parsed.status !== 'completed' &&
+            parsed.status !== 'cancelled' &&
+            parsed.status !== 'no_driver_found'
+          ) {
+            set({ currentTrip: parsed });
+          } else {
+            await storageRemove(SNAPSHOT_KEY);
+          }
         } catch {
           await storageRemove(SNAPSHOT_KEY);
         }
       }
 
       // Reconcile with the backend — the server is the source of truth.
-      const token = await storageGet('ubercole_access_token');
-      if (!token) return;
-      const res = await fetch(`${(process.env as Record<string, string>).EXPO_PUBLIC_API_URL || 'http://localhost:3001'}/api/v1/trips?status=active&limit=1`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
+      // Use apiRequest (not raw fetch) so the auto-refresh handles expired tokens.
+      const res = await apiRequest<{ trips: ServerTrip[] }>('/trips?status=active&limit=1');
       if (!res.ok) return;
-      const { trips } = (await res.json()) as { trips: ServerTrip[] };
+      const trips = res.data.trips ?? [];
       const active = trips[0];
       if (!active) {
         // Nothing active on the server — drop any stale snapshot
-        if (get().currentTrip) void storageRemove(SNAPSHOT_KEY).catch(() => {});
+        if (get().currentTrip) {
+          set({ currentTrip: null });
+          void storageRemove(SNAPSHOT_KEY).catch(() => {});
+        }
         return;
       }
-      const mapped = SERVER_TO_STORE[active.status] ?? 'searching';
+      const mapped = SERVER_TO_STORE[active.status];
+      if (!mapped) return;
       const trip: CurrentTrip = {
         tripId: active.id,
         status: mapped,
@@ -243,24 +285,55 @@ export const useTripStore = create<TripState>()((set, get) => ({
           ? {
               driver: {
                 id: active.driver.id,
-                fullName: active.driver.fullName,
+                fullName: active.driver.user?.fullName ?? '',
                 rating: Number(active.driver.ratingAvg ?? 0),
-                ...(active.driver.phone ? { phone: active.driver.phone } : {}),
+                ...(active.driver.user?.phone ? { phone: active.driver.user.phone } : {}),
                 vehicle: {
                   make: active.driver.activeVehicle?.make ?? '',
                   model: active.driver.activeVehicle?.model ?? '',
                   color: active.driver.activeVehicle?.color ?? '',
                   licensePlate: active.driver.activeVehicle?.plateNumber ?? '',
                 },
+                // Include driver's live location from backend
+                ...(active.driver.currentLat != null && active.driver.currentLng != null
+                  ? { location: { latitude: active.driver.currentLat, longitude: active.driver.currentLng } }
+                  : {}),
               } as TripDriver
             }
           : {}),
         ...(active.createdAt ? { createdAt: active.createdAt } : {}),
+        ...(active.scheduledFor ? { scheduledFor: active.scheduledFor } : {}),
       };
       set({ currentTrip: trip });
       await storageSet(SNAPSHOT_KEY, JSON.stringify(trip)).catch(() => {});
     } catch {
-      // Non-fatal: rehydration failure just leaves the store empty
+      /* rehydration is best-effort; the active trip screen polls the server */
+    }
+  },
+
+  resetTripState: async () => {
+    // 1. Clear local cache immediately so the UI is usable even offline.
+    get().clearTrip();
+    // 2. Cancel ONLY server trips that the rider is allowed to cancel and
+    //    that belong to a retryable pre-arrival state. ARRIVED / IN_PROGRESS
+    //    must never be cancelled here (backend refuses with 409) and an
+    //    unrelated SCHEDULED ride must not be destroyed by a failed match.
+    try {
+      const res = await apiRequest<{ trips: ServerTrip[] }>('/trips?status=active&limit=10');
+      if (!res.ok) return;
+      const active = (res.data.trips ?? []).filter((t) =>
+        RIDER_RETRY_CANCELLABLE_STATUSES.has(t.status),
+      );
+      await Promise.all(
+        active.map((t) =>
+          apiRequest(`/trips/${t.id}/cancel`, {
+            method: 'POST',
+            body: { reason: 'Rider reset after failed match' },
+          }).catch(() => {}),
+        ),
+      );
+    } catch {
+      /* offline — local cache is already reset; request-ride will surface errors */
     }
   },
 }));

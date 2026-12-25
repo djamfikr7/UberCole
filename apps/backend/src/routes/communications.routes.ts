@@ -21,18 +21,20 @@
  *  POST /sos                          create SOS (lat/lng, type, tripId?, note?)
  *  GET  /sos/me                       my SOS history
  *  GET  /admin/sos                    open SOS events
- *  POST /admin/sos/:id/acknowledge    dispatcher/admin acknowledges
+ *  POST /admin/sos/:id/acknowledge    dispatcher/admin acknowledges (CAS OPEN→ACKNOWLEDGED)
+ *  POST /admin/sos/:id/resolve        dispatcher/admin resolves (CAS ACKNOWLEDGED→RESOLVED)
  */
 
 import type { FastifyInstance, FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { emitDispatchAlertToOps } from '../realtime/socket.handlers.js';
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const RECORDINGS_DIR = join(__dirname, '..', '..', 'uploads', 'recordings');
+// Resolved from the working directory so it works both under tsx (ESM dev)
+// and in the compiled CommonJS build. The backend runs from apps/backend.
+const RECORDINGS_DIR = join(process.cwd(), 'uploads', 'recordings');
 
 const initiateCallSchema = z.object({
   tripId: z.string().min(1),
@@ -163,7 +165,7 @@ export const communicationsRoutes: FastifyPluginAsync = async (fastify: FastifyI
     return reply.send({ call: updated });
   });
 
-  // POST /calls/:id/recording — multipart voice recording (dev: local disk)
+  // POST /calls/:id/recording — multipart voice recording (local disk: RECORDINGS_DIR; MinIO/S3 migration tracked as V2 — see wiki/Roadmap.md)
   fastify.post('/calls/:id/recording', { preHandler: [authenticate] }, async (request, reply) => {
     const { userId } = request.user as { userId: string };
     const { id } = request.params as { id: string };
@@ -274,16 +276,67 @@ export const communicationsRoutes: FastifyPluginAsync = async (fastify: FastifyI
       return reply.status(400).send({ error: 'VALIDATION_ERROR', details: parseResult.error.flatten() });
     }
     const data = parseResult.data;
-    const sos = await prisma.sOSEvent.create({
-      data: {
-        userId,
-        lat: data.lat,
-        lng: data.lng,
-        type: data.type,
+    // Prevent duplicate OPEN SOS for the same user/trip (F10).
+    const existingOpen = await prisma.sOSEvent.findFirst({
+      where: {
         status: 'OPEN',
-        ...(data.tripId !== undefined ? { tripId: data.tripId } : {}),
-        ...(data.note !== undefined ? { note: data.note } : {}),
+        userId,
+        ...(data.tripId !== undefined ? { tripId: data.tripId } : { tripId: null }),
       },
+      select: { id: true },
+    });
+    if (existingOpen) {
+      return reply.status(409).send({
+        error: 'SOS_ALREADY_OPEN',
+        message: 'An open SOS event already exists for this user and trip',
+        sosId: existingOpen.id,
+      });
+    }
+    let sos;
+    try {
+      sos = await prisma.sOSEvent.create({
+        data: {
+          userId,
+          lat: data.lat,
+          lng: data.lng,
+          type: data.type,
+          status: 'OPEN',
+          ...(data.tripId !== undefined ? { tripId: data.tripId } : {}),
+          ...(data.note !== undefined ? { note: data.note } : {}),
+        },
+      });
+    } catch (err) {
+      // The partial unique index is the concurrency authority for duplicate
+      // OPEN SOS events; the earlier read only provides a fast friendly path.
+      if ((err as { code?: string })?.code === 'P2002') {
+        const duplicate = await prisma.sOSEvent.findFirst({
+          where: {
+            status: 'OPEN',
+            userId,
+            ...(data.tripId !== undefined ? { tripId: data.tripId } : { tripId: null }),
+          },
+          select: { id: true },
+        });
+        if (duplicate) {
+          return reply.status(409).send({
+            error: 'SOS_ALREADY_OPEN',
+            message: 'An open SOS event already exists for this user and trip',
+            sosId: duplicate.id,
+          });
+        }
+      }
+      throw err;
+    }
+    emitDispatchAlertToOps({
+      id: `sos-${sos.id}`,
+      type: 'SOS',
+      severity: 'critical',
+      title: `🚨 ${data.type} alert`,
+      message: `Emergency at ${data.lat.toFixed(5)}, ${data.lng.toFixed(5)}${data.tripId ? ` (trip ${data.tripId})` : ''}`,
+      tripId: data.tripId,
+      sosId: sos.id,
+      acknowledged: false,
+      createdAt: sos.createdAt.toISOString(),
     });
     return reply.status(201).send({ sos });
   });
@@ -309,16 +362,36 @@ export const communicationsRoutes: FastifyPluginAsync = async (fastify: FastifyI
     return reply.send({ events });
   });
 
-  // POST /admin/sos/:id/acknowledge
+  // POST /admin/sos/:id/acknowledge — CAS OPEN → ACKNOWLEDGED
   fastify.post('/admin/sos/:id/acknowledge', { preHandler: [authorize(['ADMIN', 'DISPATCHER'])] }, async (request, reply) => {
     const { id } = request.params as { id: string };
     const { userId } = request.user as { userId: string };
-    const sos = await prisma.sOSEvent.findUnique({ where: { id } });
-    if (!sos) return reply.status(404).send({ error: 'NOT_FOUND', message: 'SOS not found' });
-    const updated = await prisma.sOSEvent.update({
-      where: { id },
+    const claimed = await prisma.sOSEvent.updateMany({
+      where: { id, status: 'OPEN' },
       data: { status: 'ACKNOWLEDGED', acknowledgedBy: userId },
     });
+    if (claimed.count === 0) {
+      const existing = await prisma.sOSEvent.findUnique({ where: { id }, select: { status: true } });
+      if (!existing) return reply.status(404).send({ error: 'NOT_FOUND', message: 'SOS not found' });
+      return reply.status(409).send({ error: 'INVALID_STATE', message: `SOS is ${existing.status}, not OPEN` });
+    }
+    const updated = await prisma.sOSEvent.findUnique({ where: { id } });
+    return reply.send({ sos: updated });
+  });
+
+  // POST /admin/sos/:id/resolve — CAS ACKNOWLEDGED → RESOLVED
+  fastify.post('/admin/sos/:id/resolve', { preHandler: [authorize(['ADMIN', 'DISPATCHER'])] }, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const claimed = await prisma.sOSEvent.updateMany({
+      where: { id, status: 'ACKNOWLEDGED' },
+      data: { status: 'RESOLVED' },
+    });
+    if (claimed.count === 0) {
+      const existing = await prisma.sOSEvent.findUnique({ where: { id }, select: { status: true } });
+      if (!existing) return reply.status(404).send({ error: 'NOT_FOUND', message: 'SOS not found' });
+      return reply.status(409).send({ error: 'INVALID_STATE', message: `SOS is ${existing.status}, not ACKNOWLEDGED` });
+    }
+    const updated = await prisma.sOSEvent.findUnique({ where: { id } });
     return reply.send({ sos: updated });
   });
 };

@@ -10,6 +10,9 @@
  * Modes: 'light' | 'dark' | 'system' (system resolves via matchMedia and
  * follows live changes). Persistence: localStorage on web, provided storage
  * on native.
+ *
+ * Default is 'dark': the Aurora identity is dark-first, and the design tokens
+ * are specified dark by default. A persisted user choice still wins.
  */
 
 import { createContext, useContext, useEffect, useMemo, useState } from 'react';
@@ -44,7 +47,7 @@ interface ThemeProviderProps {
 }
 
 export function ThemeProvider({ children, storage }: ThemeProviderProps) {
-  const [mode, setModeState] = useState<ThemeMode>('system');
+  const [mode, setModeState] = useState<ThemeMode>('dark');
 
   // Hydrate persisted mode once
   useEffect(() => {

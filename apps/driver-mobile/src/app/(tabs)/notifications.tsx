@@ -74,7 +74,7 @@ export default function NotificationsScreen() {
   if (loading) {
     return (
       <View className="flex-1 items-center justify-center bg-surface-background">
-        <ActivityIndicator size="large" color="#10B981" />
+        <ActivityIndicator size="large" color="#0E9F7B" />
       </View>
     );
   }
@@ -91,11 +91,11 @@ export default function NotificationsScreen() {
       <FlatList
         data={items}
         keyExtractor={(item) => item.id}
-        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); void fetchNotifications(); }} tintColor="#10B981" />}
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); void fetchNotifications(); }} tintColor="#0E9F7B" />}
         contentContainerStyle={{ padding: 16, paddingBottom: 32 }}
         ListEmptyComponent={
           <View className="items-center py-3xl">
-            <Ionicons name="notifications-off-outline" size={40} color="#CBD5E1" />
+            <Ionicons name="notifications-off-outline" size={40} color="#C9BFC9" />
             <Text className="text-body text-text-tertiary mt-md">No notifications yet</Text>
           </View>
         }
@@ -108,7 +108,7 @@ export default function NotificationsScreen() {
             >
               <View className="flex-row items-start">
                 <View className={`w-10 h-10 rounded-full items-center justify-center mr-md ${unread ? 'bg-brand-secondary/15' : 'bg-surface-input'}`}>
-                  <Ionicons name={typeIcon(item.type)} size={18} color={unread ? '#10B981' : '#94A3B8'} />
+                  <Ionicons name={typeIcon(item.type)} size={18} color={unread ? '#0E9F7B' : '#8C8294'} />
                 </View>
                 <View className="flex-1">
                   <View className="flex-row justify-between items-center">

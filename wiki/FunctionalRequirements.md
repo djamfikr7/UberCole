@@ -1,7 +1,7 @@
 ---
 title: Functional Requirements
 status: implemented
-last_updated: 2026-07-25
+last_updated: 2026-08-25
 ---
 
 # Functional Requirements
@@ -183,6 +183,7 @@ Scooter/moto, food delivery, car services, goods/courier — cash-first, DZD, fl
 - Vehicle class compliance
 - Cascade to 5 drivers within 30-second windows
 - Fallback to dispatcher manual assignment
+- **Vehicle mismatch diagnostic (2026-08-25):** When no eligible drivers found, system distinguishes "no drivers nearby" from "drivers nearby but wrong vehicle type" and provides contextual notification to rider
 
 ## [[Realtime|Realtime Infrastructure]]
 
@@ -192,6 +193,8 @@ Scooter/moto, food delivery, car services, goods/courier — cash-first, DZD, fl
   - Admin alerts
 - Events: location updates, trip status, chat messages, match found
 - Persistent connection with auto-reconnect on client side
+- **Real-time driver location (2026-08-25):** Rider apps receive driver location via Socket.IO `driver:location` events during active trips, supplementing 3s HTTP polling
+- **Socket.IO disconnect grace (2026-08-25):** Drivers have 10-second grace period before being marked OFFLINE; active trips protected from disconnect
 
 ## [[Payments|Payment Processing]]
 
@@ -257,6 +260,7 @@ Scooter/moto, food delivery, car services, goods/courier — cash-first, DZD, fl
 - Optional comment
 - Updates target user's profile average
 - Anonymous to rated party
+- **Auto-navigation to rating (2026-08-25):** Rider app auto-navigates from trip-tracking to trip-summary screen 2.5 seconds after trip completion, where rating prompt is displayed
 
 ## [[Support|Customer Support]]
 

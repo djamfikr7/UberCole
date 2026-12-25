@@ -6,10 +6,12 @@
 import { useState } from 'react';
 import { View, Text, TouchableOpacity, ScrollView } from 'react-native';
 import { useRouter } from 'expo-router';
+import { Ionicons } from '@expo/vector-icons';
 
 import { LOCALE_NAMES, SUPPORTED_LOCALES, useI18n, type Locale } from '@ubercole/shared';
 import { useTheme } from '@ubercole/ui';
 import { useAuthStore } from '../../lib/auth';
+import { useAuroraColors } from '../../components/ui';
 
 function initials(name: string): string {
   return name.split(/\s+/).filter(Boolean).slice(0, 2).map((p) => p[0]?.toUpperCase() ?? '').join('');
@@ -22,6 +24,7 @@ export default function MerchantSettings() {
   const { t, locale, setLocale } = useI18n();
   // Design System v2 — appearance mode (light/dark/system)
   const { mode, setMode } = useTheme();
+  const colors = useAuroraColors();
   const [confirming, setConfirming] = useState(false);
 
   const name = user?.fullName ?? 'Merchant';
@@ -49,6 +52,28 @@ export default function MerchantSettings() {
           <Text className="text-bodySmall text-text-tertiary mt-xs">{user?.email ?? user?.phone ?? ''}</Text>
         </View>
       </View>
+
+      {/* Store profile (name, kind, status, commission) */}
+      <TouchableOpacity
+        className="mb-lg flex-row items-center rounded-xl border border-border bg-surface-card p-md"
+        activeOpacity={0.75}
+        accessibilityRole="button"
+        accessibilityLabel={t('merchant.storeProfile', 'Store profile')}
+        onPress={() => router.push('/store-profile')}
+      >
+        <View className="mr-sm h-10 w-10 items-center justify-center rounded-full bg-surface-input">
+          <Ionicons name="storefront-outline" size={20} color={colors.signal} />
+        </View>
+        <View className="flex-1">
+          <Text className="text-body text-text-primary">
+            {t('merchant.storeProfile', 'Store profile')}
+          </Text>
+          <Text className="mt-xs text-caption text-text-tertiary">
+            {t('merchant.storeProfileHint', 'Name, status and commission')}
+          </Text>
+        </View>
+        <Ionicons name="chevron-forward" size={18} color={colors.muted} />
+      </TouchableOpacity>
 
       {/* Language switcher */}
       <View className="mb-lg">

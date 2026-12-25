@@ -26,13 +26,14 @@ const LIMIT = 20;
 
 /** Statuses where an admin may force-assign a driver (manual dispatch override). */
 const ASSIGNABLE = ['REQUESTED', 'MATCHING', 'NO_DRIVER_FOUND'];
-/** Statuses where an admin may force-cancel. */
-const CANCELLABLE = ['REQUESTED', 'MATCHING', 'MATCHED', 'DRIVER_ARRIVING', 'ARRIVED', 'IN_PROGRESS'];
+/** Statuses where an admin may force-cancel (mirrors the dispatch override guard). */
+const CANCELLABLE = ['REQUESTED', 'MATCHING', 'SCHEDULED', 'MATCHED', 'DRIVER_ARRIVING', 'ARRIVED', 'IN_PROGRESS'];
 
-interface DispatchDriver {
+interface FleetDriver {
   id: string;
+  userId?: string;
   status: string;
-  user: { fullName: string; phone: string | null };
+  user: { id?: string; fullName: string; phone: string | null };
   vehicle: { make: string; model: string; plate: string } | null;
   rating: number;
   totalTrips: number;
@@ -41,7 +42,7 @@ interface DispatchDriver {
 function statusVariant(status: string): 'neutral' | 'success' | 'danger' | 'warning' | 'info' {
   if (status === 'COMPLETED') return 'success';
   if (['MATCHING', 'MATCHED', 'DRIVER_ARRIVING', 'ARRIVED', 'IN_PROGRESS'].includes(status)) return 'info';
-  if (['CANCELLED', 'NO_DRIVER_FOUND'].includes(status)) return 'danger';
+  if (status.startsWith('CANCELLED') || status === 'NO_DRIVER_FOUND') return 'danger';
   if (status === 'REQUESTED') return 'warning';
   return 'neutral';
 }
@@ -63,10 +64,11 @@ export default function TripsPage() {
     },
   });
 
-  // Online fleet for the assign modal (dispatcher console endpoint, ADMIN-allowed)
+  // Online fleet for the assign modal (ADMIN-allowed); /admin/drivers includes
+  // userId, which /dispatch/trips/:id/assign requires (it queries by userId).
   const { data: fleet } = useQuery({
-    queryKey: ['dispatch-drivers'],
-    queryFn: () => api.get<{ drivers: DispatchDriver[] }>('/api/v1/dispatch/drivers'),
+    queryKey: ['admin-drivers-for-assign'],
+    queryFn: () => api.get<{ drivers: FleetDriver[] }>('/api/v1/admin/drivers?status=ONLINE&limit=100'),
   });
 
   const assignDriver = useMutation({
@@ -90,20 +92,27 @@ export default function TripsPage() {
   });
 
   const trips = data?.trips ?? [];
-  const onlineDrivers = (fleet?.drivers ?? []).filter((d) => d.status === 'ONLINE');
+  const onlineDrivers = (fleet?.drivers ?? [])
+    .filter((d) => d.status === 'ONLINE')
+    .map((d) => ({
+      // DriverProfile.userId is the identifier /dispatch/trips/:id/assign expects.
+      ...d,
+      userId: d.userId ?? d.user?.id,
+    }))
+    .filter((d): d is FleetDriver & { userId: string } => typeof d.userId === 'string' && d.userId.length > 0);
 
   return (
     <div className="space-y-4 p-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold">Trips</h1>
-          <p className="mt-1 text-sm text-slate-500">{data?.pagination.total ?? '—'} total trips</p>
+          <p className="mt-1 text-sm text-muted-foreground">{data?.pagination.total ?? '—'} total trips</p>
         </div>
         <div className="flex items-center gap-2">
-          <label htmlFor="status-filter" className="text-sm text-slate-500">Status:</label>
+          <label htmlFor="status-filter" className="text-sm text-muted-foreground">Status:</label>
           <select
             id="status-filter"
-            className="h-10 rounded-md border border-slate-300 bg-white px-3 text-sm dark:border-slate-600 dark:bg-slate-800"
+            className="h-10 rounded-md border border-border bg-white px-3 text-sm dark:border-border dark:bg-card"
             value={status}
             onChange={(e) => { setStatus(e.target.value); setPage(1); }}
           >
@@ -115,15 +124,19 @@ export default function TripsPage() {
             <option value="ARRIVED">Arrived</option>
             <option value="IN_PROGRESS">In Progress</option>
             <option value="COMPLETED">Completed</option>
-            <option value="CANCELLED">Cancelled</option>
+            <option value="SCHEDULED">Scheduled</option>
+            <option value="NO_DRIVER_FOUND">No driver found</option>
+            <option value="CANCELLED_BY_RIDER">Cancelled by rider</option>
+            <option value="CANCELLED_BY_DRIVER">Cancelled by driver</option>
+            <option value="CANCELLED_BY_SYSTEM">Cancelled by system</option>
           </select>
         </div>
       </div>
 
       {error ? (
-        <ErrorState title="Failed to load trips" onRetry={() => refetch()} className="rounded-lg border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-800" />
+        <ErrorState title="Failed to load trips" onRetry={() => refetch()} className="rounded-lg border border-border bg-white dark:border-border dark:bg-card" />
       ) : (
-        <div className="rounded-lg border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-800/40">
+        <div className="rounded-lg border border-border bg-white dark:border-border dark:bg-card/40">
           {isLoading ? (
             <TableSkeleton rows={8} cols={6} />
           ) : trips.length === 0 ? (
@@ -146,25 +159,25 @@ export default function TripsPage() {
                 <TBody>
                   {trips.map((trip) => (
                     <TR key={trip.id} className="cursor-pointer" onClick={() => setSelected(trip)}>
-                      <TD className="font-mono text-xs text-slate-500">{trip.id.slice(0, 8)}</TD>
+                      <TD className="font-mono text-xs text-muted-foreground">{trip.id.slice(0, 8)}</TD>
                       <TD>{trip.rider?.fullName ?? '—'}</TD>
                       <TD>{trip.driver?.user?.fullName ?? '—'}</TD>
-                      <TD className="max-w-xs truncate text-xs text-slate-500">
+                      <TD className="max-w-xs truncate text-xs text-muted-foreground">
                         {trip.pickupAddress} → {trip.destinationAddress}
                       </TD>
                       <TD><Badge variant={statusVariant(trip.status)}>{trip.status.replace(/_/g, ' ')}</Badge></TD>
                       {/* Prisma Decimal serializes to string — wrap in Number() before formatting */}
-                      <TD className="font-medium">${Number(trip.fareFinal ?? trip.fareEstimate ?? 0).toFixed(2)}</TD>
-                      <TD className="text-xs text-slate-500">{new Date(trip.requestedAt).toLocaleString()}</TD>
+                      <TD className="font-medium">{Number(trip.fareFinal ?? trip.fareEstimate ?? 0).toFixed(2)} DZD</TD>
+                      <TD className="text-xs text-muted-foreground">{new Date(trip.requestedAt).toLocaleString()}</TD>
                       <TD>
                         <div className="flex gap-2" onClick={(e) => e.stopPropagation()}>
                           {ASSIGNABLE.includes(trip.status) && (
-                            <button onClick={() => setAssigning(trip)} className="text-sky-600 text-xs underline">Assign</button>
+                            <button onClick={() => setAssigning(trip)} className="text-primary text-xs underline">Assign</button>
                           )}
                           {CANCELLABLE.includes(trip.status) && (
                             <button
                               onClick={() => { if (confirm('Force-cancel this trip?')) cancelTrip.mutate(trip.id); }}
-                              className="text-red-600 text-xs underline"
+                              className="text-danger text-xs underline"
                             >
                               Cancel
                             </button>
@@ -201,19 +214,19 @@ export default function TripsPage() {
         }
       >
         {onlineDrivers.length === 0 ? (
-          <p className="py-6 text-center text-sm text-slate-400">No online drivers available right now.</p>
+          <p className="py-6 text-center text-sm text-muted-foreground">No online drivers available right now.</p>
         ) : (
           <div className="space-y-3">
-            <p className="text-sm text-slate-500">
+            <p className="text-sm text-muted-foreground">
               Pick an online driver to force-match this {assigning?.status.replace(/_/g, ' ').toLowerCase()} trip.
             </p>
             <select
               id="dispatch-driver-select"
-              className="h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm dark:border-slate-600 dark:bg-slate-800"
-              defaultValue={onlineDrivers[0]?.id}
+              className="h-10 w-full rounded-md border border-border bg-white px-3 text-sm dark:border-border dark:bg-card"
+              defaultValue={onlineDrivers[0]?.userId}
             >
               {onlineDrivers.map((d) => (
-                <option key={d.id} value={d.id}>
+                <option key={d.id} value={d.userId}>
                   {d.user.fullName} · {d.vehicle ? `${d.vehicle.make} ${d.vehicle.model} (${d.vehicle.plate})` : 'no vehicle'} · ★{d.rating.toFixed(1)} · {d.totalTrips} trips
                 </option>
               ))}

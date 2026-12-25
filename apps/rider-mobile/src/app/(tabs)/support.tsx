@@ -30,7 +30,7 @@ const CATEGORIES: Category[] = [
     id: 'TRIP_ISSUE',
     label: 'Trip Issues',
     icon: 'car-outline',
-    color: '#0EA5E9',
+    color: '#FB2576',
     faqs: [
       { q: 'Why was my fare adjusted?', a: 'Fares can change due to route deviations, tolls, wait time, or surge pricing in effect at booking. The final fare is shown on your trip summary.' },
       { q: 'How do I cancel a trip?', a: 'You can cancel for free within 3 minutes of requesting. After that, a small fee may apply.' },
@@ -40,7 +40,7 @@ const CATEGORIES: Category[] = [
     id: 'PAYMENT',
     label: 'Payment Help',
     icon: 'card-outline',
-    color: '#EF4444',
+    color: '#FF5A6E',
     faqs: [
       { q: 'How do payments work?', a: 'UberCole is cash-based. Pay your driver directly at the end of the trip, or top up your wallet and pay from your balance.' },
       { q: 'How do I dispute a charge?', a: 'Open Chat with Support, describe the charge, and link the trip. Our team reviews disputes and can issue a refund.' },
@@ -50,7 +50,7 @@ const CATEGORIES: Category[] = [
     id: 'SAFETY',
     label: 'Safety Resources',
     icon: 'shield-checkmark-outline',
-    color: '#10B981',
+    color: '#0E9F7B',
     faqs: [
       { q: 'How do I share my trip?', a: 'Open the Safety Toolkit during a trip and tap "Share trip" to send your live trip link to someone you trust.' },
       { q: 'What if I feel unsafe?', a: 'Tap the SOS button in the Safety Toolkit to call emergency services, or use "Emergency call" to reach your driver.' },
@@ -60,7 +60,7 @@ const CATEGORIES: Category[] = [
     id: 'SAFETY_ANNOUNCEMENTS',
     label: 'Safety Announcements',
     icon: 'megaphone-outline',
-    color: '#0EA5E9',
+    color: '#FB2576',
     faqs: [
       { q: 'How is my safety protected?', a: 'Every trip is GPS-tracked, drivers are verified, and you can share your trip and reach emergency services at any time.' },
     ],
@@ -69,7 +69,7 @@ const CATEGORIES: Category[] = [
     id: 'ACCOUNT',
     label: 'Account Management',
     icon: 'person-circle-outline',
-    color: '#F59E0B',
+    color: '#FFB020',
     faqs: [
       { q: 'How do I update my profile?', a: 'Open Settings and tap "Edit profile" to change your name, phone, or avatar.' },
       { q: 'How do promotions work?', a: 'Enter a promo code under Promotions, then apply it to a trip when you book.' },
@@ -103,11 +103,11 @@ export default function SupportScreen() {
 
       {/* Search */}
       <View className="flex-row items-center bg-surface-input rounded-md px-md py-sm mb-lg">
-        <Ionicons name="search-outline" size={18} color="#94A3B8" style={{ marginRight: 8 }} />
+        <Ionicons name="search-outline" size={18} color="#8C8294" style={{ marginRight: 8 }} />
         <TextInput
           className="flex-1 text-body text-text-primary"
           placeholder="Search help topics"
-          placeholderTextColor="#94A3B8"
+          placeholderTextColor="#8C8294"
           value={query}
           onChangeText={setQuery}
         />
@@ -138,7 +138,7 @@ export default function SupportScreen() {
               >
                 <View className="flex-row items-center justify-between">
                   <Text className="text-body text-text-primary flex-1 pr-sm">{f.q}</Text>
-                  <Ionicons name={open ? 'chevron-up' : 'chevron-forward'} size={16} color="#94A3B8" />
+                  <Ionicons name={open ? 'chevron-up' : 'chevron-forward'} size={16} color="#8C8294" />
                 </View>
                 {open && <Text className="text-bodySmall text-text-secondary mt-sm">{f.a}</Text>}
               </TouchableOpacity>
@@ -149,7 +149,7 @@ export default function SupportScreen() {
 
       {filtered.length === 0 && (
         <View className="items-center py-xl">
-          <Ionicons name="search-outline" size={40} color="#94A3B8" />
+          <Ionicons name="search-outline" size={40} color="#8C8294" />
           <Text className="text-body text-text-tertiary mt-md">No topics match "{query}"</Text>
         </View>
       )}

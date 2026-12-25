@@ -46,11 +46,11 @@ export default function UsersPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold">Users</h1>
-          <p className="mt-1 text-sm text-slate-500">{data?.pagination.total ?? '—'} registered accounts</p>
+          <p className="mt-1 text-sm text-muted-foreground">{data?.pagination.total ?? '—'} registered accounts</p>
         </div>
         <div className="flex gap-2">
           <div className="relative">
-            <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+            <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
             <Input
               value={search}
               onChange={(e) => { setSearch(e.target.value); setPage(1); }}
@@ -59,7 +59,7 @@ export default function UsersPage() {
             />
           </div>
           <select
-            className="h-10 rounded-md border border-slate-300 bg-white px-3 text-sm dark:border-slate-600 dark:bg-slate-800"
+            className="h-10 rounded-md border border-border bg-white px-3 text-sm dark:border-border dark:bg-card"
             value={role}
             onChange={(e) => { setRole(e.target.value); setPage(1); }}
           >
@@ -73,9 +73,9 @@ export default function UsersPage() {
       </div>
 
       {error ? (
-        <ErrorState title="Failed to load users" onRetry={() => refetch()} className="rounded-lg border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-800" />
+        <ErrorState title="Failed to load users" onRetry={() => refetch()} className="rounded-lg border border-border bg-white dark:border-border dark:bg-card" />
       ) : (
-        <div className="rounded-lg border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-800/40">
+        <div className="rounded-lg border border-border bg-white dark:border-border dark:bg-card/40">
           {isLoading ? (
             <TableSkeleton rows={8} cols={5} />
           ) : !data || data.users.length === 0 ? (
@@ -91,20 +91,20 @@ export default function UsersPage() {
                     <TR key={u.id} className="cursor-pointer" onClick={() => setSelectedId(u.id)}>
                       <TD>
                         <div className="flex items-center gap-3">
-                          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-sky-100 text-xs font-bold text-sky-600 dark:bg-sky-900/40 dark:text-sky-400">
+                          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary/10 text-xs font-bold text-primary dark:bg-primary/40 dark:text-primary">
                             {u.fullName.charAt(0)}
                           </div>
                           <span className="font-medium">{u.fullName}</span>
                         </div>
                       </TD>
-                      <TD className="text-slate-500">{u.email ?? u.phone ?? '—'}</TD>
+                      <TD className="text-muted-foreground">{u.email ?? u.phone ?? '—'}</TD>
                       <TD><Badge variant="info">{u.role}</Badge></TD>
                       <TD>
                         <Badge variant={u.status === 'ACTIVE' ? 'success' : u.status === 'SUSPENDED' ? 'danger' : 'neutral'}>
                           {u.status}
                         </Badge>
                       </TD>
-                      <TD className="text-xs text-slate-500">{new Date(u.createdAt).toLocaleDateString()}</TD>
+                      <TD className="text-xs text-muted-foreground">{new Date(u.createdAt).toLocaleDateString()}</TD>
                     </TR>
                   ))}
                 </TBody>

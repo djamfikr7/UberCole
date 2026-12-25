@@ -54,7 +54,7 @@ export default function CallHistoryScreen() {
     if (s === 'MISSED') return 'call-outline';
     return 'call';
   };
-  const statusColor = (s: string) => (s === 'MISSED' || s === 'REJECTED' ? '#EF4444' : '#10B981');
+  const statusColor = (s: string) => (s === 'MISSED' || s === 'REJECTED' ? '#FF5A6E' : '#0E9F7B');
 
   return (
     <ScrollView
@@ -64,7 +64,7 @@ export default function CallHistoryScreen() {
     >
       <View className="flex-row items-center mb-md">
         <TouchableOpacity onPress={() => router.back()} className="mr-sm p-xs">
-          <Ionicons name="arrow-back" size={22} color="#0F172A" />
+          <Ionicons name="arrow-back" size={22} color="#17121C" />
         </TouchableOpacity>
         <Text className="text-heading2 text-text-primary">{t('call.history')}</Text>
       </View>
@@ -72,7 +72,7 @@ export default function CallHistoryScreen() {
       {error !== null && <Text className="text-bodySmall text-brand-danger mb-md">{error}</Text>}
 
       {loading ? (
-        <ActivityIndicator className="mt-xl" color="#0EA5E9" />
+        <ActivityIndicator className="mt-xl" color="#FB2576" />
       ) : calls.length === 0 ? (
         <Text className="text-bodySmall text-text-tertiary text-center mt-xl">{t('chat.empty')}</Text>
       ) : (

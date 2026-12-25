@@ -50,7 +50,7 @@ export default function ReportsPage() {
         <h1 className="text-2xl font-bold">Shift Reports</h1>
         <div className="flex gap-2">
           {(['7d', '30d'] as const).map(r => (
-            <button key={r} onClick={() => setRange(r)} className={`px-3 py-1.5 rounded text-sm ${range === r ? 'bg-blue-600 text-white' : 'bg-surface-card text-text-secondary'}`}>
+            <button key={r} onClick={() => setRange(r)} className={`px-3 py-1.5 rounded text-sm ${range === r ? 'bg-primary text-primary-foreground' : 'bg-surface-card text-text-secondary'}`}>
               {r === '7d' ? 'Last 7 days' : 'Last 30 days'}
             </button>
           ))}
@@ -65,15 +65,15 @@ export default function ReportsPage() {
         </div>
         <div className="bg-surface-card rounded-lg p-4 border border-border">
           <p className="text-text-tertiary text-sm">Completion Rate</p>
-          <p className="text-2xl font-bold mt-1 text-green-600 dark:text-green-400">{totals.trips > 0 ? ((totals.completed / totals.trips) * 100).toFixed(0) : 0}%</p>
+          <p className="text-2xl font-bold mt-1 text-secondary dark:text-secondary">{totals.trips > 0 ? ((totals.completed / totals.trips) * 100).toFixed(0) : 0}%</p>
         </div>
         <div className="bg-surface-card rounded-lg p-4 border border-border">
           <p className="text-text-tertiary text-sm">Cancellations</p>
-          <p className="text-2xl font-bold mt-1 text-red-600 dark:text-red-400">{totals.cancelled}</p>
+          <p className="text-2xl font-bold mt-1 text-danger dark:text-danger">{totals.cancelled}</p>
         </div>
         <div className="bg-surface-card rounded-lg p-4 border border-border">
           <p className="text-text-tertiary text-sm">Revenue</p>
-          <p className="text-2xl font-bold mt-1 text-blue-600 dark:text-blue-400">${totals.revenue.toFixed(0)}</p>
+          <p className="text-2xl font-bold mt-1 text-primary dark:text-primary">{totals.revenue.toFixed(0)} DZD</p>
         </div>
       </div>
 
@@ -91,11 +91,11 @@ export default function ReportsPage() {
             <tr key={r.date} className="border-b border-border hover:bg-surface-card/50">
               <td className="p-3">{new Date(r.date).toLocaleDateString()}</td>
               <td className="p-3">{r.totalTrips}</td>
-              <td className="p-3 text-green-600 dark:text-green-400">{r.completedTrips}</td>
-              <td className="p-3 text-red-600 dark:text-red-400">{r.cancelledTrips}</td>
+              <td className="p-3 text-secondary dark:text-secondary">{r.completedTrips}</td>
+              <td className="p-3 text-danger dark:text-danger">{r.cancelledTrips}</td>
               <td className="p-3">{Math.round(r.avgWaitSeconds / 60)}m {Math.round(r.avgWaitSeconds % 60)}s</td>
-              <td className="p-3">${r.avgFare.toFixed(2)}</td>
-              <td className="p-3 font-medium">${r.totalRevenue.toFixed(2)}</td>
+              <td className="p-3">{r.avgFare.toFixed(2)} DZD</td>
+              <td className="p-3 font-medium">{r.totalRevenue.toFixed(2)} DZD</td>
               <td className="p-3">{r.activeDrivers}</td>
               <td className="p-3 text-text-tertiary">{r.peakHour}</td>
             </tr>

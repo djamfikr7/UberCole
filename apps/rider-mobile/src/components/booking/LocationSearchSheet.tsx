@@ -28,7 +28,13 @@ export interface LocationSelection {
   address: string;
 }
 
-export type LocationField = 'pickup' | 'destination';
+export type LocationField = 'pickup' | 'destination' | `stop-${number}`;
+
+/** Parse `stop-N` fields into the stop slot index, or null for pickup/destination. */
+export function stopIndexOf(field: LocationField): number | null {
+  const m = /^stop-(\d+)$/.exec(field);
+  return m ? Number(m[1]) : null;
+}
 
 interface GeocodeHit {
   geometry: { type: string; coordinates: [number, number] };
@@ -40,13 +46,7 @@ interface GeocodeResponse {
   hits: GeocodeHit[];
 }
 
-/** Recent destinations shortcut (Algiers market — template R1). */
-const RECENT_DESTINATIONS: LocationSelection[] = [
-  { address: 'Place des Martyrs, Casbah, Alger', latitude: 36.7848, longitude: 3.0609 },
-  { address: 'Bab Ezzouar Mall, Bab Ezzouar', latitude: 36.7186, longitude: 3.1773 },
-  { address: "Aéroport d'Alger — Houari Boumediene", latitude: 36.691, longitude: 3.2154 },
-  { address: 'Grande Poste, Alger Centre', latitude: 36.7762, longitude: 3.0585 },
-];
+/** Recent destinations shortcut populated from the rider's own trip history. */
 
 function hitToSelection(hit: GeocodeHit): LocationSelection {
   const [lng, lat] = hit.geometry.coordinates;
@@ -62,6 +62,8 @@ interface LocationSearchSheetProps {
   target: LocationField;
   initialPickup: { latitude: number; longitude: number; address?: string } | null;
   initialDestination: { latitude: number; longitude: number; address?: string } | null;
+  /** Intermediate multi-stop slots (null = slot being added). */
+  initialStops?: Array<{ latitude: number; longitude: number; address?: string } | null>;
   onPick: (field: LocationField, loc: LocationSelection) => void;
   onClose: () => void;
 }
@@ -71,29 +73,78 @@ export default function LocationSearchSheet({
   target,
   initialPickup,
   initialDestination,
+  initialStops,
   onPick,
   onClose,
 }: LocationSearchSheetProps) {
   const { t } = useI18n();
   const [pickupText, setPickupText] = useState(initialPickup?.address ?? '');
   const [destText, setDestText] = useState(initialDestination?.address ?? '');
+  const [stopTexts, setStopTexts] = useState<string[]>([]);
   const [active, setActive] = useState<LocationField>(target);
   const [results, setResults] = useState<LocationSelection[]>([]);
   const [searching, setSearching] = useState(false);
+  const [realRecents, setRealRecents] = useState<LocationSelection[]>([]);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Re-sync when the sheet is re-opened with a different target / values.
+  // Recent destinations from the rider's own trip history.
+  useEffect(() => {
+    if (!visible || active !== 'destination' || realRecents.length > 0) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await apiRequest<{
+          trips: Array<{
+            destinationAddress?: string | null;
+            destinationLat: number;
+            destinationLng: number;
+          }>;
+        }>('/trips?limit=10');
+        if (!res.ok) return;
+        const seen = new Set<string>();
+        const recents: LocationSelection[] = [];
+        for (const trip of res.data.trips ?? []) {
+          const address = trip.destinationAddress?.trim();
+          if (!address || seen.has(address) || typeof trip.destinationLat !== 'number' || typeof trip.destinationLng !== 'number') continue;
+          seen.add(address);
+          recents.push({ address, latitude: trip.destinationLat, longitude: trip.destinationLng });
+          if (recents.length >= 5) break;
+        }
+        if (!cancelled) setRealRecents(recents);
+      } catch {
+        /* no history available */
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [visible, active, realRecents.length]);
   useEffect(() => {
     if (visible) {
       setActive(target);
       setPickupText(initialPickup?.address ?? '');
       setDestText(initialDestination?.address ?? '');
+      setStopTexts((initialStops ?? []).map((s) => s?.address ?? ''));
       setResults([]);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible, target]);
 
-  const query = active === 'pickup' ? pickupText : destText;
+  const activeStopIdx = stopIndexOf(active);
+  const query =
+    active === 'pickup'
+      ? pickupText
+      : active === 'destination'
+        ? destText
+        : (activeStopIdx !== null ? (stopTexts[activeStopIdx] ?? '') : '');
+
+  const setStopTextAt = (idx: number, text: string) => {
+    setStopTexts((prev) => {
+      const next = [...prev];
+      next[idx] = text;
+      return next;
+    });
+  };
 
   // Debounced forward geocode of the active field.
   useEffect(() => {
@@ -129,7 +180,8 @@ export default function LocationSearchSheet({
 
   const handleSelect = (loc: LocationSelection) => {
     if (active === 'pickup') setPickupText(loc.address);
-    else setDestText(loc.address);
+    else if (active === 'destination') setDestText(loc.address);
+    else if (activeStopIdx !== null) setStopTextAt(activeStopIdx, loc.address);
     onPick(active, loc);
     // Picking a PICKUP advances to the destination field so the rider flows
     // naturally through the sheet (pickup → destination → dismiss).
@@ -137,8 +189,7 @@ export default function LocationSearchSheet({
       focusField('destination');
       return;
     }
-    // Selecting a destination completes the route — dismiss the sheet so the
-    // rider lands back on the booking flow ready to continue.
+    // Selecting a destination or stop completes the edit — dismiss the sheet.
     onClose();
   };
 
@@ -163,7 +214,7 @@ export default function LocationSearchSheet({
               onPress={onClose}
               activeOpacity={0.7}
             >
-              <Ionicons name="arrow-back" size={20} color="#0F172A" />
+              <Ionicons name="arrow-back" size={20} color="#17121C" />
             </TouchableOpacity>
             <Text className="flex-1 ml-md text-heading3 text-text-primary">{t('loc.setLocations')}</Text>
           </View>
@@ -178,7 +229,7 @@ export default function LocationSearchSheet({
                 <TextInput
                   className="flex-1 text-body text-text-primary"
                   placeholder={t('loc.pickupLocation')}
-                  placeholderTextColor="#94A3B8"
+                  placeholderTextColor="#8C8294"
                   value={pickupText}
                   onChangeText={setPickupText}
                   onFocus={() => focusField('pickup')}
@@ -194,12 +245,32 @@ export default function LocationSearchSheet({
                 <TextInput
                   className="flex-1 text-body text-text-primary"
                   placeholder={t('home.whereTo')}
-                  placeholderTextColor="#94A3B8"
+                  placeholderTextColor="#8C8294"
                   value={destText}
                   onChangeText={setDestText}
                   onFocus={() => focusField('destination')}
                 />
               </View>
+
+              {/* Intermediate multi-stop rows (up to 2) */}
+              {stopTexts.map((text, i) => (
+                <View key={`stop-${i}`}>
+                  <View className="ml-3 border-b border-border" />
+                  <View className="flex-row items-center py-sm">
+                    <View className="w-6 items-center mr-md">
+                      <View className="w-2.5 h-2.5 rounded-full bg-brand-accent" />
+                    </View>
+                    <TextInput
+                      className="flex-1 text-body text-text-primary"
+                      placeholder={`Stop ${i + 1}`}
+                      placeholderTextColor="#8C8294"
+                      value={text}
+                      onChangeText={(v) => setStopTextAt(i, v)}
+                      onFocus={() => focusField(`stop-${i}`)}
+                    />
+                  </View>
+                </View>
+              ))}
             </View>
           </View>
 
@@ -207,28 +278,37 @@ export default function LocationSearchSheet({
           <View className="flex-1 px-lg">
             {searching ? (
               <View className="items-center py-2xl">
-                <ActivityIndicator color="#0EA5E9" />
+                <ActivityIndicator color="#FB2576" />
                 <Text className="text-caption text-text-tertiary mt-md">{t('loc.searching')}</Text>
               </View>
             ) : showRecents ? (
-              <View>
-                <Text className="text-overline text-text-tertiary mb-sm">{t('loc.recent')}</Text>
-                {RECENT_DESTINATIONS.map((loc) => (
-                  <TouchableOpacity
-                    key={loc.address}
-                    className="flex-row items-center py-md border-b border-border"
-                    onPress={() => handleSelect(loc)}
-                    activeOpacity={0.7}
-                  >
-                    <View className="w-9 h-9 rounded-full bg-surface-input items-center justify-center mr-md">
-                      <Ionicons name="time-outline" size={18} color="#0EA5E9" />
-                    </View>
-                    <Text className="flex-1 text-body text-text-primary" numberOfLines={1}>
-                      {loc.address}
-                    </Text>
-                  </TouchableOpacity>
-                ))}
-              </View>
+              realRecents.length > 0 ? (
+                <View>
+                  <Text className="text-overline text-text-tertiary mb-sm">{t('loc.recent')}</Text>
+                  {realRecents.map((loc) => (
+                    <TouchableOpacity
+                      key={loc.address}
+                      className="flex-row items-center py-md border-b border-border"
+                      onPress={() => handleSelect(loc)}
+                      activeOpacity={0.7}
+                    >
+                      <View className="w-9 h-9 rounded-full bg-surface-input items-center justify-center mr-md">
+                        <Ionicons name="time-outline" size={18} color="#FB2576" />
+                      </View>
+                      <Text className="flex-1 text-body text-text-primary" numberOfLines={1}>
+                        {loc.address}
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+              ) : (
+                <View className="items-center py-2xl">
+                  <Ionicons name="search-outline" size={32} color="#C9BFC9" />
+                  <Text className="text-bodySmall text-text-tertiary mt-md">
+                    {t('loc.searchHint')}
+                  </Text>
+                </View>
+              )
             ) : results.length > 0 ? (
               <View>
                 {results.map((loc, i) => (
@@ -239,7 +319,7 @@ export default function LocationSearchSheet({
                     activeOpacity={0.7}
                   >
                     <View className="w-9 h-9 rounded-full bg-surface-input items-center justify-center mr-md">
-                      <Ionicons name="location-outline" size={18} color="#0EA5E9" />
+                      <Ionicons name="location-outline" size={18} color="#FB2576" />
                     </View>
                     <Text className="flex-1 text-body text-text-primary" numberOfLines={2}>
                       {loc.address}
@@ -249,14 +329,14 @@ export default function LocationSearchSheet({
               </View>
             ) : query.trim().length >= 2 ? (
               <View className="items-center py-2xl">
-                <Ionicons name="search-outline" size={32} color="#CBD5E1" />
+                <Ionicons name="search-outline" size={32} color="#C9BFC9" />
                 <Text className="text-bodySmall text-text-tertiary mt-md">
                   {t('loc.noPlaces')} “{query.trim()}”
                 </Text>
               </View>
             ) : (
               <View className="items-center py-2xl">
-                <Ionicons name="search-outline" size={32} color="#CBD5E1" />
+                <Ionicons name="search-outline" size={32} color="#C9BFC9" />
                 <Text className="text-bodySmall text-text-tertiary mt-md">
                   {t('loc.searchHint')}
                 </Text>

@@ -7,15 +7,29 @@ import { DriverPicker } from './driver-picker';
 const ASSIGNABLE = ['MATCHING', 'REQUESTED', 'NO_DRIVER_FOUND'];
 const REASSIGNABLE = ['MATCHED', 'DRIVER_ARRIVING', 'ARRIVED'];
 
+/** Haversine distance in kilometres. */
+function kmBetween(aLat: number, aLng: number, bLat: number, bLng: number): number {
+  const R = 6371;
+  const rad = (d: number) => (d * Math.PI) / 180;
+  const dLat = rad(bLat - aLat);
+  const dLng = rad(bLng - aLng);
+  const h =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(rad(aLat)) * Math.cos(rad(bLat)) * Math.sin(dLng / 2) ** 2;
+  return R * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
+}
+
 interface ActiveRidesPanelProps {
   trips: ActiveTrip[];
   isLoading: boolean;
   selectedTripId: string | null;
   onSelectTrip: (tripId: string) => void;
   onTripsChanged?: () => void;
+  /** Latest socket driver positions, keyed by driver user id. */
+  driverPositions?: Record<string, { lat: number; lng: number }>;
 }
 
-export function ActiveRidesPanel({ trips, isLoading, selectedTripId, onSelectTrip, onTripsChanged }: ActiveRidesPanelProps) {
+export function ActiveRidesPanel({ trips, isLoading, selectedTripId, onSelectTrip, onTripsChanged, driverPositions }: ActiveRidesPanelProps) {
   const [picker, setPicker] = useState<{ trip: ActiveTrip; mode: 'assign' | 'reassign' } | null>(null);
   return (
     <div className="p-3 max-h-[80vh] overflow-y-auto">
@@ -34,6 +48,20 @@ export function ActiveRidesPanel({ trips, isLoading, selectedTripId, onSelectTri
         const selected = r.id === selectedTripId;
         const color = statusColor(r.status);
         const driverName = r.driver?.user?.fullName;
+        // Socket positions are keyed by DRIVER USER id (see driver:location
+        // handler), not the driver profile id on the trip.
+        const driverUserId = r.driver?.user?.id;
+        const pos = driverUserId ? driverPositions?.[driverUserId] : undefined;
+        // Fall back to the driver's persisted position: the backend writes it
+        // on every driver:location, so ETA still works if the socket update
+        // arrived before this panel mounted.
+        const lat = pos?.lat ?? r.driver?.currentLat ?? null;
+        const lng = pos?.lng ?? r.driver?.currentLng ?? null;
+        const toPickupKm =
+          lat !== null && lng !== null
+            ? kmBetween(lat, lng, Number(r.pickupLat), Number(r.pickupLng))
+            : null;
+        const etaMin = toPickupKm !== null ? Math.max(1, Math.round((toPickupKm / 25) * 60)) : null;
         return (
           <article
             key={r.id}
@@ -45,24 +73,27 @@ export function ActiveRidesPanel({ trips, isLoading, selectedTripId, onSelectTri
             }}
             className={`p-3 mb-2 rounded-lg border transition-colors cursor-pointer ${
               selected
-                ? 'bg-surface-card border-sky-500 ring-1 ring-sky-500/50'
+                ? 'bg-surface-card border-primary ring-1 ring-ring/50'
                 : 'bg-surface-background border-border hover:border-text-tertiary'
             }`}
           >
             <div className="flex items-center justify-between mb-2">
               <span
-                className="rounded px-1.5 py-0.5 text-[10px] font-semibold text-slate-900"
+                className="rounded px-1.5 py-0.5 text-[10px] font-semibold text-foreground"
                 style={{ backgroundColor: color }}
               >
                 {r.status.replace(/_/g, ' ')}
               </span>
-              <span className="text-xs text-text-tertiary">{r.vehicleType}</span>
+              <span className="text-xs text-text-tertiary">
+                {r.vehicleType}
+                {etaMin !== null ? ` · ETA ~${etaMin} min` : ''}
+              </span>
             </div>
             <p className="text-sm truncate text-text-secondary">▲ {r.pickupAddress}</p>
             <p className="text-sm truncate text-text-secondary">▼ {r.destinationAddress}</p>
             <div className="mt-2 pt-2 border-t border-border text-xs">
               <div className="flex items-center justify-between">
-                <span className={driverName ? 'text-text-secondary' : 'text-amber-400'}>
+                <span className={driverName ? 'text-text-secondary' : 'text-accent'}>
                   {driverName ? `🚗 ${driverName}` : 'Awaiting driver…'}
                 </span>
                 <span className="text-text-tertiary">{formatFare(r.fareEstimate)}</span>
@@ -72,7 +103,7 @@ export function ActiveRidesPanel({ trips, isLoading, selectedTripId, onSelectTri
                 {ASSIGNABLE.includes(r.status) && (
                   <button
                     onClick={(e) => { e.stopPropagation(); setPicker({ trip: r, mode: 'assign' }); }}
-                    className="px-2 py-0.5 rounded bg-sky-600 hover:bg-sky-500 text-white text-[10px] font-semibold transition-colors"
+                    className="px-2 py-0.5 rounded bg-primary hover:bg-primary text-primary-foreground text-[10px] font-semibold transition-colors"
                   >
                     Assign
                   </button>
@@ -80,7 +111,7 @@ export function ActiveRidesPanel({ trips, isLoading, selectedTripId, onSelectTri
                 {REASSIGNABLE.includes(r.status) && (
                   <button
                     onClick={(e) => { e.stopPropagation(); setPicker({ trip: r, mode: 'reassign' }); }}
-                    className="px-2 py-0.5 rounded bg-amber-600 hover:bg-amber-500 text-white text-[10px] font-semibold transition-colors"
+                    className="px-2 py-0.5 rounded bg-accent hover:bg-accent text-accent-foreground text-[10px] font-semibold transition-colors"
                   >
                     Reassign
                   </button>

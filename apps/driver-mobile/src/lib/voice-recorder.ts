@@ -8,10 +8,13 @@
  */
 
 import { Platform } from 'react-native';
-import { Audio } from 'expo-av';
 import * as SecureStore from 'expo-secure-store';
 
-const API_URL = (process.env as Record<string, string>).EXPO_PUBLIC_API_URL || 'http://localhost:3001';
+// expo-av is loaded lazily: the driver build excludes its native module
+// (AVManager crashed at startup on a Honor device), so importing it eagerly
+// would throw. Voice notes simply report unavailable there.
+
+const API_URL = process.env.EXPO_PUBLIC_API_URL || 'http://localhost:3001';
 
 type RecorderState = 'idle' | 'recording' | 'stopping';
 let state: RecorderState = 'idle';
@@ -21,8 +24,8 @@ let webRecorder: MediaRecorder | null = null; // MediaRecorder
 let webStream: MediaStream | null = null; // MediaStream
 let webChunks: Blob[] = [];
 
-// Native (expo-av)
-let nativeRecording: Audio.Recording | null = null; // Audio.Recording
+// Native (expo-av) — typed loosely, loaded on demand.
+let nativeRecording: { stopAndUnloadAsync: () => Promise<{ uri?: string | null }> } | null = null;
 
 function isWebSupported(): boolean {
   return (
@@ -51,6 +54,7 @@ export async function startVoiceRecording(): Promise<boolean> {
       return true;
     }
     if (Platform.OS !== 'web') {
+      const { Audio } = require('expo-av') as typeof import('expo-av');
       const perm = await Audio.requestPermissionsAsync();
       if (!perm.granted) return false;
       await Audio.setAudioModeAsync({ allowsRecordingIOS: true, playsInSilentModeIOS: true });

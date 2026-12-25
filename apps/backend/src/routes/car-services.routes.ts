@@ -139,7 +139,7 @@ export const carServicesRoutes: FastifyPluginAsync = async (fastify: FastifyInst
       return reply.status(403).send({ error: 'PROVIDER_INACTIVE', message: 'Register as a provider first' });
     }
     const updated = await prisma.serviceJob.updateMany({
-      where: { id, status: 'REQUESTED' },
+      where: { id, status: 'REQUESTED', serviceCode: { in: serviceCodesFor(provider.type) } },
       data: { providerId: provider.id, status: 'ASSIGNED' },
     });
     if (updated.count === 0) {
@@ -161,14 +161,23 @@ export const carServicesRoutes: FastifyPluginAsync = async (fastify: FastifyInst
     if (!provider || !job || job.providerId !== provider.id) {
       return reply.status(403).send({ error: 'FORBIDDEN', message: 'Not your job' });
     }
-    const updated = await prisma.serviceJob.update({
-      where: { id },
-      data: { status: 'COMPLETED', completedAt: new Date() },
+    const updated = await prisma.$transaction(async (tx) => {
+      const claimed = await tx.serviceJob.updateMany({
+        where: { id, providerId: provider.id, status: 'ASSIGNED' },
+        data: { status: 'COMPLETED', completedAt: new Date() },
+      });
+      if (claimed.count === 0) {
+        return null;
+      }
+      await tx.serviceProvider.update({
+        where: { id: provider.id },
+        data: { totalJobs: { increment: 1 } },
+      });
+      return tx.serviceJob.findUnique({ where: { id } });
     });
-    await prisma.serviceProvider.update({
-      where: { id: provider.id },
-      data: { totalJobs: { increment: 1 } },
-    });
+    if (!updated) {
+      return reply.status(409).send({ error: 'INVALID_STATE', message: 'Job is not assigned' });
+    }
     return reply.send({ job: updated });
   });
 

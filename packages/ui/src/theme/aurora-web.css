@@ -1,0 +1,95 @@
+/**
+ * aurora-web.css — Aurora values for the web apps' token scheme.
+ *
+ * Web apps (admin-web, dispatcher-web) use shorthand RGB-triplet variables
+ * (`--primary`, `--background`, ...) consumed by Tailwind as
+ * `rgb(var(--token) / <alpha-value>)`. This file is the canonical Aurora value
+ * set for that scheme; `scripts/sync-aurora-tokens.mjs` injects it into each
+ * app's globals.css between markers, so values never drift.
+ *
+ * Keep this file in sync with ./aurora.css (mobile / NativeWind, hex scheme).
+ * Reference: Cuxi/Yassir/design/tokens.css.
+ *
+ * Contrast notes (Aurora rules):
+ *   - white on magenta is 3.73:1 (fails AA) -> foregrounds on signal/amber use ink 25 6 16
+ *   - mint on paper needs the darker variant (14 159 123)
+ */
+
+:root {
+  color-scheme: light;
+
+  /* Brand — magenta is a signal, never a background field */
+  --primary: 251 37 118; /* #FB2576 */
+  --primary-dark: 217 26 96; /* #D91A60 */
+  --primary-foreground: 25 6 16; /* #190610 — AA on magenta */
+  --secondary: 14 159 123; /* mint, darkened for paper */
+  --secondary-foreground: 25 6 16;
+  --accent: 255 176 32; /* #FFB020 */
+  --accent-foreground: 25 6 16;
+  --danger: 255 90 110; /* #FF5A6E */
+  --danger-foreground: 25 6 16;
+  --purple: 119 6 83; /* plum #770653 */
+  --purple-foreground: 255 255 255;
+
+  /* Surfaces — warm paper */
+  --background: 247 244 242; /* #F7F4F2 */
+  --foreground: 23 18 28; /* #17121C */
+  --card: 255 255 255;
+  --card-foreground: 23 18 28;
+  --elevated: 255 255 255;
+  --elevated-foreground: 23 18 28;
+  --muted: 241 235 231; /* paper-2 */
+  --muted-foreground: 103 93 109;
+
+  /* Borders / inputs / focus */
+  --border: 226 216 221;
+  --input: 241 235 231;
+  --ring: 251 37 118;
+
+  /* Legacy --color-* aliases (older pages) */
+  --color-brand-primary: 251 37 118;
+  --color-brand-secondary: 14 159 123;
+  --color-brand-danger: 255 90 110;
+  --color-surface-bg: 247 244 242;
+  --color-surface-card: 255 255 255;
+  --color-text-primary: 23 18 28;
+  --color-text-secondary: 103 93 109;
+  --color-border-default: 226 216 221;
+}
+
+.dark {
+  color-scheme: dark;
+
+  --primary: 251 37 118;
+  --primary-dark: 255 77 143;
+  --primary-foreground: 25 6 16;
+  --secondary: 55 224 174; /* mint at full strength on ink */
+  --secondary-foreground: 11 7 16;
+  --accent: 255 176 32;
+  --accent-foreground: 11 7 16;
+  --danger: 255 90 110;
+  --danger-foreground: 11 7 16;
+  --purple: 184 51 127;
+  --purple-foreground: 11 7 16;
+
+  /* Surfaces — ink ramp */
+  --background: 10 8 16; /* #0A0810 */
+  --foreground: 247 242 245;
+  --card: 21 16 29; /* #15101D */
+  --card-foreground: 247 242 245;
+  --elevated: 31 24 41; /* #1F1829 */
+  --elevated-foreground: 247 242 245;
+  --muted: 33 26 44;
+  --muted-foreground: 185 174 194;
+
+  --border: 46 37 58;
+  --input: 46 37 58;
+  --ring: 251 37 118;
+
+  --color-brand-primary: 251 37 118;
+  --color-surface-bg: 10 8 16;
+  --color-surface-card: 21 16 29;
+  --color-text-primary: 247 242 245;
+  --color-text-secondary: 185 174 194;
+  --color-border-default: 46 37 58;
+}

@@ -1,7 +1,7 @@
 ---
 title: Matching
 status: implemented
-last_updated: 2026-07-28
+last_updated: 2026-08-25
 parent_module: Matching
 ---
 
@@ -36,6 +36,10 @@ Redis GEO set: drivers:locations   ← driver positions (updated via Socket.IO)
      b. DB filter: status=ONLINE, activeVehicle.type=vehicleType, status=ACTIVE
      c. If eligible drivers found → break
 3. If no eligible drivers after all radii → NO_DRIVER_FOUND
+   a. **Vehicle mismatch diagnostic (2026-08-25):** Re-query each radius without vehicle filter
+   b. If drivers found nearby but wrong vehicle → reason = "No drivers with {vehicleType} vehicle nearby ({count} drivers in {radius}km, wrong vehicle type)"
+   c. If no drivers at all → reason = "No drivers available"
+   d. Notification body adapts: "Drivers are nearby but none have the requested vehicle type. Please try a different category." vs "We couldn't find a driver nearby. Please try again in a few minutes."
 4. Sequential offer cascade (up to 5 drivers):
    a. Subscribe Redis channel trip:offer:{tripId}:{driverUserId}
    b. Emit Socket.IO 'trip:offer' to user:{driverUserId}
@@ -82,6 +86,9 @@ Matching events trigger persistent notifications via [[Notifications]]:
 - `RIDE_MATCHED` → rider (driver found)
 - `TRIP_ASSIGNED` → driver (new trip)
 - `NO_DRIVER_FOUND` → rider (no drivers available)
+  - **Contextual message (2026-08-25):** Body adapts based on vehicle mismatch diagnostic:
+    - If drivers nearby but wrong vehicle: "Drivers are nearby but none have the requested vehicle type. Please try a different category."
+    - If no drivers at all: "We couldn't find a driver nearby. Please try again in a few minutes."
 
 ## Business Rules
 
@@ -106,6 +113,7 @@ Matching events trigger persistent notifications via [[Notifications]]:
 | All drivers timeout (30s × 5 = 2.5 min) | Acceptable for V1; V2 adds parallel offers |
 | Race: manual assign while worker is offering | Status precondition guards on both paths |
 | GEO set stale (driver went offline) | DB status filter catches; disconnect handler removes from GEO |
+| **Vehicle mismatch confusion (2026-08-25)** | Diagnostic message tells rider whether to try different vehicle type vs wait for drivers |
 
 ## Future Improvements
 

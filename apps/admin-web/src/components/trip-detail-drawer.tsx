@@ -33,8 +33,8 @@ export interface TripDetail {
 function Row({ label, value }: { label: string; value: React.ReactNode }) {
   return (
     <div className="flex items-start justify-between gap-4 py-2 text-sm">
-      <span className="shrink-0 text-slate-500 dark:text-slate-400">{label}</span>
-      <span className="min-w-0 text-right font-medium text-slate-900 dark:text-slate-100">{value}</span>
+      <span className="shrink-0 text-muted-foreground dark:text-muted-foreground">{label}</span>
+      <span className="min-w-0 text-right font-medium text-foreground dark:text-foreground">{value}</span>
     </div>
   );
 }
@@ -52,7 +52,7 @@ export function TripDetailDrawer({ trip: t, onClose }: { trip: TripDetail | null
         <div className="space-y-5">
           {/* Status + route */}
           <div className="flex items-center justify-between">
-            <span className="font-mono text-xs text-slate-400">{t.id}</span>
+            <span className="font-mono text-xs text-muted-foreground">{t.id}</span>
             <Badge
               variant={
                 t.status === 'COMPLETED' ? 'success'
@@ -65,20 +65,20 @@ export function TripDetailDrawer({ trip: t, onClose }: { trip: TripDetail | null
             </Badge>
           </div>
 
-          <div className="rounded-lg border border-slate-200 p-4 dark:border-slate-700">
+          <div className="rounded-lg border border-border p-4 dark:border-border">
             <div className="flex gap-3">
               <div className="flex flex-col items-center pt-1">
-                <MapPin size={16} className="text-sky-500" />
-                <div className="my-1 w-px flex-1 border-l border-dashed border-slate-300 dark:border-slate-600" />
-                <Flag size={16} className="text-red-500" />
+                <MapPin size={16} className="text-primary" />
+                <div className="my-1 w-px flex-1 border-l border-dashed border-border dark:border-border" />
+                <Flag size={16} className="text-danger" />
               </div>
               <div className="min-w-0 flex-1 space-y-3 text-sm">
                 <div>
-                  <p className="text-xs text-slate-400">Pickup</p>
+                  <p className="text-xs text-muted-foreground">Pickup</p>
                   <p className="font-medium">{t.pickupAddress}</p>
                 </div>
                 <div>
-                  <p className="text-xs text-slate-400">Destination</p>
+                  <p className="text-xs text-muted-foreground">Destination</p>
                   <p className="font-medium">{t.destinationAddress}</p>
                 </div>
               </div>
@@ -86,7 +86,7 @@ export function TripDetailDrawer({ trip: t, onClose }: { trip: TripDetail | null
           </div>
 
           {/* People */}
-          <div className="rounded-lg border border-slate-200 px-4 py-2 dark:border-slate-700">
+          <div className="rounded-lg border border-border px-4 py-2 dark:border-border">
             <Row label="Rider" value={t.rider?.fullName ?? '—'} />
             <Row label="Driver" value={t.driver?.user?.fullName ?? '—'} />
             <Row label="Vehicle" value={t.vehicleType} />
@@ -98,13 +98,13 @@ export function TripDetailDrawer({ trip: t, onClose }: { trip: TripDetail | null
 
           {/* Fare breakdown */}
           <div>
-            <h4 className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">Fare Breakdown</h4>
-            <div className="rounded-lg border border-slate-200 px-4 py-2 dark:border-slate-700">
+            <h4 className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Fare Breakdown</h4>
+            <div className="rounded-lg border border-border px-4 py-2 dark:border-border">
               <Row label="Base fare" value={`$${Number(t.baseFare ?? 0).toFixed(2)}`} />
               <Row label="Distance fare" value={`$${Number(t.distanceFare ?? 0).toFixed(2)}`} />
               <Row label="Time fare" value={`$${Number(t.timeFare ?? 0).toFixed(2)}`} />
               <Row label="Surge" value={`×${t.surgeMultiplier}`} />
-              <div className="my-1 border-t border-slate-200 dark:border-slate-700" />
+              <div className="my-1 border-t border-border dark:border-border" />
               <Row label="Estimate" value={`$${Number(t.fareEstimate ?? 0).toFixed(2)}`} />
               <Row label="Final" value={<span className="text-base font-bold">${Number(t.fareFinal ?? t.fareEstimate ?? 0).toFixed(2)}</span>} />
             </div>
@@ -113,8 +113,8 @@ export function TripDetailDrawer({ trip: t, onClose }: { trip: TripDetail | null
           {/* Payment */}
           {t.payment && (
             <div>
-              <h4 className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">Payment</h4>
-              <div className="rounded-lg border border-slate-200 px-4 py-2 dark:border-slate-700">
+              <h4 className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Payment</h4>
+              <div className="rounded-lg border border-border px-4 py-2 dark:border-border">
                 <Row label="Method" value={<Badge variant={t.payment.method === 'CASH' ? 'warning' : 'info'}>{t.payment.method}</Badge>} />
                 <Row label="Amount" value={`$${Number(t.payment.amount ?? 0).toFixed(2)}`} />
                 <Row

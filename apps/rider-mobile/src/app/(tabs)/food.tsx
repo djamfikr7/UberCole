@@ -18,6 +18,7 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { useI18n } from '@ubercole/shared';
 import { apiRequest } from '../../lib/api-client';
+import { useCurrentLocation } from '../../lib/use-current-location';
 
 interface MerchantItem { id: string; name: string; price: number; category: string | null }
 interface Merchant { id: string; name: string; ratingAvg: number; items: MerchantItem[] }
@@ -31,9 +32,11 @@ export default function FoodScreen() {
   const { t } = useI18n();
   const [selectedMerchant, setSelectedMerchant] = useState<Merchant | null>(null);
   const [cart, setCart] = useState<Record<string, number>>({});
-  const [dropoffAddress, setDropoffAddress] = useState('1 Rue Didouche Mourad, Algiers');
+  const [dropoffAddress, setDropoffAddress] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Real position only for the delivery dropoff (audit 2026-12-23).
+  const { coords: riderCoords } = useCurrentLocation();
   const [placed, setPlaced] = useState<OrderResult | null>(null);
 
   const merchantsQuery = useQuery({
@@ -66,14 +69,18 @@ export default function FoodScreen() {
 
   const placeOrder = async () => {
     if (!selectedMerchant || cartItems.length === 0) return;
+    if (!riderCoords) {
+      setError('Position introuvable — activez le GPS pour commander.');
+      return;
+    }
     setBusy(true);
     setError(null);
     const res = await apiRequest<OrderResult>(`/merchants/${selectedMerchant.id}/orders`, {
       method: 'POST',
       body: {
         items: cartItems.map((i) => ({ itemId: i.id, qty: cart[i.id] ?? 1 })),
-        dropoffLat: 36.7538,
-        dropoffLng: 3.0588,
+        dropoffLat: riderCoords.latitude,
+        dropoffLng: riderCoords.longitude,
         dropoffAddress,
       },
     });
@@ -91,14 +98,14 @@ export default function FoodScreen() {
     return (
       <View className="flex-1 bg-brand-primary items-center justify-center p-lg">
         <View className="w-20 h-20 rounded-full bg-brand-secondary/20 items-center justify-center mb-lg">
-          <Ionicons name="restaurant" size={40} color="#10B981" />
+          <Ionicons name="restaurant" size={40} color="#0E9F7B" />
         </View>
         <Text className="text-heading1 text-text-inverse mb-sm">{t('food.orderPlaced')}</Text>
         <Text className="text-body text-text-inverse/80 mb-md text-center">
           {t('order.total')} {placed.order.total} {t('common.dzd')} — {t('food.cashOnDelivery')}.
         </Text>
         <Text className="text-caption text-text-inverse/60 mb-xl">
-          Order {placed.order.id} · {placed.order.status}
+          Order {placed.order.id} · {t(`order.status.${placed.order.status}`, placed.order.status)}
         </Text>
         <TouchableOpacity
           className="bg-brand-secondary rounded-xl px-xl py-lg"
@@ -146,7 +153,7 @@ export default function FoodScreen() {
                   </View>
                   <View className="flex-row items-center gap-md">
                     <TouchableOpacity className="bg-surface-input rounded-md w-9 h-9 items-center justify-center" onPress={() => removeFromCart(item.id)}>
-                      <Ionicons name="remove" size={18} color="#0EA5E9" />
+                      <Ionicons name="remove" size={18} color="#FB2576" />
                     </TouchableOpacity>
                     <Text className="text-body text-text-primary w-6 text-center">{qty}</Text>
                     <TouchableOpacity className="bg-brand-secondary rounded-md w-9 h-9 items-center justify-center" onPress={() => addToCart(item.id)}>
@@ -200,11 +207,11 @@ export default function FoodScreen() {
         {t('food.subtitle')}
       </Text>
       {merchantsQuery.isLoading ? (
-        <ActivityIndicator size="large" color="#0EA5E9" />
+        <ActivityIndicator size="large" color="#FB2576" />
       ) : (merchantsQuery.data ?? []).length === 0 ? (
         <Text className="text-body text-text-inverse/70">{t('food.noMerchants')}</Text>
       ) : (
-        (merchantsQuery.data ?? []).map((m) => (
+        (merchantsQuery.data ?? []).map((m: Merchant) => (
           <TouchableOpacity
             key={m.id}
             className="bg-surface-card rounded-xl p-lg mb-md border border-border"
@@ -213,15 +220,15 @@ export default function FoodScreen() {
           >
             <View className="flex-row items-center">
               <View className="w-10 h-10 rounded-full bg-brand-primary/10 items-center justify-center mr-md">
-                <Ionicons name="restaurant-outline" size={20} color="#0EA5E9" />
+                <Ionicons name="restaurant-outline" size={20} color="#FB2576" />
               </View>
               <View className="flex-1">
                 <Text className="text-body text-text-primary">{m.name}</Text>
                 <Text className="text-caption text-text-tertiary">
-                  ⭐ {m.ratingAvg.toFixed(1)} · {m.items.length} {t('food.itemCount')}
+                  ⭐ {m.ratingAvg?.toFixed(1) ?? '—'} · {m.items.length} {t('food.itemCount')}
                 </Text>
               </View>
-              <Ionicons name="chevron-forward" size={20} color="#94A3B8" />
+              <Ionicons name="chevron-forward" size={20} color="#8C8294" />
             </View>
           </TouchableOpacity>
         ))

@@ -6,7 +6,7 @@
  *  - Voice calls: POST /calls → answer/end state machine via /calls/history.
  *  - AI assistance: POST /chat/assist (trip summary, conflict detection,
  *    localized suggested replies).
- *  - SOS: POST /sos with trip coordinates.
+ *  - SOS: POST /sos with live GPS coordinates (never pickup coordinates).
  * Fully localized (AR/EN/FR) via @ubercole/shared i18n.
  */
 
@@ -24,8 +24,9 @@ import {
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { io, type Socket } from 'socket.io-client';
+import * as Location from 'expo-location';
 import { useI18n } from '@ubercole/shared';
-import { api, getToken } from '../../lib/api-client';
+import { api, getValidAccessToken } from '../../lib/api-client';
 import { startVoiceRecording, stopVoiceRecordingAndUpload } from '../../lib/voice-recorder';
 
 // ─── Backend shapes ──────────────────────────────────────────
@@ -60,7 +61,7 @@ type CallPhase = 'IDLE' | 'RINGING' | 'ACTIVE' | 'ENDED';
 
 const POLL_MS = 4000;
 const CALL_POLL_MS = 2500;
-const SOCKET_URL = (process.env as Record<string, string>).EXPO_PUBLIC_SOCKET_URL || 'http://localhost:3002';
+const SOCKET_URL = process.env.EXPO_PUBLIC_SOCKET_URL || 'http://localhost:3002';
 
 export default function DriverTripChatScreen() {
   const { tripId: paramTripId } = useLocalSearchParams<{ tripId?: string }>();
@@ -146,13 +147,25 @@ export default function DriverTripChatScreen() {
     let socket: Socket | null = null;
     let cancelled = false;
     (async () => {
-      const token = await getToken();
-      if (!token || cancelled) return;
-      socket = io(SOCKET_URL, { transports: ['websocket'], auth: { token } });
-      socket.on('connect', () => socket?.emit('trip:join', tripId));
-      socket.on('message:new', (msg: ChatMessage) => {
-        setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
-      });
+      try {
+        const token = await getValidAccessToken();
+        if (!token || cancelled) return;
+        socket = io(SOCKET_URL, {
+          transports: ['websocket'],
+          auth: (cb: (data: { token: string }) => void) => {
+            void getValidAccessToken()
+              .then((fresh) => cb({ token: fresh }))
+              .catch(() => cb({ token: '' }));
+          },
+        });
+        socket.on('connect', () => socket?.emit('trip:join', tripId));
+        socket.on('message:new', (msg: ChatMessage) => {
+          setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
+        });
+        socket.on('connect_error', () => undefined);
+      } catch {
+        /* chat socket unavailable — polling remains the fallback */
+      }
     })();
     return () => {
       cancelled = true;
@@ -230,15 +243,20 @@ export default function DriverTripChatScreen() {
   const toggleRecording = async () => {
     if (!call || callPhase !== 'ACTIVE') return;
     setVoiceMsg(null);
-    if (!recordingVoice) {
-      const started = await startVoiceRecording();
-      if (started) setRecordingVoice(true);
-      else setVoiceMsg('Mic unavailable');
-    } else {
+    try {
+      if (!recordingVoice) {
+        const started = await startVoiceRecording();
+        if (started) setRecordingVoice(true);
+        else setVoiceMsg('Mic unavailable');
+      } else {
+        setRecordingVoice(false);
+        const res = await stopVoiceRecordingAndUpload(call.id);
+        setVoiceMsg(res.ok ? t('call.saved') : res.error ?? 'Upload failed');
+        if (res.ok) void loadCall(); // refresh hasRecording badge
+      }
+    } catch (e) {
       setRecordingVoice(false);
-      const res = await stopVoiceRecordingAndUpload(call.id);
-      setVoiceMsg(res.ok ? t('call.saved') : res.error ?? 'Upload failed');
-      if (res.ok) void loadCall(); // refresh hasRecording badge
+      setVoiceMsg(e instanceof Error ? e.message : 'Mic unavailable');
     }
   };
 
@@ -277,9 +295,24 @@ export default function DriverTripChatScreen() {
   const triggerSos = async () => {
     if (!tripId) return;
     try {
-      const tripRes = await api.get<{ trip: { pickupLat: number; pickupLng: number } }>(`/api/v1/trips/${tripId}`);
-      const lat = tripRes.trip?.pickupLat ?? 36.7538;
-      const lng = tripRes.trip?.pickupLng ?? 3.0588;
+      const perm = await Location.getForegroundPermissionsAsync().catch(() => null);
+      if (perm?.status !== 'granted') {
+        setError('Position indisponible — activez le GPS pour envoyer le SOS.');
+        return;
+      }
+      const pos =
+        (await Location.getLastKnownPositionAsync().catch(() => null)) ??
+        (await Promise.race([
+          Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced }),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 4000)),
+        ]).catch(() => null));
+      // F10: SOS must use live GPS, never the trip's pickup coordinates.
+      const lat = pos?.coords.latitude;
+      const lng = pos?.coords.longitude;
+      if (lat == null || lng == null || !Number.isFinite(lat) || !Number.isFinite(lng)) {
+        setError('Position indisponible — impossible d\'envoyer le SOS sans votre position.');
+        return;
+      }
       await api.post('/api/v1/sos', { lat, lng, type: 'SOS', tripId, note: 'SOS from driver chat' });
       setError(null);
     } catch (e) {
@@ -298,7 +331,7 @@ export default function DriverTripChatScreen() {
       {/* Header */}
       <View className="flex-row items-center px-md py-sm border-b border-border bg-surface-card">
         <TouchableOpacity onPress={() => router.back()} className="mr-sm p-xs">
-          <Ionicons name="arrow-back" size={22} color="#0F172A" />
+          <Ionicons name="arrow-back" size={22} color="#17121C" />
         </TouchableOpacity>
         <View className="flex-1">
           <Text className="text-heading3 text-text-primary">{t('chat.title')}</Text>
@@ -307,10 +340,10 @@ export default function DriverTripChatScreen() {
           </Text>
         </View>
         <TouchableOpacity onPress={runAssist} className="p-sm" disabled={assistBusy}>
-          <Ionicons name="sparkles-outline" size={22} color="#8B5CF6" />
+          <Ionicons name="sparkles-outline" size={22} color="#770653" />
         </TouchableOpacity>
         <TouchableOpacity onPress={() => void triggerSos()} className="p-sm">
-          <Ionicons name="warning-outline" size={22} color="#EF4444" />
+          <Ionicons name="warning-outline" size={22} color="#FF5A6E" />
         </TouchableOpacity>
       </View>
 
@@ -323,7 +356,7 @@ export default function DriverTripChatScreen() {
       {/* Call panel */}
       {callPhase !== 'IDLE' && call && (
         <View className="flex-row items-center px-md py-sm bg-brand-primary/10 border-b border-border">
-          <Ionicons name="call" size={18} color={callPhase === 'ENDED' ? '#64748B' : '#0EA5E9'} />
+          <Ionicons name="call" size={18} color={callPhase === 'ENDED' ? '#64748B' : '#FB2576'} />
           <Text className="flex-1 text-bodySmall text-text-primary ml-sm">
             {callPhase === 'RINGING' && t('call.ringing')}
             {callPhase === 'ACTIVE' && `${t('call.active')} · ${call.durationSec ?? 0}s`}
@@ -348,7 +381,7 @@ export default function DriverTripChatScreen() {
               >
                 <View className="flex-row items-center">
                   {recordingVoice && <View className="w-2 h-2 rounded-full bg-brand-danger mr-xs" />}
-                  <Ionicons name={recordingVoice ? 'stop' : 'mic-outline'} size={14} color={recordingVoice ? '#EF4444' : '#0EA5E9'} />
+                  <Ionicons name={recordingVoice ? 'stop' : 'mic-outline'} size={14} color={recordingVoice ? '#FF5A6E' : '#FB2576'} />
                   <Text className={`text-button text-xs ml-xs ${recordingVoice ? 'text-brand-danger' : 'text-text-primary'}`}>
                     {recordingVoice ? t('call.recording') : t('call.record')}
                   </Text>
@@ -408,7 +441,7 @@ export default function DriverTripChatScreen() {
         onContentSizeChange={() => scrollRef.current?.scrollToEnd({ animated: true })}
       >
         {loading ? (
-          <ActivityIndicator className="mt-xl" color="#0EA5E9" />
+          <ActivityIndicator className="mt-xl" color="#FB2576" />
         ) : messages.length === 0 ? (
           <Text className="text-bodySmall text-text-tertiary text-center mt-xl">{t('chat.empty')}</Text>
         ) : (
@@ -436,7 +469,7 @@ export default function DriverTripChatScreen() {
         <TextInput
           className="flex-1 bg-surface-input rounded-full px-md py-sm text-body text-text-primary"
           placeholder={t('chat.message')}
-          placeholderTextColor="#94A3B8"
+          placeholderTextColor="#8C8294"
           value={draft}
           onChangeText={setDraft}
           onSubmitEditing={() => void sendMessage()}

@@ -24,7 +24,22 @@ interface QueueDoc {
   status: string;
   fileUrl: string;
   createdAt: string;
-  driver: { id: string; user: { fullName: string; email: string } };
+  kind?: 'DRIVER' | 'MERCHANT';
+  driver?: { id: string; user: { fullName: string; email: string } };
+  merchant?: { id: string; name: string; kind: string; status: string; userId: string };
+  owner?: { id: string; fullName: string; email: string; phone?: string } | null;
+}
+
+/** Neutral label for merchant documents, which have no `driver.user`. */
+function docOwnerLabel(doc: QueueDoc): string {
+  return doc.driver?.user?.fullName
+    ?? doc.merchant?.name
+    ?? doc.owner?.fullName
+    ?? (doc.kind === 'MERCHANT' ? 'Merchant document' : 'Unknown applicant');
+}
+
+function docOwnerEmail(doc: QueueDoc): string | null {
+  return doc.driver?.user?.email ?? doc.owner?.email ?? null;
 }
 
 interface QueueResponse {
@@ -99,9 +114,12 @@ export default function VerificationPage() {
     setRejectReason('');
   }
 
-  const docs = (data?.documents ?? []).filter((d) =>
-    !search || d.driver.user.fullName.toLowerCase().includes(search.toLowerCase())
-  );
+  const docs = (data?.documents ?? []).filter((d) => {
+    const q = search.toLowerCase();
+    return !q
+      || docOwnerLabel(d).toLowerCase().includes(q)
+      || (docOwnerEmail(d)?.toLowerCase().includes(q) ?? false);
+  });
   const pages = data ? Math.max(1, Math.ceil(data.total / LIMIT)) : 1;
   const pendingCount = data && status === 'PENDING' ? data.total : null;
 
@@ -110,17 +128,17 @@ export default function VerificationPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold">Verification Queue</h1>
-          <p className="mt-1 text-sm text-slate-500">
+          <p className="mt-1 text-sm text-muted-foreground">
             {pendingCount !== null ? `${pendingCount} documents pending review` : 'Review driver documents'}
           </p>
         </div>
         <div className="flex gap-2">
           <div className="relative">
-            <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+            <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
             <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search driver…" className="w-56 pl-9" />
           </div>
           <select
-            className="h-10 rounded-md border border-slate-300 bg-white px-3 text-sm dark:border-slate-600 dark:bg-slate-800"
+            className="h-10 rounded-md border border-border bg-white px-3 text-sm dark:border-border dark:bg-card"
             value={status}
             onChange={(e) => { setStatus(e.target.value); setPage(1); }}
           >
@@ -133,9 +151,9 @@ export default function VerificationPage() {
       </div>
 
       {error ? (
-        <ErrorState title="Failed to load queue" onRetry={() => refetch()} className="rounded-lg border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-800" />
+        <ErrorState title="Failed to load queue" onRetry={() => refetch()} className="rounded-lg border border-border bg-white dark:border-border dark:bg-card" />
       ) : (
-        <div className="rounded-lg border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-800/40">
+        <div className="rounded-lg border border-border bg-white dark:border-border dark:bg-card/40">
           {isLoading ? (
             <TableSkeleton rows={6} cols={4} />
           ) : docs.length === 0 ? (
@@ -150,11 +168,11 @@ export default function VerificationPage() {
                   {docs.map((doc) => (
                     <TR key={doc.id} className="cursor-pointer" onClick={() => openViewer(doc)}>
                       <TD>
-                        <p className="font-medium">{doc.driver.user.fullName}</p>
-                        <p className="text-xs text-slate-400">{doc.driver.user.email}</p>
+                        <p className="font-medium">{docOwnerLabel(doc)}</p>
+                        {docOwnerEmail(doc) && <p className="text-xs text-muted-foreground">{docOwnerEmail(doc)}</p>}
                       </TD>
                       <TD>{docTypeLabel(doc.type)}</TD>
-                      <TD className="text-xs text-slate-500">{new Date(doc.createdAt).toLocaleString()}</TD>
+                      <TD className="text-xs text-muted-foreground">{new Date(doc.createdAt).toLocaleString()}</TD>
                       <TD><Badge variant={docStatusVariant(doc.status)}>{doc.status.replace(/_/g, ' ')}</Badge></TD>
                       <TD>
                         <Button size="sm" variant="outline" onClick={(e) => { e.stopPropagation(); openViewer(doc); }}>
@@ -175,18 +193,18 @@ export default function VerificationPage() {
       <Modal
         open={!!viewing}
         onClose={closeViewer}
-        title={viewing ? `${docTypeLabel(viewing.type)} — ${viewing.driver.user.fullName}` : ''}
+        title={viewing ? `${docTypeLabel(viewing.type)} — ${docOwnerLabel(viewing)}` : ''}
         className="max-w-2xl"
       >
         {viewing && (
           <div className="space-y-4">
             {/* Zoomable document preview */}
-            <div className="relative overflow-hidden rounded-lg border border-slate-200 bg-slate-100 dark:border-slate-700 dark:bg-slate-800" style={{ height: 320 }}>
+            <div className="relative overflow-hidden rounded-lg border border-border bg-muted dark:border-border dark:bg-card" style={{ height: 320 }}>
               <div className="absolute right-2 top-2 z-10 flex gap-1">
-                <button onClick={() => setZoom((z) => Math.max(0.5, z - 0.25))} className="rounded-md bg-white/90 p-1.5 shadow hover:bg-white dark:bg-slate-700/90" aria-label="Zoom out">
+                <button onClick={() => setZoom((z) => Math.max(0.5, z - 0.25))} className="rounded-md bg-white/90 p-1.5 shadow hover:bg-white dark:bg-elevated/90" aria-label="Zoom out">
                   <ZoomOut size={16} />
                 </button>
-                <button onClick={() => setZoom((z) => Math.min(3, z + 0.25))} className="rounded-md bg-white/90 p-1.5 shadow hover:bg-white dark:bg-slate-700/90" aria-label="Zoom in">
+                <button onClick={() => setZoom((z) => Math.min(3, z + 0.25))} className="rounded-md bg-white/90 p-1.5 shadow hover:bg-white dark:bg-elevated/90" aria-label="Zoom in">
                   <ZoomIn size={16} />
                 </button>
               </div>
@@ -199,7 +217,7 @@ export default function VerificationPage() {
                   className="max-h-full max-w-full object-contain"
                   onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }}
                 />
-                <a href={viewing.fileUrl} target="_blank" rel="noreferrer" className="absolute bottom-2 left-2 text-xs text-sky-600 underline dark:text-sky-400">
+                <a href={viewing.fileUrl} target="_blank" rel="noreferrer" className="absolute bottom-2 left-2 text-xs text-primary underline dark:text-primary">
                   Open original ↗
                 </a>
               </div>

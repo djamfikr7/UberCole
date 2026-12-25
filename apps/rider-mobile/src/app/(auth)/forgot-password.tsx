@@ -130,7 +130,7 @@ export default function ForgotPasswordScreen() {
                 <TextInput
                   className="bg-surface-input rounded-md px-lg py-md text-body text-text-primary border border-border"
                   placeholder="you@example.com or +1234567890"
-                  placeholderTextColor="#94A3B8"
+                  placeholderTextColor="#8C8294"
                   value={identifier}
                   onChangeText={(t) => { setIdentifier(t); if (error) setError(null); }}
                   autoCapitalize="none"
@@ -160,7 +160,7 @@ export default function ForgotPasswordScreen() {
                 <TextInput
                   className="bg-surface-input rounded-md px-lg py-md text-body text-text-primary border border-border tracking-widest"
                   placeholder="123456"
-                  placeholderTextColor="#94A3B8"
+                  placeholderTextColor="#8C8294"
                   value={code}
                   onChangeText={(t) => { setCode(t.replace(/\D/g, '').slice(0, 6)); if (error) setError(null); }}
                   keyboardType="number-pad"
@@ -172,7 +172,7 @@ export default function ForgotPasswordScreen() {
                 <TextInput
                   className="bg-surface-input rounded-md px-lg py-md text-body text-text-primary border border-border"
                   placeholder="At least 8 characters"
-                  placeholderTextColor="#94A3B8"
+                  placeholderTextColor="#8C8294"
                   value={password}
                   onChangeText={(t) => { setPassword(t); if (error) setError(null); }}
                   secureTextEntry
@@ -183,7 +183,7 @@ export default function ForgotPasswordScreen() {
                 <TextInput
                   className="bg-surface-input rounded-md px-lg py-md text-body text-text-primary border border-border"
                   placeholder="Repeat new password"
-                  placeholderTextColor="#94A3B8"
+                  placeholderTextColor="#8C8294"
                   value={confirm}
                   onChangeText={(t) => { setConfirm(t); if (error) setError(null); }}
                   secureTextEntry

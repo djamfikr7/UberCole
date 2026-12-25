@@ -8,7 +8,7 @@
 
 import { z } from 'zod';
 import { logger } from '../utils/logger.js';
-import { photonBreaker, osrmBreaker } from '../utils/circuit-breaker.js';
+import { photonBreaker, osrmBreaker, osrmFallbackBreaker } from '../utils/circuit-breaker.js';
 
 const PHOTON_URL = process.env.PHOTON_URL ?? 'http://localhost:2322';
 // Public Photon instance used as a dev fallback when the local Photon container
@@ -18,6 +18,9 @@ const OSRM_URL = process.env.OSRM_URL ?? 'http://localhost:5000';
 // Public OSRM demo used as a dev fallback when the local OSRM container is not running.
 // Set OSRM_FALLBACK_URL=none to disable the fallback.
 const OSRM_FALLBACK_URL = process.env.OSRM_FALLBACK_URL ?? 'https://router.project-osrm.org';
+// Nominatim (OSM) is used when both Photon instances are unreachable so address
+// search keeps working with Algeria-first results instead of returning empty hits.
+const NOMINATIM_URL = process.env.NOMINATIM_URL ?? 'https://nominatim.openstreetmap.org';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -59,6 +62,20 @@ export interface RouteResult {
   distanceKm?: number;
   /** Estimated duration in minutes (present when approximate). */
   durationMin?: number;
+}
+
+/** A single waypoint on a route (pickup, stop, or destination). */
+export interface LatLng {
+  lat: number;
+  lng: number;
+}
+
+/**
+ * Joins waypoints into an OSRM `route/v1/driving` coordinates string
+ * (`lng,lat;lng,lat;…`). Exported for unit testing.
+ */
+export function buildOsrmCoords(points: LatLng[]): string {
+  return points.map((p) => `${p.lng},${p.lat}`).join(';');
 }
 
 // ─── Schemas (for Zod parsing) ─────────────────────────────────────────────────
@@ -154,6 +171,55 @@ async function fetchPhotonFeatures(
 }
 
 /**
+ * Nominatim GeoJSON-compatible fallback for forward geocoding when Photon is
+ * down (e.g. outbound access to photon.komoot.io is blocked). Returns the same
+ * GeoFeature shape so callers need no changes.
+ */
+async function fetchNominatimFeatures(
+  query: string,
+  opts: { limit: number; lang: string; countrycode?: string },
+): Promise<z.infer<typeof photonResponseSchema>['features']> {
+  const p = new URLSearchParams({
+    q: query,
+    format: 'jsonv2',
+    addressdetails: '1',
+    limit: String(opts.limit),
+    'accept-language': opts.lang,
+  });
+  if (opts.countrycode) p.set('countrycodes', opts.countrycode);
+  const res = await fetch(`${NOMINATIM_URL}/search?${p}`, {
+    signal: AbortSignal.timeout(6_000),
+    headers: { 'User-Agent': 'UberCole/1.0 (local-first geocoding)' },
+  });
+  if (!res.ok) throw new MapsServiceError(`Nominatim returned ${res.status}`, 'photon', res.status);
+  const data: unknown = await res.json();
+  if (!Array.isArray(data)) throw new MapsServiceError('Nominatim response shape unexpected', 'photon');
+  return data.flatMap((item: unknown) => {
+    const row = item as {
+      lat?: string;
+      lon?: string;
+      name?: string;
+      address?: Record<string, string | undefined>;
+    };
+    const lat = Number(row.lat);
+    const lon = Number(row.lon);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) return [];
+    const addr = row.address ?? {};
+    return [{
+      geometry: { coordinates: [lon, lat] as [number, number] },
+      properties: {
+        name: row.name ?? addr.city ?? addr.town ?? addr.village ?? addr.state ?? query,
+        city: addr.city ?? addr.town ?? addr.village,
+        state: addr.state,
+        country: addr.country,
+        countrycode: addr.country_code?.toUpperCase(),
+        postcode: addr.postcode,
+      },
+    }];
+  });
+}
+
+/**
  * Forward geocode: free-text address → sorted list of GeoFeature hits.
  * Respects `limit` (default 5), `lang` (default 'en') and `countrycode`
  * (default: 'dz' — Algeria-first, per the market; falls back to a global
@@ -177,13 +243,21 @@ export async function forwardGeocode(
     const params = new URLSearchParams({ q: query, limit: String(limit), lang });
     if (layer) params.set('layer', layer);
     if (cc) params.set('countrycode', cc);
-    features = await fetchHits(params);
-    // Algeria-first: empty country-filtered result → retry without the filter
-    // so non-Algerian addresses still resolve.
-    if (features.length === 0 && cc) {
-      const globalParams = new URLSearchParams({ q: query, limit: String(limit), lang });
-      if (layer) globalParams.set('layer', layer);
-      features = await fetchHits(globalParams);
+    try {
+      features = await fetchHits(params);
+      // Algeria-first: empty country-filtered result → retry without the filter
+      // so non-Algerian addresses still resolve.
+      if (features.length === 0 && cc) {
+        const globalParams = new URLSearchParams({ q: query, limit: String(limit), lang });
+        if (layer) globalParams.set('layer', layer);
+        features = await fetchHits(globalParams);
+      }
+    } catch (photonErr) {
+      logger.warn({ err: photonErr, query }, 'Photon unavailable — trying Nominatim');
+      features = await fetchNominatimFeatures(query, { limit, lang, countrycode: cc });
+      if (features.length === 0 && cc) {
+        features = await fetchNominatimFeatures(query, { limit, lang });
+      }
     }
   } catch (err) {
     // Both Photon instances down (or circuit open) — degrade to an empty hit
@@ -263,19 +337,17 @@ export async function reverseGeocode(lat: number, lon: number): Promise<ReverseG
 // ─── Routing ──────────────────────────────────────────────────────────────────
 
 /**
- * Fetch a route from a specific OSRM base URL. Returns distance (m), duration (s),
- * and the encoded polyline geometry. Throws MapsServiceError on any failure.
+ * Fetch a route from a specific OSRM base URL given a pre-joined coordinates
+ * string. Returns distance (m), duration (s), and the encoded polyline
+ * geometry. Throws MapsServiceError on any failure.
  */
-async function fetchOsrmRoute(
-  baseUrl: string,
-  fromLat: number,
-  fromLon: number,
-  toLat: number,
-  toLon: number,
-): Promise<RouteResult> {
-  return osrmBreaker.exec(async () => {
+async function fetchOsrmRouteCoords(baseUrl: string, coords: string): Promise<RouteResult> {
+  // Per-upstream breaker: the local container being down must not open the
+  // circuit for the public fallback.
+  const breaker = baseUrl === OSRM_URL ? osrmBreaker : osrmFallbackBreaker;
+  return breaker.exec(async () => {
     const url =
-      `${baseUrl}/route/v1/driving/${fromLon},${fromLat};${toLon},${toLat}` +
+      `${baseUrl}/route/v1/driving/${coords}` +
       `?overview=simplified&geometries=polyline`;
 
     let data: unknown;
@@ -300,12 +372,40 @@ async function fetchOsrmRoute(
     }
 
     const route = parsed.data.routes[0];
+
+    // Guard against empty/degenerate routes (e.g. local OSRM with wrong map data
+    // returning distance=0, duration=0). Treat these as failures so the caller
+    // can fall through to the fallback OSRM instance.
+    if (route.distance <= 0 && route.duration <= 0) {
+      throw new MapsServiceError('OSRM returned empty route (distance=0, duration=0)', 'osrm');
+    }
+
     return {
       distanceMeters: route.distance,
       durationSeconds: route.duration,
       geometry: route.geometry,
     };
   });
+}
+
+/**
+ * Fetch a route between two points from a specific OSRM base URL.
+ * Thin wrapper over fetchOsrmRouteCoords (keeps existing call sites unchanged).
+ */
+async function fetchOsrmRoute(
+  baseUrl: string,
+  fromLat: number,
+  fromLon: number,
+  toLat: number,
+  toLon: number,
+): Promise<RouteResult> {
+  return fetchOsrmRouteCoords(
+    baseUrl,
+    buildOsrmCoords([
+      { lat: fromLat, lng: fromLon },
+      { lat: toLat, lng: toLon },
+    ]),
+  );
 }
 
 /**
@@ -345,13 +445,51 @@ export async function getRoute(
 }
 
 /**
+ * Get route through multiple waypoints (pickup→stops→destination) via OSRM
+ * (driving profile). Keeps the first geometry; fallback behavior is identical
+ * to the 2-point getRoute (public demo, then straight-line estimate once the
+ * breaker is open).
+ */
+export async function getRouteViaLatLngs(points: LatLng[]): Promise<RouteResult> {
+  const coords = buildOsrmCoords(points);
+  try {
+    return await fetchOsrmRouteCoords(OSRM_URL, coords);
+  } catch (primaryErr) {
+    if (OSRM_FALLBACK_URL.toLowerCase() === 'none') {
+      if (osrmBreaker.getState() === 'OPEN') return haversineRouteVia(points);
+      throw primaryErr;
+    }
+    try {
+      return await fetchOsrmRouteCoords(OSRM_FALLBACK_URL, coords);
+    } catch (fallbackErr) {
+      if (osrmBreaker.getState() === 'OPEN') return haversineRouteVia(points);
+      throw fallbackErr;
+    }
+  }
+}
+
+/**
  * Straight-line route estimate used when OSRM is unavailable and the circuit
  * breaker is open. Assumes ~25 km/h average urban driving speed for the
  * duration estimate; flagged `approximate: true` so clients can distinguish
  * it from a real drivable route (ResilienceAudit #7).
  */
 function haversineRoute(fromLat: number, fromLon: number, toLat: number, toLon: number): RouteResult {
-  const distanceKm = haversineDistance(fromLat, fromLon, toLat, toLon) / 1000;
+  return haversineRouteVia([
+    { lat: fromLat, lng: fromLon },
+    { lat: toLat, lng: toLon },
+  ]);
+}
+
+/**
+ * Multi-waypoint straight-line estimate: sums per-leg haversine distances.
+ * A 2-point chain is identical to haversineRoute.
+ */
+function haversineRouteVia(points: LatLng[]): RouteResult {
+  let distanceKm = 0;
+  for (let i = 1; i < points.length; i++) {
+    distanceKm += haversineDistance(points[i - 1].lat, points[i - 1].lng, points[i].lat, points[i].lng) / 1000;
+  }
   const durationMin = (distanceKm / 25) * 60;
   return {
     distanceMeters: Math.round(distanceKm * 1000),

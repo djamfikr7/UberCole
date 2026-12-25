@@ -6,21 +6,39 @@ import type { ReactNode } from 'react';
 import { I18nManager, View, Text } from 'react-native';
 import { I18nProvider } from '@ubercole/shared';
 import { ThemeProvider, useTheme } from '@ubercole/ui';
-import { initDriverSocket } from '../store/driver-store';
+import { initDriverSocket, loadPendingPayments, startOfferExpiryWatcher } from '../store/driver-store';
+import { useAuth } from '../lib/auth';
 import '../global.css';
 
 export default function RootLayout() {
   const [ready, setReady] = useState(false);
   const [qClient] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: 1, staleTime: 30_000 } } }));
+  const restore = useAuth((s) => s.restore);
 
   useEffect(() => {
-    // Restore token & connect socket (auth'd handshake) if a token exists.
-    // initDriverSocket attaches trip:offer / negotiation:offer / status listeners.
+    const stopExpiryWatcher = startOfferExpiryWatcher();
+    const pendingTimer = setInterval(() => {
+      if (useAuth.getState().user) void loadPendingPayments().catch(() => undefined);
+    }, 15_000);
+    let stopSocket: (() => void) | undefined;
+    // Restore the persisted session FIRST so the socket handshake carries a
+    // valid JWT (the backend rejects token-less connections). After restore,
+    // connect the socket only when a user is actually signed in.
     (async () => {
-      await initDriverSocket();
+      await restore();
+      const { user: u } = useAuth.getState();
+      if (u) {
+        stopSocket = await initDriverSocket();
+        void loadPendingPayments().catch(() => undefined);
+      }
       setReady(true);
     })();
-  }, []);
+    return () => {
+      stopExpiryWatcher();
+      clearInterval(pendingTimer);
+      stopSocket?.();
+    };
+  }, [restore]);
 
   if (!ready) {
     return (

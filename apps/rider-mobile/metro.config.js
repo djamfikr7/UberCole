@@ -33,6 +33,10 @@ config.cacheStores = [new FileStore({ root: path.join(projectRoot, '.metro-cache
 // single shared file (hash depends only on watchFolders). Per-app dirs.
 config.fileMapCacheDirectory = path.join(projectRoot, '.metro-file-map');
 
+// Cap bundler parallelism: the default worker count makes the release bundle
+// crash on this Windows machine (0xC0000409). Two workers is stable.
+config.maxWorkers = 2;
+
 // Cache version must differ per app: Metro's transform cache key does NOT
 // include the caller projectRoot, so the shared expo-router/_ctx.android.js
 // transform (which inlines EXPO_ROUTER_APP_ROOT) collides across workspaces.
@@ -44,6 +48,7 @@ config.resolver.nodeModulesPaths = [
 ];
 
 const mapsWebStub = path.resolve(monorepoRoot, 'packages/ui/src/react-native-maps-web-stub.tsx');
+const mapsNativeBridge = path.resolve(monorepoRoot, 'packages/ui/src/react-native-maps-native-bridge.tsx');
 
 // The monorepo root hoists react@19 (used by the Next.js web apps), but this
 // mobile app must use its own react@18. Without pinning, Metro resolves `react`
@@ -54,8 +59,12 @@ const resolveFromApp = (moduleName) => require.resolve(moduleName, { paths: [pro
 const { resolveRequest } = config.resolver;
 
 config.resolver.resolveRequest = (context, moduleName, platform) => {
-  if (platform === 'web' && moduleName === 'react-native-maps') {
-    return { type: 'sourceFile', filePath: mapsWebStub };
+  // ADR-0020 Phase B: redirect react-native-maps to our own implementations on
+  // ALL platforms.  Web uses the maplibre-gl-direct stub; native (android/ios)
+  // uses the WebView + MapLibre GL JS bridge (no Google Maps API key needed).
+  if (moduleName === 'react-native-maps') {
+    const target = platform === 'web' ? mapsWebStub : mapsNativeBridge;
+    return { type: 'sourceFile', filePath: target };
   }
   // Pin react / react-dom (and their subpaths) to the app's React 18 copies.
   if (

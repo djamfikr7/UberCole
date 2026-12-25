@@ -23,7 +23,13 @@
       "expo-secure-store",
       "expo-image-picker",
       "expo-notifications",
-      "expo-location"
+      [
+        "expo-location",
+        {
+          "isAndroidBackgroundLocationEnabled": true,
+          "isAndroidForegroundServiceEnabled": true
+        }
+      ]
     ]
   }
 }

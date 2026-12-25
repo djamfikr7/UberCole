@@ -92,12 +92,11 @@ export default function SupportScreen() {
     <ScrollView className="flex-1 bg-surface-background" contentContainerStyle={{ padding: 16, paddingTop: 56, paddingBottom: 40 }}>
       <Text className="text-heading1 text-text-primary mb-lg">Help &amp; Support</Text>
 
-      {/* {t('driver.quickHelp')} */}
       <View className="bg-surface-card rounded-xl p-lg mb-lg border border-border">
         <Text className="text-heading3 text-text-primary mb-md">{t('driver.quickHelp')}</Text>
         {FAQS.map((faq, i) => (
           <View key={faq} className={`flex-row items-center py-sm ${i < FAQS.length - 1 ? 'border-b border-border' : ''}`}>
-            <Ionicons name="help-circle-outline" size={16} color="#10B981" />
+            <Ionicons name="help-circle-outline" size={16} color="#0E9F7B" />
             <Text className="text-bodySmall text-brand-secondary ml-sm">{faq}</Text>
           </View>
         ))}
@@ -124,7 +123,7 @@ export default function SupportScreen() {
         <TextInput
           className="bg-surface-input rounded-lg px-md py-md text-body text-text-primary mb-md"
           placeholder="Brief description"
-          placeholderTextColor="#94A3B8"
+          placeholderTextColor="#8C8294"
           value={subject}
           onChangeText={setSubject}
         />
@@ -133,7 +132,7 @@ export default function SupportScreen() {
         <TextInput
           className="bg-surface-input rounded-lg px-md py-md text-body text-text-primary mb-md"
           placeholder="Describe your issue…"
-          placeholderTextColor="#94A3B8"
+          placeholderTextColor="#8C8294"
           value={description}
           onChangeText={setDescription}
           multiline

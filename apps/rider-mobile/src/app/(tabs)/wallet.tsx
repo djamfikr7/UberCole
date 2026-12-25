@@ -25,7 +25,8 @@ import {
 } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
-import { useI18n } from '@ubercole/shared';
+import { formatCurrency, useI18n } from '@ubercole/shared';
+import type { Locale } from '@ubercole/shared';
 import { apiRequest } from '../../lib/api-client';
 
 // ---------------------------------------------------------------------------
@@ -63,9 +64,9 @@ type Tab = (typeof TABS)[number];
 // Helpers
 // ---------------------------------------------------------------------------
 
-function fmtMoney(v: string | number | null | undefined): string {
+function fmtMoney(v: string | number | null | undefined, locale: Locale): string {
   const n = Number(v ?? 0);
-  return `$${(Number.isFinite(n) ? n : 0).toFixed(2)}`;
+  return formatCurrency(Number.isFinite(n) ? n : 0, locale);
 }
 
 /** Relative timestamp — "2h ago", "1d ago", "3d ago" (matches the template). */
@@ -122,9 +123,9 @@ function txLabel(type: string, description: string | null): string {
 }
 
 const STATUS_COLOR: Record<TopUp['status'], string> = {
-  PENDING: '#F59E0B',
-  CONFIRMED: '#10B981',
-  REJECTED: '#EF4444',
+  PENDING: '#FFB020',
+  CONFIRMED: '#0E9F7B',
+  REJECTED: '#FF5A6E',
 };
 
 // ---------------------------------------------------------------------------
@@ -132,7 +133,7 @@ const STATUS_COLOR: Record<TopUp['status'], string> = {
 // ---------------------------------------------------------------------------
 
 export default function WalletScreen() {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [wallet, setWallet] = useState<Wallet | null>(null);
   const [topUps, setTopUps] = useState<TopUp[]>([]);
   const [loading, setLoading] = useState(true);
@@ -216,14 +217,14 @@ export default function WalletScreen() {
     <ScrollView
       className="flex-1 bg-surface-background"
       contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 56, paddingBottom: 120 }}
-      refreshControl={<RefreshControl refreshing={loading} onRefresh={() => void load()} tintColor="#0EA5E9" />}
+      refreshControl={<RefreshControl refreshing={loading} onRefresh={() => void load()} tintColor="#FB2576" />}
     >
       <Text className="text-heading2 text-text-primary mb-md">{t('nav.wallet')}</Text>
 
       {/* Balance card */}
       <View className="bg-surface-card rounded-xl p-xl border border-border shadow-sm mb-md">
         <Text className="text-bodySmall text-text-tertiary mb-xs">{t('payment.balance')}</Text>
-        <Text className="text-display text-brand-primary font-bold">{fmtMoney(balance)}</Text>
+        <Text className="text-display text-brand-primary font-bold">{fmtMoney(balance, locale)}</Text>
 
         <TouchableOpacity
           className="bg-brand-secondary rounded-lg py-md items-center mt-lg"
@@ -255,7 +256,7 @@ export default function WalletScreen() {
               onChangeText={setAmount}
               keyboardType="numeric"
               placeholder="0.00"
-              placeholderTextColor="#94A3B8"
+              placeholderTextColor="#8C8294"
             />
             <Text className="text-caption text-text-secondary mb-xs">{t('wallet.ref')}</Text>
             <TextInput
@@ -263,7 +264,7 @@ export default function WalletScreen() {
               value={reference}
               onChangeText={setReference}
               placeholder="e.g. agent name"
-              placeholderTextColor="#94A3B8"
+              placeholderTextColor="#8C8294"
             />
             <TouchableOpacity
               className={`rounded-lg py-md items-center ${submitting ? 'bg-border' : 'bg-brand-primary'}`}
@@ -311,7 +312,7 @@ export default function WalletScreen() {
 
       {filtered.length === 0 ? (
         <View className="items-center py-xl">
-          <Ionicons name="receipt-outline" size={40} color="#94A3B8" />
+          <Ionicons name="receipt-outline" size={40} color="#8C8294" />
           <Text className="text-body text-text-tertiary mt-md">{t('wallet.noTx')}</Text>
         </View>
       ) : (
@@ -326,7 +327,7 @@ export default function WalletScreen() {
                 className="w-10 h-10 rounded-full items-center justify-center mr-md"
                 style={{ backgroundColor: charge ? '#FEE2E2' : '#D1FAE5' }}
               >
-                <Ionicons name={txIcon(tx.type)} size={18} color={charge ? '#EF4444' : '#10B981'} />
+                <Ionicons name={txIcon(tx.type)} size={18} color={charge ? '#FF5A6E' : '#0E9F7B'} />
               </View>
               <View className="flex-1 pr-sm">
                 <Text className="text-body text-text-primary" numberOfLines={1}>
@@ -336,7 +337,7 @@ export default function WalletScreen() {
               </View>
               <Text className={`text-body font-bold ${charge ? 'text-brand-danger' : 'text-brand-secondary'}`}>
                 {charge ? '-' : '+'}
-                {fmtMoney(tx.amount)}
+                {fmtMoney(tx.amount, locale)}
               </Text>
             </View>
           );
@@ -353,7 +354,7 @@ export default function WalletScreen() {
               className="flex-row items-center bg-surface-card rounded-lg p-md mb-sm border border-border"
             >
               <View className="flex-1 pr-sm">
-                <Text className="text-body text-text-primary">{fmtMoney(topUp.amount)}</Text>
+                <Text className="text-body text-text-primary">{fmtMoney(topUp.amount, locale)}</Text>
                 <Text className="text-caption text-text-tertiary mt-xs">
                   {topUp.reference ? `${topUp.reference} · ` : ''}
                   {fmtRel(topUp.createdAt)}

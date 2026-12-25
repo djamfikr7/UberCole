@@ -11,9 +11,9 @@
 
 import '../global.css';
 
-import { useEffect, useState } from 'react';
-import type { ReactNode } from 'react';
-import { ActivityIndicator, I18nManager, View } from 'react-native';
+import type { ComponentType, ReactNode } from 'react';
+import { Component, useEffect, useState } from 'react';
+import { ActivityIndicator, I18nManager, Text, View } from 'react-native';
 import { Slot, SplashScreen } from 'expo-router';
 import * as SystemUI from 'expo-status-bar';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -34,6 +34,34 @@ const queryClient = new QueryClient({
     },
   },
 });
+
+// Error boundary — catches render errors in descendants and shows a fallback
+// instead of a blank screen.
+class DiagBoundary extends Component<
+  { children: ReactNode },
+  { error: Error | null }
+> {
+  state: { error: Error | null } = { error: null };
+
+  static getDerivedStateFromError(error: Error): { error: Error | null } {
+    return { error };
+  }
+
+  componentDidCatch(error: Error, info: { componentStack?: string | null }): void {
+    console.error('[DiagBoundary] render error:', error, info.componentStack);
+  }
+
+  render(): ReactNode {
+    if (this.state.error) {
+      return (
+        <View style={{ flex: 1, padding: 20, justifyContent: 'center' }}>
+          <Text>Something went wrong: {String(this.state.error)}</Text>
+        </View>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 export default function RootLayout() {
   const [appReady, setAppReady] = useState(false);
@@ -73,13 +101,15 @@ export default function RootLayout() {
         }}
       >
         <QueryClientProvider client={queryClient}>
-          <ThemedRoot>
-            {onboarded === false ? (
-              <OnboardingFlow onComplete={() => setOnboarded(true)} />
-            ) : (
-              <Slot />
-            )}
-          </ThemedRoot>
+          <DiagBoundary>
+            <ThemedRoot>
+              {onboarded === false ? (
+                <OnboardingFlow onComplete={() => setOnboarded(true)} />
+              ) : (
+                <Slot />
+              )}
+            </ThemedRoot>
+          </DiagBoundary>
         </QueryClientProvider>
       </I18nProvider>
     </ThemeProvider>
@@ -94,9 +124,11 @@ export default function RootLayout() {
 function ThemedRoot({ children }: { children: ReactNode }) {
   const { isDark } = useTheme();
   return (
-    <View className={isDark ? 'dark flex-1' : 'flex-1'} style={{ flex: 1 }}>
-      <SystemUI.StatusBar style={isDark ? 'light' : 'dark'} />
-      {children}
+    <View style={{ flex: 1 }}>
+      <View className={isDark ? 'dark flex-1' : 'flex-1'} style={{ flex: 1 }}>
+        <SystemUI.StatusBar style={isDark ? 'light' : 'dark'} />
+        {children}
+      </View>
     </View>
   );
 }

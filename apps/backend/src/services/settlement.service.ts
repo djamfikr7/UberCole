@@ -18,8 +18,20 @@
  */
 
 import type { PrismaClient } from '@prisma/client';
+import { LedgerDirection, postWalletMovement } from './ledger.service.js';
 
 const round2 = (n: number): number => Math.round(n * 100) / 100;
+
+/**
+ * Pure helper: merchant net payout for a goods subtotal at a commission rate.
+ * Mirrors the settlement engine math below (commission then net, both round2):
+ *   commission = round2(subtotal × commissionRate)
+ *   net = round2(subtotal − commission)
+ */
+export function computeMerchantNet(subtotal: number, commissionRate: number): number {
+  const commission = round2(subtotal * commissionRate);
+  return round2(subtotal - commission);
+}
 
 /** Credit (or create) a user wallet inside a transaction, returning new balance. */
 export async function creditWalletTx(
@@ -34,7 +46,7 @@ export async function creditWalletTx(
   if (!wallet) wallet = await tx.wallet.create({ data: { userId, balance: 0 } });
   const newBalance = round2(Number(wallet.balance) + amount);
   await tx.wallet.update({ where: { id: wallet.id }, data: { balance: newBalance } });
-  await tx.walletTransaction.create({
+  const walletTx = await tx.walletTransaction.create({
     data: {
       walletId: wallet.id,
       type,
@@ -43,6 +55,17 @@ export async function creditWalletTx(
       description,
       ...(reference ? { reference } : {}),
     },
+  });
+  // Dual-write: mirror the wallet movement into the double-entry ledger.
+  await postWalletMovement(tx, {
+    walletTxId: walletTx.id,
+    userId,
+    amount: round2(amount),
+    type,
+    direction: LedgerDirection.CREDIT,
+    refType: reference ? 'Reference' : undefined,
+    refId: reference,
+    description,
   });
   return newBalance;
 }
@@ -85,20 +108,21 @@ export async function settleDelivery(
   const courierEarning = round2(fare);
   const codOwed = delivery.codAmount != null ? Number(delivery.codAmount) : 0;
 
-  // Atomic claim: only one settlement may win
-  const claimed = await prisma.delivery.updateMany({
-    where: { id: deliveryId, settledAt: null },
-    data: {
-      settledAt: new Date(),
-      merchantPayout,
-      courierEarning,
-      platformFee: commission,
-      ...(delivery.merchantOrderId ? {} : { codOwedToSender: codOwed || null }),
-    },
-  });
-  if (claimed.count === 0) return { settled: false, reason: 'ALREADY_SETTLED' };
+  // Atomic claim + credits: only one settlement may win, and no wallet can be
+  // credited unless the claim commits (and vice versa).
+  const settled = await prisma.$transaction(async (tx) => {
+    const claimed = await tx.delivery.updateMany({
+      where: { id: deliveryId, status: 'DELIVERED', settledAt: null },
+      data: {
+        settledAt: new Date(),
+        merchantPayout,
+        courierEarning,
+        platformFee: commission,
+        ...(delivery.merchantOrderId ? {} : { codOwedToSender: codOwed || null }),
+      },
+    });
+    if (claimed.count === 0) return false;
 
-  await prisma.$transaction(async (tx) => {
     // Merchant share (only for merchant orders)
     if (delivery.merchantOrderId && merchantOrder?.merchant?.userId) {
       await creditWalletTx(
@@ -109,9 +133,9 @@ export async function settleDelivery(
         `Order ${delivery.merchantOrderId.slice(-8)} payout (${round2(1 - commissionRate) * 100}% of goods)`,
         delivery.merchantOrderId,
       );
-      // Sync order lifecycle: CONFIRMED → DELIVERED
+      // Sync order lifecycle: CREATED/CONFIRMED/READY → DELIVERED
       await tx.merchantOrder.updateMany({
-        where: { id: delivery.merchantOrderId, status: { in: ['CREATED', 'CONFIRMED'] } },
+        where: { id: delivery.merchantOrderId, status: { in: ['CREATED', 'CONFIRMED', 'READY'] } },
         data: { status: 'DELIVERED' },
       });
     }
@@ -133,7 +157,9 @@ export async function settleDelivery(
         );
       }
     }
+    return true;
   });
+  if (!settled) return { settled: false, reason: 'ALREADY_SETTLED' };
 
   return { settled: true, merchantPayout, courierEarning, platformFee: commission, codOwedToSender: delivery.merchantOrderId ? undefined : codOwed };
 }

@@ -145,6 +145,34 @@ RBAC layer (permission tables) would be built fresh per AdminDashboardPatterns r
 13. ~~**ADR-0020 Phase A**~~ ✅ DONE — shared MapLibre web surface in `packages/ui`, both apps aliased; Phases B–D remain
 14. **ADR-0020 Phases B–D** — Valhalla + instructions, navigation/animations, self-hosted tiles/offline
 
+## 2. Follow-ups recorded 2026-09-10 (audit, no severity inflation)
+
+- **Saved places duality** — `/api/v1/places` (standalone table) vs `/users/me/saved-places`
+  (`riderProfile.savedPlaces` JSON). Both work; consolidate to one source of truth
+  before adding sharing/sync features. No data loss risk today.
+- **Dispatcher overlap** — `/dispatch/*` (12 endpoints) vs `/dispatcher/*` (3 endpoints)
+  cover assign/reassign with different guards. Both work; document one as canonical
+  or merge before extending ops tooling.
+- **Dispatch alert acks in-memory** (`acknowledgedAlerts` Set) — acks lost on restart.
+  Acceptable for ops display; persist (Redis/DB) if ack audit becomes required.
+- **Driver weekly availability** (`/drivers-ext/schedule`, Redis hash) is unintegrated
+  with scheduled-ride matching and invisible to admin/dispatcher. Wire or drop in V2.
+- **Recurrence / reschedule for SCHEDULED trips** — out of scope per spec; only cancel
+  exists today. Revisit if Reserve-style flows are requested.
+
+## 3. Consolidation follow-ups recorded 2026-12-14
+
+Multi-project harvest (`docs/integration/01-idea-inventory.md`) confirms the gaps above and adds sequencing in
+`docs/integration/03-implementation-backlog.md`. Closed as a side effect of that pass:
+
+- **Observability** — `x-request-id` + Prometheus `/metrics` (was: health-only). See `src/plugins/observability.ts`.
+- **Recency-weighted ratings** — stored `ratingAvg` is now the 90-day-half-life weighted value; raw average still returned.
+- **Session revoke API** — list/revoke endpoints exist; only the client UI remains.
+
+Still open (priority order): double-entry ledger (W2), immutable audit chain, trust score/flags/appeals,
+dispatch decision traces + persistent acks, provider approvals + delivery proof/tracking, OpenAPI contract
+diff, k6/chaos/security suites, per-city feature-flag consumption, Valhalla fallback.
+
 ## Related
 
 - [[Architecture]] · [[DecisionLog]] · [[Roadmap]] · [[TestingStrategy]] · [[MultiServiceUX]]

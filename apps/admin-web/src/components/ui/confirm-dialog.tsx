@@ -38,10 +38,10 @@ export function ConfirmDialog({
   return (
     <Modal open={open} onClose={onClose} title={title} className="max-w-sm">
       <div className="flex gap-3">
-        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-red-50 text-red-500 dark:bg-red-900/30 dark:text-red-400">
+        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-danger/5 text-danger dark:bg-danger/30 dark:text-danger">
           <AlertTriangle size={20} />
         </div>
-        <p className="text-sm text-slate-600 dark:text-slate-300">
+        <p className="text-sm text-muted-foreground dark:text-muted-foreground">
           {description ?? 'This action cannot be undone.'}
         </p>
       </div>

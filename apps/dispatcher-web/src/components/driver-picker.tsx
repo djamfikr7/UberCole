@@ -20,11 +20,13 @@ interface DriverPickerProps {
   pickupLng: number;
   vehicleType: string;
   mode: 'assign' | 'reassign';
+  /** Optional search radius in km; omitted lets backend default apply. */
+  radius?: number;
   onClose: () => void;
   onDone: () => void;
 }
 
-export function DriverPicker({ tripId, pickupLat, pickupLng, vehicleType, mode, onClose, onDone }: DriverPickerProps) {
+export function DriverPicker({ tripId, pickupLat, pickupLng, vehicleType, mode, radius, onClose, onDone }: DriverPickerProps) {
   const [drivers, setDrivers] = useState<DriverOption[]>([]);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState<string | null>(null);
@@ -34,8 +36,13 @@ export function DriverPicker({ tripId, pickupLat, pickupLng, vehicleType, mode, 
     setLoading(true);
     setError(null);
     try {
+      const params = new URLSearchParams({ lat: String(pickupLat), lng: String(pickupLng) });
+      // No hardcoded radius: let the backend default apply unless the caller
+      // supplies one from state/fare configuration.
+      if (radius !== undefined && Number.isFinite(radius)) params.set('radius', String(radius));
+      if (vehicleType) params.set('vehicleType', vehicleType);
       const res = await api.get<{ drivers: DriverOption[] }>(
-        `/api/v1/dispatcher/available-drivers?lat=${pickupLat}&lng=${pickupLng}&radius=20&vehicleType=${vehicleType}`,
+        `/api/v1/dispatcher/available-drivers?${params}`,
       );
       setDrivers(res.drivers ?? []);
     } catch (e: unknown) {
@@ -43,7 +50,7 @@ export function DriverPicker({ tripId, pickupLat, pickupLng, vehicleType, mode, 
     } finally {
       setLoading(false);
     }
-  }, [pickupLat, pickupLng, vehicleType]);
+  }, [pickupLat, pickupLng, vehicleType, radius]);
 
   useEffect(() => {
     fetchDrivers();
@@ -82,11 +89,11 @@ export function DriverPicker({ tripId, pickupLat, pickupLng, vehicleType, mode, 
         {loading && <p className="text-sm text-text-tertiary py-4 text-center">Searching nearby drivers…</p>}
 
         {error && (
-          <p className="text-xs text-red-400 bg-red-400/10 rounded px-2 py-1 mb-2">{error}</p>
+          <p className="text-xs text-danger bg-danger/10 rounded px-2 py-1 mb-2">{error}</p>
         )}
 
         {!loading && drivers.length === 0 && !error && (
-          <p className="text-sm text-text-tertiary py-4 text-center">No available drivers within 20 km</p>
+          <p className="text-sm text-text-tertiary py-4 text-center">No available drivers nearby</p>
         )}
 
         <ul className="space-y-2">
@@ -107,7 +114,7 @@ export function DriverPicker({ tripId, pickupLat, pickupLng, vehicleType, mode, 
               <button
                 onClick={() => handleAssign(d.id)}
                 disabled={submitting !== null}
-                className="ml-2 shrink-0 px-3 py-1.5 text-xs font-medium rounded-md bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white transition-colors"
+                className="ml-2 shrink-0 px-3 py-1.5 text-xs font-medium rounded-md bg-primary hover:bg-primary disabled:opacity-50 text-primary-foreground transition-colors"
               >
                 {submitting === d.id ? '…' : mode === 'assign' ? 'Assign' : 'Reassign'}
               </button>

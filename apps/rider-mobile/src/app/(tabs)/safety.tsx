@@ -3,8 +3,7 @@
  *
  * Emergency SOS + trip safety tools. Shows the active trip reference when a
  * trip is in progress. SOS dials the local emergency number; Share trip uses
- * the system share sheet; Emergency call dials the driver (on trip) or 911.
- * Trusted contacts is a placeholder (no backend support yet).
+ * the system share sheet; Emergency call dials the driver (on trip) or 17.
  */
 
 import { useState } from 'react';
@@ -13,13 +12,17 @@ import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useI18n } from '@ubercole/shared';
 import { apiRequest } from '../../lib/api-client';
+import { getCurrentPositionAsync } from '../../lib/use-current-location';
 import { useTripStore } from '../../store/trip-store';
 
-const EMERGENCY_NUMBER = '911';
+// Algeria emergency numbers (P02/P06): Police 17, Civil Protection 14,
+// Gendarmerie 1021, SAMU ambulance 115. 911 (US) is not reachable in Algeria.
+const EMERGENCY_NUMBER = '17';
 
 export default function SafetyScreen() {
   const router = useRouter();
   const currentTrip = useTripStore((s) => s.currentTrip);
+  // Live GPS fix on demand for SOS (F13) — never a stale pickup or cached pin.
   const { t } = useI18n();
   const [note, setNote] = useState<string | null>(null);
   const [sendingSos, setSendingSos] = useState(false);
@@ -30,25 +33,37 @@ export default function SafetyScreen() {
     : null;
 
   // In-app SOS: creates a backend SOSEvent (dispatcher/admin acknowledge it),
-  // then falls back to dialing the local emergency number (P02/P06).
+  // then always dials the local emergency number (P02/P06). Only the rider's
+  // live GPS fix is reported — a pickup pin from an earlier trip is never a
+  // valid emergency location.
   const onSos = async () => {
     if (sendingSos) return;
     setSendingSos(true);
-    const lat = currentTrip?.pickup?.latitude ?? 36.7538;
-    const lng = currentTrip?.pickup?.longitude ?? 3.0588;
-    const body: Record<string, unknown> = { lat, lng, type: 'SOS' };
-    if (currentTrip?.tripId) {
-      body.tripId = currentTrip.tripId;
-      body.note = 'SOS from safety screen';
+    try {
+      const fix = await getCurrentPositionAsync();
+      const lat = fix?.latitude;
+      const lng = fix?.longitude;
+      if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+        setNote('We could not access your location. Enable location services and try again, or call 17 now.');
+        return;
+      }
+      const body: Record<string, unknown> = { lat, lng, type: 'SOS' };
+      if (currentTrip?.tripId) {
+        body.tripId = currentTrip.tripId;
+        body.note = 'SOS from safety screen';
+      }
+      const res = await apiRequest('/sos', { method: 'POST', body });
+      if (res.ok) {
+        setNote(t('sos.sent'));
+      } else {
+        setNote(`SOS could not be sent (${res.error ?? 'offline'}). Call 17 now.`);
+      }
+    } catch {
+      setNote('SOS could not be sent. Check your connection and call 17 now.');
+    } finally {
+      setSendingSos(false);
+      void Linking.openURL(`tel:${EMERGENCY_NUMBER}`).catch(() => undefined);
     }
-    const res = await apiRequest('/sos', { method: 'POST', body });
-    setSendingSos(false);
-    if (res.ok) {
-      setNote(t('sos.sent'));
-    } else {
-      setNote(`${t('sos.sent')} (${res.error ?? 'offline'})`);
-    }
-    void Linking.openURL(`tel:${EMERGENCY_NUMBER}`).catch(() => undefined);
   };
 
   const onShareTrip = async () => {
@@ -71,7 +86,6 @@ export default function SafetyScreen() {
 
   const tools = [
     { icon: 'shield-checkmark-outline' as const, label: 'Share trip', sub: 'Send your live trip link', onPress: onShareTrip },
-    { icon: 'lock-closed-outline' as const, label: 'Trusted contacts', sub: 'Coming soon', onPress: () => setNote('Trusted contacts are coming soon') },
     { icon: 'call-outline' as const, label: 'Emergency call', sub: currentTrip?.driver?.phone ? 'Call your driver' : 'Call emergency services', onPress: onEmergencyCall },
     { icon: 'time-outline' as const, label: 'Call history', sub: 'In-app calls with drivers', onPress: () => router.push('/(tabs)/call-history') },
   ];
@@ -92,7 +106,7 @@ export default function SafetyScreen() {
       <View className="items-center py-2xl">
         <TouchableOpacity
           className="w-44 h-44 rounded-full items-center justify-center bg-brand-danger"
-          style={{ shadowColor: '#EF4444', shadowOpacity: 0.45, shadowRadius: 28, elevation: 8 }}
+          style={{ shadowColor: '#FF5A6E', shadowOpacity: 0.45, shadowRadius: 28, elevation: 8 }}
           activeOpacity={0.85}
           onPress={onSos}
         >
@@ -115,13 +129,13 @@ export default function SafetyScreen() {
             onPress={t.onPress}
           >
             <View className="w-10 h-10 rounded-full items-center justify-center mr-md bg-surface-input">
-              <Ionicons name={t.icon} size={20} color="#0EA5E9" />
+              <Ionicons name={t.icon} size={20} color="#FB2576" />
             </View>
             <View className="flex-1 pr-sm">
               <Text className="text-body text-text-primary">{t.label}</Text>
               <Text className="text-caption text-text-tertiary mt-xs">{t.sub}</Text>
             </View>
-            <Ionicons name="chevron-forward" size={18} color="#94A3B8" />
+            <Ionicons name="chevron-forward" size={18} color="#8C8294" />
           </TouchableOpacity>
         ))}
       </View>

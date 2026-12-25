@@ -11,6 +11,46 @@ import type { PrismaClient, Payment, Trip } from '@prisma/client';
 
 // ─── Mock Prisma ─────────────────────────────────────────────
 
+/**
+ * Minimal in-memory ledger mock: enough for postWalletMovement to run inside
+ * the mocked transactions (wallet/account upserts, optimistic update, entry
+ * creation). Accounts start funded so debit postings do not overdraw.
+ */
+function createLedgerMock() {
+  const accounts = new Map<string, { id: string; kind: string; balance: string; version: number }>();
+  let txnSeq = 0;
+
+  return {
+    ledgerWallet: {
+      upsert: vi.fn(async ({ create }: any) => ({ id: `lw-${create.ownerType}-${create.ownerId}` })),
+    },
+    ledgerAccount: {
+      upsert: vi.fn(async ({ create }: any) => {
+        const id = `la-${create.walletId}-${create.kind}`;
+        if (!accounts.has(id)) accounts.set(id, { id, kind: create.kind, balance: '1000.00', version: 0 });
+        return accounts.get(id);
+      }),
+      findMany: vi.fn(async ({ where }: any) =>
+        where.id.in.map((id: string) => accounts.get(id)).filter(Boolean),
+      ),
+      updateMany: vi.fn(async ({ where, data }: any) => {
+        const account = accounts.get(where.id);
+        if (!account || account.version !== where.version) return { count: 0 };
+        account.balance = data.balance;
+        account.version = data.version;
+        return { count: 1 };
+      }),
+    },
+    ledgerTxn: {
+      findUnique: vi.fn(async () => null),
+      create: vi.fn(async ({ data }: any) => ({ id: `lt-${++txnSeq}`, ...data })),
+    },
+    ledgerEntry: {
+      createMany: vi.fn(async () => ({ count: 1 })),
+    },
+  };
+}
+
 function createMockPrisma(overrides: {
   trip?: Partial<Trip> | null;
   payment?: Partial<Payment> | null;
@@ -63,8 +103,10 @@ function createMockPrisma(overrides: {
   } as unknown as Trip;
 
   const existingPayments = new Map<string, Payment>();
+  const ledger = createLedgerMock();
 
   return {
+    ...ledger,
     trip: {
       findUnique: vi.fn().mockResolvedValue(
         overrides.trip === null ? null : { ...defaultTrip, ...overrides.trip }
@@ -111,11 +153,25 @@ function createMockPrisma(overrides: {
     },
     $transaction: vi.fn().mockImplementation(async (fn: any) => {
       // For simple mock, just call the function with the same prisma-like object
+      const txWallet = {
+        findUnique: vi.fn().mockResolvedValue(overrides.wallet ?? null),
+        findUniqueOrThrow: vi.fn().mockResolvedValue(overrides.wallet ?? { id: 'w', balance: 0 }),
+        create: vi.fn().mockResolvedValue({ id: 'w', balance: 0 }),
+        update: vi.fn().mockResolvedValue({}),
+        updateMany: vi.fn().mockResolvedValue({ count: 0 }),
+      };
       return fn({
-        wallet: { findUnique: vi.fn().mockResolvedValue(overrides.wallet ?? null), create: vi.fn().mockResolvedValue({ id: 'w', balance: 0 }), update: vi.fn().mockResolvedValue({}) },
-        walletTransaction: { create: vi.fn().mockResolvedValue({}) },
+        ...ledger,
+        wallet: txWallet,
+        walletTransaction: { create: vi.fn().mockImplementation(async ({ data }: any) => ({ id: `wt-${Math.random().toString(36).slice(2)}`, ...data })) },
         driverProfile: { findUnique: vi.fn().mockResolvedValue({ id: 'driver-1', userId: 'driver-user-1' }), update: vi.fn().mockResolvedValue({}) },
-        payment: { update: vi.fn().mockResolvedValue({}) },
+        payment: {
+          findUnique: vi.fn().mockResolvedValue(overrides.payment ?? null),
+          create: vi.fn().mockImplementation(async ({ data }: any) => ({ id: 'payment-1', ...data })),
+          update: vi.fn().mockResolvedValue({}),
+          updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+          upsert: vi.fn().mockImplementation((args: { where: { tripId: string }; create: Payment; update: Partial<Payment> }) => ({ ...(args.create ?? {}), ...(args.update ?? {}) })),
+        },
         trip: { update: vi.fn().mockResolvedValue({}) },
       });
     }),

@@ -1,0 +1,870 @@
+openapi: 3.1.0
+info:
+  title: Yassir Platform API (Reconstructed)
+  version: 1.0.0
+  description: |
+    Normalized reconstruction of the Yassir platform contract, derived from public behaviour
+    (OTP auth, wallet-paid travel, role-specific clients, market-scoped pricing). This is NOT
+    a copy of any private specification. See docs/05-domain-model-and-apis.md.
+  contact:
+    name: Research reconstruction
+    url: https://github.com/morluto/rea
+  license:
+    name: MIT (documentation only)
+servers:
+  - url: https://api.yassir.example/v1
+    description: Illustrative host. Observed production hosts include api.travel.yassir.com.
+security:
+  - bearerAuth: []
+tags:
+  - name: auth
+  - name: rider
+  - name: driver
+  - name: wallet
+  - name: commerce
+  - name: travel
+  - name: business
+  - name: platform
+
+paths:
+  /auth/otp/request:
+    post:
+      tags: [auth]
+      summary: Request a one-time code
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [phone, market_id]
+              properties:
+                phone: { type: string, example: "+213555000000" }
+                market_id: { type: string, example: dz-algiers }
+                locale: { type: string, example: ar-DZ }
+                channel: { type: string, enum: [sms, whatsapp], default: sms }
+      responses:
+        "202":
+          description: Challenge created
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [challenge_id, expires_in, retry_after]
+                properties:
+                  challenge_id: { type: string }
+                  expires_in: { type: integer, example: 60 }
+                  retry_after: { type: integer, example: 30 }
+                  channel: { type: string }
+        "429":
+          $ref: '#/components/responses/TooManyRequests'
+
+  /auth/otp/verify:
+    post:
+      tags: [auth]
+      summary: Exchange an OTP for tokens
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [challenge_id, code]
+              properties:
+                challenge_id: { type: string }
+                code: { type: string, minLength: 6, maxLength: 6 }
+                device: { type: string, description: Attested device identifier }
+      responses:
+        "200":
+          description: Authenticated
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [access_token, refresh_token, user]
+                properties:
+                  access_token: { type: string }
+                  refresh_token: { type: string }
+                  expires_in: { type: integer, example: 900 }
+                  user: { $ref: '#/components/schemas/User' }
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+
+  /auth/refresh:
+    post:
+      tags: [auth]
+      summary: Rotate a refresh token
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [refresh_token]
+              properties:
+                refresh_token: { type: string }
+      responses:
+        "200":
+          description: Rotated pair
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  access_token: { type: string }
+                  refresh_token: { type: string }
+                  expires_in: { type: integer }
+
+  /me:
+    get:
+      tags: [auth]
+      summary: Current profile, roles and market
+      responses:
+        "200":
+          description: Profile
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/User' }
+
+  /rides/quotes:
+    post:
+      tags: [rider]
+      summary: Price a ride and estimate pickup
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/QuoteRequest' }
+      responses:
+        "200":
+          description: Quote
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Quote' }
+        "409":
+          description: No supply in area
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+
+  /rides:
+    post:
+      tags: [rider]
+      summary: Create a ride from a quote
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [quote_id]
+              properties:
+                quote_id: { type: string }
+                payment_method: { type: string, enum: [cash, wallet, card] }
+                notes: { type: string, maxLength: 280 }
+      responses:
+        "201":
+          description: Ride created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Ride' }
+    get:
+      tags: [rider]
+      summary: Ride history
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        "200":
+          description: Page of rides
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/Ride' }
+                  next_cursor: { type: string, nullable: true }
+
+  /rides/{rideId}:
+    get:
+      tags: [rider]
+      summary: Ride state, driver, ETA and fare
+      parameters:
+        - $ref: '#/components/parameters/RideId'
+      responses:
+        "200":
+          description: Ride
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Ride' }
+        "404":
+          $ref: '#/components/responses/NotFound'
+
+  /rides/{rideId}/cancel:
+    post:
+      tags: [rider]
+      summary: Cancel with a reason code
+      parameters:
+        - $ref: '#/components/parameters/RideId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason_code]
+              properties:
+                reason_code:
+                  type: string
+                  enum: [changed_plans, driver_too_far, wait_too_long, price_too_high, other]
+                note: { type: string, maxLength: 280 }
+      responses:
+        "200":
+          description: Cancellation outcome
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ride: { $ref: '#/components/schemas/Ride' }
+                  fee: { $ref: '#/components/schemas/Money' }
+
+  /driver/availability:
+    post:
+      tags: [driver]
+      summary: Go online or offline
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [online]
+              properties:
+                online: { type: boolean }
+                location: { $ref: '#/components/schemas/Point' }
+      responses:
+        "200":
+          description: Availability state
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  online: { type: boolean }
+                  vehicle_class: { type: string }
+
+  /driver/offers/{offerId}/accept:
+    post:
+      tags: [driver]
+      summary: Accept an offer (single winner)
+      parameters:
+        - name: offerId
+          in: path
+          required: true
+          schema: { type: string }
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        "200":
+          description: Accepted
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Ride' }
+        "409":
+          description: Offer expired or already taken
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+
+  /wallet:
+    get:
+      tags: [wallet]
+      summary: Balance, limits and tier
+      responses:
+        "200":
+          description: Wallet
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Wallet' }
+
+  /wallet/topups:
+    post:
+      tags: [wallet]
+      summary: Create a top-up intent
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [amount, method]
+              properties:
+                amount: { $ref: '#/components/schemas/Money' }
+                method: { type: string, enum: [card, agent] }
+      responses:
+        "201":
+          description: Intent created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  topup_id: { type: string }
+                  status: { type: string, enum: [pending, paid, failed] }
+                  redirect_url: { type: string, nullable: true }
+
+  /wallet/transfers:
+    post:
+      tags: [wallet]
+      summary: Transfer to another phone number
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [to_phone, amount]
+              properties:
+                to_phone: { type: string }
+                amount: { $ref: '#/components/schemas/Money' }
+                note: { type: string, maxLength: 140 }
+      responses:
+        "201":
+          description: Transfer posted
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Transaction' }
+        "403":
+          description: Step-up required
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+
+  /stores:
+    get:
+      tags: [commerce]
+      summary: Nearby stores for a vertical
+      parameters:
+        - name: lat
+          in: query
+          required: true
+          schema: { type: number, format: double }
+        - name: lng
+          in: query
+          required: true
+          schema: { type: number, format: double }
+        - name: vertical
+          in: query
+          schema: { type: string, enum: [food, market, pharmacy] }
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        "200":
+          description: Stores
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/Store' }
+
+  /orders:
+    post:
+      tags: [commerce]
+      summary: Place an order
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [store_id, lines, payment_method]
+              properties:
+                store_id: { type: string }
+                payment_method: { type: string, enum: [cash, wallet, card] }
+                lines:
+                  type: array
+                  items:
+                    type: object
+                    required: [item_id, quantity]
+                    properties:
+                      item_id: { type: string }
+                      quantity: { type: integer, minimum: 1 }
+                      notes: { type: string }
+      responses:
+        "201":
+          description: Order
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Order' }
+        "409":
+          description: Item unavailable
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+
+  /orders/{orderId}:
+    get:
+      tags: [commerce]
+      summary: Order status and substitutions
+      parameters:
+        - name: orderId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Order
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Order' }
+
+  /travel/flights/search:
+    post:
+      tags: [travel]
+      summary: Search flight offers
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [origin, destination, departure_date, passengers]
+              properties:
+                origin: { type: string, example: ALG }
+                destination: { type: string, example: CDG }
+                departure_date: { type: string, format: date }
+                return_date: { type: string, format: date, nullable: true }
+                passengers:
+                  type: object
+                  properties:
+                    adults: { type: integer, minimum: 1 }
+                    children: { type: integer, minimum: 0 }
+                    infants: { type: integer, minimum: 0 }
+                cabin: { type: string, enum: [economy, premium, business] }
+                currency: { type: string, example: DZD }
+      responses:
+        "200":
+          description: Offers
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  offers:
+                    type: array
+                    items: { $ref: '#/components/schemas/TravelOffer' }
+
+  /travel/flights/orders:
+    post:
+      tags: [travel]
+      summary: Book a selected offer
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [offer_id, passengers, payment_method]
+              properties:
+                offer_id: { type: string }
+                passengers:
+                  type: array
+                  items:
+                    type: object
+                    required: [first_name, last_name, document_number]
+                    properties:
+                      first_name: { type: string }
+                      last_name: { type: string }
+                      document_number: { type: string }
+                      loyalty_program: { type: string, nullable: true }
+                payment_method: { type: string, enum: [wallet, card] }
+      responses:
+        "201":
+          description: Booking created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  order_id: { type: string }
+                  state: { type: string, enum: [payment_pending, supplier_pending, ticketed, failed_refunded, manual_review] }
+                  pnr: { type: string, nullable: true }
+                  tickets:
+                    type: array
+                    items: { type: string }
+
+  /orgs/{orgId}/policies:
+    get:
+      tags: [business]
+      summary: Read the travel and ride policy
+      parameters:
+        - name: orgId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Policy
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OrgPolicy' }
+    put:
+      tags: [business]
+      summary: Replace the policy
+      parameters:
+        - name: orgId
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/OrgPolicy' }
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OrgPolicy' }
+
+  /platform/health:
+    get:
+      tags: [platform]
+      summary: Public status
+      security: []
+      responses:
+        "200":
+          description: Component status
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, enum: [ok, degraded, outage] }
+                  components:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        name: { type: string }
+                        status: { type: string }
+                        latency_ms: { type: integer }
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      schema: { type: string, maxLength: 64 }
+      description: Required for money-moving and work-creating POSTs.
+    Cursor:
+      name: cursor
+      in: query
+      schema: { type: string }
+    Limit:
+      name: limit
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+    RideId:
+      name: rideId
+      in: path
+      required: true
+      schema: { type: string }
+
+  responses:
+    Unauthorized:
+      description: Missing or invalid credentials
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    NotFound:
+      description: Resource not found
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    TooManyRequests:
+      description: Rate limited
+      headers:
+        Retry-After:
+          schema: { type: integer }
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+
+  schemas:
+    Money:
+      type: object
+      required: [amount, currency]
+      properties:
+        amount:
+          type: integer
+          description: Minor units. 185000 = 1,850.00 DZD.
+          example: 185000
+        currency: { type: string, example: DZD }
+
+    Point:
+      type: object
+      required: [lat, lng]
+      properties:
+        lat: { type: number, format: double }
+        lng: { type: number, format: double }
+        label: { type: string }
+        place_id: { type: string }
+
+    Problem:
+      type: object
+      required: [type, title, status, code]
+      properties:
+        type: { type: string, format: uri }
+        title: { type: string }
+        status: { type: integer }
+        code: { type: string, example: QUOTE_EXPIRED }
+        detail: { type: string }
+        instance: { type: string }
+        retryable: { type: boolean }
+        trace_id: { type: string }
+
+    User:
+      type: object
+      properties:
+        id: { type: string }
+        phone: { type: string }
+        first_name: { type: string }
+        locale: { type: string }
+        market_id: { type: string }
+        roles:
+          type: array
+          items: { type: string }
+        wallet_tier: { type: string }
+        kyc_tier: { type: string }
+
+    QuoteRequest:
+      type: object
+      required: [market_id, origin, destination, tier]
+      properties:
+        market_id: { type: string }
+        origin: { $ref: '#/components/schemas/Point' }
+        destination: { $ref: '#/components/schemas/Point' }
+        tier: { type: string, example: classic }
+        payment_method: { type: string, enum: [cash, wallet, card] }
+        scheduled_at: { type: string, format: date-time, nullable: true }
+
+    FareLine:
+      type: object
+      properties:
+        code: { type: string }
+        label: { type: string }
+        amount: { type: integer }
+
+    Quote:
+      type: object
+      required: [quote_id, expires_at, tier, fare]
+      properties:
+        quote_id: { type: string }
+        expires_at: { type: string, format: date-time }
+        tier: { type: string }
+        eta_pickup_s: { type: integer }
+        trip_duration_s: { type: integer }
+        distance_m: { type: integer }
+        fare:
+          type: object
+          properties:
+            total: { $ref: '#/components/schemas/Money' }
+            breakdown:
+              type: array
+              items: { $ref: '#/components/schemas/FareLine' }
+            surge_multiplier: { type: number, example: 1.0 }
+        cancellation_policy:
+          type: object
+          properties:
+            free_until_s: { type: integer }
+            fee_after: { $ref: '#/components/schemas/Money' }
+        supply_note:
+          type: string
+          enum: [normal, high_demand, low_supply]
+
+    Vehicle:
+      type: object
+      properties:
+        make: { type: string }
+        model: { type: string }
+        color: { type: string }
+        plate: { type: string }
+        class: { type: string }
+
+    Driver:
+      type: object
+      properties:
+        id: { type: string }
+        first_name: { type: string }
+        rating: { type: number }
+        trips_completed: { type: integer }
+        photo_url: { type: string }
+        vehicle: { $ref: '#/components/schemas/Vehicle' }
+        verified:
+          type: object
+          properties:
+            identity: { type: boolean }
+            vehicle: { type: boolean }
+            insurance: { type: boolean }
+
+    Ride:
+      type: object
+      required: [id, status, fare]
+      properties:
+        id: { type: string }
+        status:
+          type: string
+          enum: [requested, searching, assigned, driver_arriving, arrived, in_progress, completed, cancelled, expired, failed]
+        tier: { type: string }
+        driver: { $ref: '#/components/schemas/Driver' }
+        eta:
+          type: object
+          properties:
+            pickup_s: { type: integer }
+            destination_s: { type: integer }
+        fare:
+          type: object
+          properties:
+            estimated: { $ref: '#/components/schemas/Money' }
+            final: { $ref: '#/components/schemas/Money' }
+        safety:
+          type: object
+          properties:
+            share_url: { type: string }
+            sos_enabled: { type: boolean }
+        timeline:
+          type: array
+          items:
+            type: object
+            properties:
+              at: { type: string, format: date-time }
+              event: { type: string }
+
+    Wallet:
+      type: object
+      properties:
+        wallet_id: { type: string }
+        balance: { $ref: '#/components/schemas/Money' }
+        available: { $ref: '#/components/schemas/Money' }
+        tier: { type: string }
+        limits:
+          type: object
+          properties:
+            daily_debit: { $ref: '#/components/schemas/Money' }
+            monthly_debit: { $ref: '#/components/schemas/Money' }
+
+    Transaction:
+      type: object
+      properties:
+        id: { type: string }
+        type: { type: string }
+        status: { type: string, enum: [pending, posted, reversed] }
+        amount: { $ref: '#/components/schemas/Money' }
+        balance_after: { $ref: '#/components/schemas/Money' }
+        reference:
+          type: object
+          properties:
+            type: { type: string }
+            id: { type: string }
+        created_at: { type: string, format: date-time }
+
+    Store:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        vertical: { type: string }
+        rating: { type: number }
+        eta_minutes: { type: integer }
+        delivery_fee: { $ref: '#/components/schemas/Money' }
+        is_open: { type: boolean }
+        distance_m: { type: integer }
+
+    Order:
+      type: object
+      properties:
+        id: { type: string }
+        store_id: { type: string }
+        state:
+          type: string
+          enum: [placed, merchant_pending, accepted, preparing, ready, courier_assigned, picked_up, delivered, cancelled, rejected, failed, disputed]
+        lines:
+          type: array
+          items:
+            type: object
+            properties:
+              item_id: { type: string }
+              name: { type: string }
+              quantity: { type: integer }
+              unit_price: { $ref: '#/components/schemas/Money' }
+              substituted_with: { type: string, nullable: true }
+        total: { $ref: '#/components/schemas/Money' }
+        eta_minutes: { type: integer }
+
+    TravelOffer:
+      type: object
+      properties:
+        offer_id: { type: string }
+        carrier: { type: string }
+        flight_number: { type: string }
+        departure_at: { type: string, format: date-time }
+        arrival_at: { type: string, format: date-time }
+        cabin: { type: string }
+        baggage:
+          type: object
+          properties:
+            cabin_kg: { type: integer }
+            checked_kg: { type: integer }
+        price: { $ref: '#/components/schemas/Money' }
+        refundable: { type: boolean }
+
+    OrgPolicy:
+      type: object
+      properties:
+        org_id: { type: string }
+        allowed_tiers:
+          type: array
+          items: { type: string }
+        monthly_cap: { $ref: '#/components/schemas/Money' }
+        time_window:
+          type: object
+          properties:
+            start: { type: string, example: "06:00" }
+            end: { type: string, example: "23:00" }
+        require_approval_above: { $ref: '#/components/schemas/Money' }
+        cost_centers:
+          type: array
+          items: { type: string }

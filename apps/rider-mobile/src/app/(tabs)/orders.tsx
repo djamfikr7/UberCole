@@ -23,12 +23,13 @@ interface Order {
   merchant?: { id: string; name: string; kind?: string } | null;
 }
 
-const STATUSES = ['ALL', 'CREATED', 'CONFIRMED', 'DELIVERED', 'CANCELLED'];
+const STATUSES = ['ALL', 'CREATED', 'CONFIRMED', 'READY', 'DELIVERED', 'CANCELLED'];
 const STATUS_COLORS: Record<string, string> = {
-  CREATED: '#F59E0B',
-  CONFIRMED: '#0EA5E9',
-  DELIVERED: '#10B981',
-  CANCELLED: '#EF4444',
+  CREATED: '#FFB020',
+  CONFIRMED: '#FB2576',
+  READY: '#770653',
+  DELIVERED: '#0E9F7B',
+  CANCELLED: '#FF5A6E',
 };
 
 export default function OrdersScreen() {
@@ -52,7 +53,7 @@ export default function OrdersScreen() {
     <ScrollView
       className="flex-1 bg-surface-background"
       contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 56, paddingBottom: 40 }}
-      refreshControl={<RefreshControl refreshing={ordersQuery.isFetching} onRefresh={() => void ordersQuery.refetch()} tintColor="#0EA5E9" />}
+      refreshControl={<RefreshControl refreshing={ordersQuery.isFetching} onRefresh={() => void ordersQuery.refetch()} tintColor="#FB2576" />}
     >
       <Text className="text-heading2 text-text-primary mb-md">{t('nav.orders')}</Text>
 
@@ -79,19 +80,19 @@ export default function OrdersScreen() {
         onPress={() => router.push('/(tabs)/trip-history')}
       >
         <View className="w-9 h-9 rounded-full bg-brand-primary/10 items-center justify-center mr-md">
-          <Ionicons name="car" size={18} color="#0EA5E9" />
+          <Ionicons name="car" size={18} color="#FB2576" />
         </View>
         <Text className="flex-1 text-body text-text-primary">{t('nav.trips')}</Text>
-        <Ionicons name="chevron-forward" size={16} color="#94A3B8" />
+        <Ionicons name="chevron-forward" size={16} color="#8C8294" />
       </TouchableOpacity>
 
       {/* Orders feed */}
       {ordersQuery.isLoading ? (
-        <ActivityIndicator className="mt-xl" color="#0EA5E9" />
+        <ActivityIndicator className="mt-xl" color="#FB2576" />
       ) : orders.length === 0 ? (
         <Text className="text-bodySmall text-text-tertiary text-center mt-xl">{t('notif.empty')}</Text>
       ) : (
-        orders.map((o) => (
+        orders.map((o: Order) => (
           <TouchableOpacity
             key={o.id}
             className="bg-surface-card rounded-xl border border-border p-md mb-sm"
@@ -100,14 +101,14 @@ export default function OrdersScreen() {
             <View className="flex-row items-center justify-between mb-xs">
               <View className="flex-row items-center flex-1">
                 <View className="w-8 h-8 rounded-full bg-brand-secondary/15 items-center justify-center mr-sm">
-                  <Ionicons name={o.merchant?.kind === 'GROCERY' ? 'basket' : 'restaurant'} size={14} color="#10B981" />
+                  <Ionicons name={o.merchant?.kind === 'GROCERY' ? 'basket' : 'restaurant'} size={14} color="#0E9F7B" />
                 </View>
                 <Text className="text-body text-text-primary flex-1" numberOfLines={1}>
                   {o.merchant?.name ?? t('food.title')}
                 </Text>
               </View>
               <Text className="text-caption font-semibold" style={{ color: STATUS_COLORS[o.status] ?? '#64748B' }}>
-                {t(`order.status.${o.status}`)}
+                {t(`order.status.${o.status}`, o.status)}
               </Text>
             </View>
             <View className="flex-row justify-between items-center mt-xs">

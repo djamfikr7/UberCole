@@ -29,9 +29,25 @@ realtime.ubercole.com {
 	reverse_proxy @websocket backend:3002
 }
 
-# --- Admin Dashboard ---
+# --- Admin Dashboard (private: VPN only) ---
 admin.ubercole.com {
-	reverse_proxy admin-web:3000
+	# The console answers only inside the WireGuard VPN (10.8.0.0/24) or from
+	# the compose network (172.16.0.0/12). The open internet gets 403, so a
+	# leaked password is not enough to reach the admin surface.
+	@private remote_ip 10.8.0.0/24 172.16.0.0/12 127.0.0.1 ::1
+	handle @private {
+		# Same-origin API / Socket.IO proxy when NEXT_PUBLIC_API_URL is empty.
+		handle_path /api/* {
+			reverse_proxy backend:3001
+		}
+		handle_path /socket.io/* {
+			reverse_proxy backend:3002
+		}
+		reverse_proxy admin-web:3000
+	}
+	handle {
+		respond "Private console - connect to the UberCole VPN first." 403
+	}
 
 	header {
 		X-Content-Type-Options nosniff
@@ -40,13 +56,34 @@ admin.ubercole.com {
 	}
 }
 
-# --- Dispatcher Dashboard ---
+# --- Dispatcher Dashboard (private: VPN only) ---
 dispatch.ubercole.com {
-	reverse_proxy dispatcher-web:3003
+	@private remote_ip 10.8.0.0/24 172.16.0.0/12 127.0.0.1 ::1
+	handle @private {
+		# Same-origin API / Socket.IO proxy when NEXT_PUBLIC_API_URL is empty.
+		handle_path /api/* {
+			reverse_proxy backend:3001
+		}
+		handle_path /socket.io/* {
+			reverse_proxy backend:3002
+		}
+		reverse_proxy dispatcher-web:3003
+	}
+	handle {
+		respond "Private console - connect to the UberCole VPN first." 403
+	}
 
 	header {
 		X-Content-Type-Options nosniff
 		X-Frame-Options SAMEORIGIN
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
 	}
+}
+
+# --- Private VPN entry point (WireGuard inside TLS, port 443) ---
+# Used from networks that block WireGuard's UDP, e.g. many Chinese ISPs and
+# hotel/corporate Wi-Fi: the session looks like ordinary HTTPS to this domain.
+# Requires `--profile vpn` (infrastructure/docker-compose.vpn.yml).
+vpn.ubercole.com {
+	reverse_proxy wstunnel:8080
 }

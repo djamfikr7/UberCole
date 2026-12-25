@@ -1,7 +1,7 @@
 ---
 title: Error Handling
 status: draft
-last_updated: 2026-07-11
+last_updated: 2026-08-25
 ---
 
 # Error Handling
@@ -77,6 +77,7 @@ throw new BusinessRuleError('TRIP_ALREADY_ACTIVE', {
 | TRIP_NOT_COMPLETED | Can't rate an incomplete trip |
 | ALREADY_RATED | Already submitted rating |
 | NO_DRIVER_FOUND | Matching timed out |
+| **NO_DRIVERS_WRONG_VEHICLE** (2026-08-25) | Drivers nearby but none match requested vehicle type — rider should try different category |
 
 ### Drivers
 
@@ -106,9 +107,11 @@ throw new BusinessRuleError('TRIP_ALREADY_ACTIVE', {
 |-------|----------|
 | UPSTREAM_UNAVAILABLE (map) | Fall back to cached route |
 | UPSTREAM_UNAVAILABLE (geo) | Use last known user location |
+| **UPSTREAM_UNAVAILABLE (OSRM route geometry)** (2026-08-25) | Trip creation succeeds with `routeEncoded: null`; geometry fetched best-effort before persist |
 | PAYMENT_FAILED | Retry once, then notify |
 | DATABASE_CONNECTION_LOST | Reconnect pool; queue write |
 | SOCKET_DISCONNECTED | Client auto-reconnect with backoff |
+| **SOCKET_DISCONNECTED (driver, 2026-08-25)** | 10-second grace period before marking OFFLINE; active trips protected |
 
 ### User-facing recovery
 
@@ -118,6 +121,7 @@ throw new BusinessRuleError('TRIP_ALREADY_ACTIVE', {
 | ACTIVE_TRIP_EXISTS | "View active trip" button |
 | DOCUMENT_EXPIRED | "Re-upload" CTA |
 | NO_DRIVER_FOUND | "Try again" + adjust filters |
+| **NO_DRIVERS_WRONG_VEHICLE** (2026-08-25) | "Try a different vehicle category" prompt |
 
 ## User-Facing Messages
 
@@ -129,6 +133,7 @@ Each error code has a corresponding human message in user's locale + i18n key:
     "TRIP_ALREADY_ACTIVE": "You're already on a trip. View it to continue.",
     "INSUFFICIENT_FUNDS": "Your wallet has insufficient balance. Top up to continue.",
     "NO_DRIVER_FOUND": "No drivers available right now. Please try again in a moment.",
+    "NO_DRIVERS_WRONG_VEHICLE": "Drivers are nearby but none have the requested vehicle type. Please try a different category.",
     "PAYMENT_FAILED": "We couldn't process your payment. Please update your method or try again."
   }
 }

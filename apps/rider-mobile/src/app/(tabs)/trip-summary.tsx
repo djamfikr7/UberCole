@@ -50,6 +50,7 @@ interface SummaryTrip {
   paymentStatus: string;
   riderRating: number | null;
   completedAt: string | null;
+  cancelledAt?: string | null;
   requestedAt: string;
   driver: {
     id: string;
@@ -80,17 +81,28 @@ function fmtDate(iso: string | null): string {
   });
 }
 
-function paymentLabel(method: string): string {
-  switch (method) {
-    case 'CASH':
-      return 'Cash';
-    case 'WALLET':
-      return 'Wallet';
-    case 'CARD':
-      return 'Card';
+function paymentStatusLabel(method: string, status: string): string {
+  switch (status) {
+    case 'SUCCESS':
+    case 'PAID':
+      return 'Paid';
+    case 'REFUNDED':
+      return 'Refunded';
+    case 'PENDING':
+      return method === 'CASH'
+        ? 'Cash due — driver will confirm'
+        : 'Payment pending';
+    case 'FAILED':
+      return 'Payment failed — wallet charge could not be completed';
     default:
-      return method || 'Cash';
+      return status ? status.replace(/_/g, ' ') : 'Payment unconfirmed';
   }
+}
+
+function paymentStatusColor(status: string): string {
+  if (status === 'SUCCESS' || status === 'PAID' || status === 'REFUNDED') return '#0E9F7B';
+  if (status === 'FAILED') return '#FF5A6E';
+  return '#B45309';
 }
 
 /** Region that frames both endpoints (or the whole route if provided). */
@@ -124,7 +136,7 @@ export default function TripSummaryScreen() {
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
   const [routeCoords, setRouteCoords] = useState<LatLng[]>([]);
-  const [note, setNote] = useState('');
+  const [showReceipt, setShowReceipt] = useState(false);
 
   // Fetch the trip.
   useEffect(() => {
@@ -169,7 +181,7 @@ export default function TripSummaryScreen() {
   if (loading) {
     return (
       <View className="flex-1 items-center justify-center bg-surface-background">
-        <ActivityIndicator size="large" color="#0EA5E9" />
+        <ActivityIndicator size="large" color="#FB2576" />
       </View>
     );
   }
@@ -177,7 +189,7 @@ export default function TripSummaryScreen() {
   if (notFound || !trip) {
     return (
       <View className="flex-1 items-center justify-center bg-surface-background px-lg">
-        <Ionicons name="alert-circle-outline" size={48} color="#94A3B8" />
+        <Ionicons name="alert-circle-outline" size={48} color="#8C8294" />
         <Text className="text-heading3 text-text-primary mt-md">{t('trip.notFound')}</Text>
         <TouchableOpacity
           className="bg-brand-primary rounded-lg px-xl py-md mt-lg"
@@ -190,6 +202,7 @@ export default function TripSummaryScreen() {
   }
 
   const total = num(trip.fareFinal ?? trip.fareEstimate);
+  const fareIsEstimate = trip.fareFinal == null;
   const base = num(trip.baseFare);
   const distance = num(trip.distanceFare);
   const time = num(trip.timeFare);
@@ -221,7 +234,7 @@ export default function TripSummaryScreen() {
       {/* Header */}
       <View className="flex-row items-center px-lg pt-14 pb-md bg-surface-card border-b border-border">
         <TouchableOpacity onPress={() => router.back()} className="mr-md">
-          <Ionicons name="arrow-back" size={24} color="#0F172A" />
+          <Ionicons name="arrow-back" size={24} color="#17121C" />
         </TouchableOpacity>
         <Text className="text-heading2 text-text-primary">{t('trip.summary')}</Text>
       </View>
@@ -237,28 +250,39 @@ export default function TripSummaryScreen() {
             zoomEnabled={false}
           >
             {routeCoords.length >= 2 && (
-              <Polyline coordinates={routeCoords} strokeColor="#0EA5E9" strokeWidth={5} />
+              <Polyline coordinates={routeCoords} strokeColor="#FB2576" strokeWidth={5} />
             )}
             <Marker
               coordinate={{ latitude: trip.pickupLat, longitude: trip.pickupLng }}
-              pinColor="#0EA5E9"
+              pinColor="#FB2576"
             />
             <Marker
               coordinate={{ latitude: trip.destinationLat, longitude: trip.destinationLng }}
-              pinColor="#EF4444"
+              pinColor="#FF5A6E"
             />
           </MapView>
         </View>
 
         <View className="px-lg pt-lg">
-          {/* Completed banner */}
-          <View className="flex-row items-center bg-brand-secondary/10 rounded-lg px-lg py-md mb-lg">
-            <Ionicons name="checkmark-circle" size={22} color="#10B981" />
-            <View className="ml-md flex-1">
-              <Text className="text-button text-text-primary">{t('trip.completed')}</Text>
-              <Text className="text-caption text-text-secondary">{fmtDate(trip.completedAt ?? trip.requestedAt)}</Text>
+          {/* Status banner: completed only for completed trips (audit D3 —
+              a cancelled trip opened from history showed a green success card) */}
+          {trip.status === 'COMPLETED' ? (
+            <View className="flex-row items-center bg-brand-secondary/10 rounded-lg px-lg py-md mb-lg">
+              <Ionicons name="checkmark-circle" size={22} color="#0E9F7B" />
+              <View className="ml-md flex-1">
+                <Text className="text-button text-text-primary">{t('trip.completed')}</Text>
+                <Text className="text-caption text-text-secondary">{fmtDate(trip.completedAt ?? trip.requestedAt)}</Text>
+              </View>
             </View>
-          </View>
+          ) : (
+            <View className="flex-row items-center bg-surface-card rounded-lg px-lg py-md mb-lg border border-border">
+              <Ionicons name="information-circle" size={22} color="#64748B" />
+              <View className="ml-md flex-1">
+                <Text className="text-button text-text-primary">{String(trip.status).replace(/_/g, ' ')}</Text>
+                <Text className="text-caption text-text-secondary">{fmtDate(trip.cancelledAt ?? trip.requestedAt)}</Text>
+              </View>
+            </View>
+          )}
 
           {/* Route */}
           <View className="bg-surface-card rounded-lg p-lg border border-border mb-md">
@@ -288,16 +312,18 @@ export default function TripSummaryScreen() {
             <FareRow label="Distance" value={fmtMoney(distance)} />
             <FareRow label="Time" value={fmtMoney(time)} />
             {surge > 0 && <FareRow label="Surge" value={fmtMoney(surge)} />}
-            {discount > 0 && <FareRow label={t('ride.promoDiscount')} value={`-${fmtMoney(discount)}`} accent="#10B981" />}
+            {discount > 0 && <FareRow label={t('ride.promoDiscount')} value={`-${fmtMoney(discount)}`} accent="#0E9F7B" />}
             <View className="border-t border-border mt-sm pt-md">
               <View className="flex-row justify-between items-center">
-                <Text className="text-button text-text-primary">{t('ride.total')}</Text>
+                <Text className="text-button text-text-primary">
+                  {fareIsEstimate ? `${t('ride.total')} (estimate)` : t('ride.total')}
+                </Text>
                 <Text className="text-heading3 text-text-primary">{fmtMoney(total)}</Text>
               </View>
             </View>
           </View>
 
-          {/* Payment method */}
+          {/* Payment method & finality */}
           <View className="bg-surface-card rounded-lg p-lg border border-border mb-md">
             <Text className="text-overline text-text-tertiary mb-md">{t('payment.method').toUpperCase()}</Text>
             <View className="flex-row items-center justify-between">
@@ -305,25 +331,46 @@ export default function TripSummaryScreen() {
                 <Ionicons
                   name={trip.paymentMethod === 'CASH' ? 'cash-outline' : 'wallet-outline'}
                   size={20}
-                  color="#0EA5E9"
+                  color="#FB2576"
                 />
-                <Text className="text-body text-text-primary ml-sm">{paymentLabel(trip.paymentMethod)}</Text>
+                <Text className="text-body text-text-primary ml-sm">
+                  {trip.paymentMethod ? trip.paymentMethod.replace(/_/g, ' ') : 'Cash'}
+                </Text>
               </View>
               <Text className="text-caption text-text-tertiary">{trip.paymentStatus}</Text>
             </View>
+            <Text className="text-bodySmall mt-sm" style={{ color: paymentStatusColor(trip.paymentStatus) }}>
+              {paymentStatusLabel(trip.paymentMethod, trip.paymentStatus)}
+            </Text>
           </View>
 
-          {/* Download receipt */}
+          {/* In-app receipt (built from the trip data on this screen) */}
           <TouchableOpacity
             className="flex-row items-center justify-center py-md mb-lg"
-            onPress={() => setNote('A receipt was sent to your email')}
+            onPress={() => setShowReceipt((v) => !v)}
           >
-            <Ionicons name="download-outline" size={18} color="#0EA5E9" />
+            <Ionicons name="download-outline" size={18} color="#FB2576" />
             <Text className="text-button text-brand-primary ml-sm">{t('trip.downloadReceipt')}</Text>
           </TouchableOpacity>
 
-          {note !== '' && (
-            <Text className="text-caption text-brand-secondary text-center mb-md">{note}</Text>
+          {showReceipt && (
+            <View className="bg-surface-card rounded-lg p-lg border border-border mb-md">
+              <Text className="text-overline text-text-tertiary mb-md">RECEIPT</Text>
+              <FareRow label="Trip" value={trip.id} />
+              <FareRow label="Date" value={fmtDate(trip.completedAt ?? trip.requestedAt)} />
+              <FareRow label="From" value={trip.pickupAddress} />
+              <FareRow label="To" value={trip.destinationAddress} />
+              <FareRow label="Base fare" value={fmtMoney(base)} />
+              <FareRow label="Distance" value={fmtMoney(distance)} />
+              <FareRow label="Time" value={fmtMoney(time)} />
+              {surge > 0 && <FareRow label="Surge" value={fmtMoney(surge)} />}
+              {discount > 0 && <FareRow label={t('ride.promoDiscount')} value={`-${fmtMoney(discount)}`} accent="#0E9F7B" />}
+              <FareRow label="Total" value={fareIsEstimate ? `${fmtMoney(total)} (estimate)` : fmtMoney(total)} />
+              <FareRow
+                label="Paid with"
+                value={`${trip.paymentMethod || 'Cash'} · ${paymentStatusLabel(trip.paymentMethod, trip.paymentStatus)}`}
+              />
+            </View>
           )}
 
           {/* Rating CTA */}
@@ -336,7 +383,7 @@ export default function TripSummaryScreen() {
                     key={s}
                     name={s <= (trip.riderRating ?? 0) ? 'star' : 'star-outline'}
                     size={22}
-                    color="#F59E0B"
+                    color="#FFB020"
                   />
                 ))}
               </View>
@@ -366,7 +413,7 @@ function FareRow({ label, value, accent }: { label: string; value: string; accen
   return (
     <View className="flex-row justify-between items-center py-xs">
       <Text className="text-bodySmall text-text-secondary">{label}</Text>
-      <Text className="text-bodySmall" style={{ color: accent ?? '#0F172A' }}>
+      <Text className="text-bodySmall" style={{ color: accent ?? '#17121C' }}>
         {value}
       </Text>
     </View>

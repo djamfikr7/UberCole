@@ -1,0 +1,15 @@
+# Fires ubercole-keepalive.service every 10 minutes, plus once 3 minutes after
+# boot. Persistent=yes catches up after the host was paused for maintenance.
+
+[Unit]
+Description=UberCole keep-alive timer (every 10 minutes)
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=10min
+AccuracySec=30s
+Persistent=true
+Unit=ubercole-keepalive.service
+
+[Install]
+WantedBy=timers.target

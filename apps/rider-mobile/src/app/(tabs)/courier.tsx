@@ -18,9 +18,7 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { useI18n } from '@ubercole/shared';
 import { apiRequest } from '../../lib/api-client';
-
-const DEMO_PICKUP = { lat: 36.7538, lng: 3.0588, address: '1 Rue Didouche Mourad, Algiers' };
-const DEMO_DROPOFF = { lat: 36.7739, lng: 3.0886, address: 'Bastion 23, Algiers' };
+import { locationUnavailableMessage, useCurrentLocation } from '../../lib/use-current-location';
 
 interface Delivery {
   id: string;
@@ -44,10 +42,12 @@ const STATUS_LABEL: Record<string, string> = {
 
 export default function CourierScreen() {
   const { t } = useI18n();
+  const { coords: riderCoords, status: locationStatus } = useCurrentLocation();
+  const locMessage = locationUnavailableMessage(locationStatus);
   const [weight, setWeight] = useState('2');
   const [cod, setCod] = useState('');
-  const [pickupAddress, setPickupAddress] = useState(DEMO_PICKUP.address);
-  const [dropoffAddress, setDropoffAddress] = useState(DEMO_DROPOFF.address);
+  const [pickupAddress, setPickupAddress] = useState('');
+  const [dropoffAddress, setDropoffAddress] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -61,6 +61,14 @@ export default function CourierScreen() {
   });
 
   const send = async () => {
+    if (!riderCoords) {
+      setError(locMessage ?? 'Position introuvable — vérifiez votre GPS.');
+      return;
+    }
+    if (!pickupAddress.trim() || !dropoffAddress.trim()) {
+      setError('Enter pickup and drop-off addresses.');
+      return;
+    }
     setBusy(true);
     setError(null);
     const res = await apiRequest<{ delivery: Delivery }>('/deliveries', {
@@ -68,12 +76,12 @@ export default function CourierScreen() {
       body: {
         parcelWeightKg: Number(weight) || 1,
         ...(cod ? { codAmount: Number(cod) } : {}),
-        pickupLat: DEMO_PICKUP.lat,
-        pickupLng: DEMO_PICKUP.lng,
-        pickupAddress,
-        dropoffLat: DEMO_DROPOFF.lat,
-        dropoffLng: DEMO_DROPOFF.lng,
-        dropoffAddress,
+        pickupLat: riderCoords.latitude,
+        pickupLng: riderCoords.longitude,
+        pickupAddress: pickupAddress.trim(),
+        dropoffLat: riderCoords.latitude,
+        dropoffLng: riderCoords.longitude,
+        dropoffAddress: dropoffAddress.trim(),
         paymentMethod: 'CASH',
       },
     });
@@ -97,6 +105,9 @@ export default function CourierScreen() {
           <Text className="text-bodySmall text-status-error">{error}</Text>
         </View>
       ) : null}
+      {locMessage ? (
+        <Text className="text-bodySmall text-text-inverse/80 mb-md">{locMessage}</Text>
+      ) : null}
 
       <View className="bg-surface-card rounded-xl p-lg mb-lg border border-border">
         <Text className="text-heading3 text-text-primary mb-md">{t('courier.parcelDetails')}</Text>
@@ -116,7 +127,7 @@ export default function CourierScreen() {
               className="bg-surface-input rounded-lg px-md py-lg text-body text-text-primary"
               keyboardType="number-pad"
               placeholder="Optional"
-              placeholderTextColor="#94A3B8"
+              placeholderTextColor="#8C8294"
               value={cod}
               onChangeText={setCod}
             />
@@ -134,7 +145,11 @@ export default function CourierScreen() {
           value={dropoffAddress}
           onChangeText={setDropoffAddress}
         />
-        <TouchableOpacity className="bg-brand-secondary rounded-lg py-lg items-center" onPress={send} disabled={busy}>
+        <TouchableOpacity
+          className="bg-brand-secondary rounded-lg py-lg items-center"
+          onPress={send}
+          disabled={busy || !riderCoords}
+        >
           {busy ? <ActivityIndicator color="#FFFFFF" /> : <Text className="text-button text-text-inverse">{t('courier.request')}</Text>}
         </TouchableOpacity>
       </View>
@@ -143,7 +158,7 @@ export default function CourierScreen() {
       {(deliveriesQuery.data ?? []).length === 0 ? (
         <Text className="text-body text-text-inverse/70">{t('courier.noDeliveries')}</Text>
       ) : (
-        (deliveriesQuery.data ?? []).map((d) => (
+        (deliveriesQuery.data ?? []).map((d: Delivery) => (
           <View key={d.id} className="bg-surface-card rounded-xl p-lg mb-md border border-border">
             <View className="flex-row justify-between mb-xs">
               <Text className="text-body text-text-primary" numberOfLines={1}>
@@ -154,7 +169,7 @@ export default function CourierScreen() {
               <Ionicons
                 name={d.status === 'DELIVERED' ? 'checkmark-circle' : 'cube-outline'}
                 size={16}
-                color={d.status === 'DELIVERED' ? '#10B981' : '#0EA5E9'}
+                color={d.status === 'DELIVERED' ? '#0E9F7B' : '#FB2576'}
               />
               <Text className="text-bodySmall text-text-secondary ml-sm">
                 {STATUS_LABEL[d.status] ?? d.status}

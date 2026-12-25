@@ -1,15 +1,16 @@
 import type { Socket } from 'socket.io-client';
 import { io } from 'socket.io-client';
 
-const SOCKET_URL = process.env.NEXT_PUBLIC_SOCKET_URL || 'http://localhost:3002';
+const SOCKET_URL = process.env.NEXT_PUBLIC_SOCKET_URL || (typeof window !== 'undefined' ? window.location.origin : '');
 
 let socket: Socket | null = null;
 
 export function getSocket(): Socket {
   if (!socket) {
-    const token = typeof window !== 'undefined' ? localStorage.getItem('dispatcher_access_token') : '';
     socket = io(SOCKET_URL, {
-      auth: { token },
+      auth: (cb) => {
+        cb({ token: typeof window !== 'undefined' ? localStorage.getItem('dispatcher_access_token') : '' });
+      },
       transports: ['websocket', 'polling'],
       autoConnect: true,
       reconnection: true,
@@ -28,9 +29,14 @@ export function updateSocketAuth(token: string) {
     socket.disconnect();
     socket = null;
   }
+  if (typeof window !== 'undefined') {
+    localStorage.setItem('dispatcher_access_token', token);
+  }
   // Re-init socket with the new token instead of waiting for the next localStorage read.
   socket = io(SOCKET_URL, {
-    auth: { token },
+    auth: (cb) => {
+      cb({ token: typeof window !== 'undefined' ? localStorage.getItem('dispatcher_access_token') : token });
+    },
     transports: ['websocket', 'polling'],
     autoConnect: true,
     reconnection: true,

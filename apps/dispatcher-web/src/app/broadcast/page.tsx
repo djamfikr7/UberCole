@@ -53,7 +53,7 @@ export default function BroadcastPage() {
               <button
                 key={role}
                 onClick={() => setTargetRole(role)}
-                className={`px-4 py-2 rounded-lg text-sm font-medium transition-colors ${targetRole === role ? 'bg-blue-600 text-white' : 'bg-surface-card text-text-secondary hover:bg-surface-input'}`}
+                className={`px-4 py-2 rounded-lg text-sm font-medium transition-colors ${targetRole === role ? 'bg-primary text-primary-foreground' : 'bg-surface-card text-text-secondary hover:bg-surface-input'}`}
               >
                 {role === 'DRIVER' ? 'Drivers' : role === 'RIDER' ? 'Riders' : 'All Users'}
               </button>
@@ -66,7 +66,7 @@ export default function BroadcastPage() {
           <div className="mb-4">
             <label className="block text-sm text-text-secondary mb-1">Title</label>
             <input
-              className="w-full bg-surface-input border border-border rounded-lg px-4 py-2.5 text-sm text-text-primary placeholder-text-tertiary focus:border-blue-500 focus:outline-none"
+              className="w-full bg-surface-input border border-border rounded-lg px-4 py-2.5 text-sm text-text-primary placeholder-text-tertiary focus:border-primary focus:outline-none"
               placeholder="e.g. High demand downtown"
               value={title}
               onChange={e => setTitle(e.target.value)}
@@ -76,7 +76,7 @@ export default function BroadcastPage() {
           <div className="mb-4">
             <label className="block text-sm text-text-secondary mb-1">Message</label>
             <textarea
-              className="w-full bg-surface-input border border-border rounded-lg px-4 py-2.5 text-sm text-text-primary placeholder-text-tertiary focus:border-blue-500 focus:outline-none resize-none h-28"
+              className="w-full bg-surface-input border border-border rounded-lg px-4 py-2.5 text-sm text-text-primary placeholder-text-tertiary focus:border-primary focus:outline-none resize-none h-28"
               placeholder="Message to all drivers in zone..."
               value={body}
               onChange={e => setBody(e.target.value)}
@@ -97,7 +97,7 @@ export default function BroadcastPage() {
           <button
             onClick={send}
             disabled={sending || !title.trim() || !body.trim()}
-            className="px-8 py-2.5 bg-emerald-600 text-white rounded-lg text-sm font-semibold hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+            className="px-8 py-2.5 bg-secondary text-secondary-foreground rounded-lg text-sm font-semibold hover:bg-secondary disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
           >
             {sending ? 'Sending...' : 'Send Broadcast'}
           </button>
@@ -105,7 +105,7 @@ export default function BroadcastPage() {
 
         {/* Result */}
         {result && (
-          <div className={`rounded-lg p-4 text-sm ${result.ok ? 'bg-emerald-100/70 dark:bg-emerald-900/30 border border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-400' : 'bg-red-100/70 dark:bg-red-900/30 border border-red-300 dark:border-red-700 text-red-700 dark:text-red-400'}`}>
+          <div className={`rounded-lg p-4 text-sm ${result.ok ? 'bg-secondary/70 dark:bg-secondary/30 border border-secondary dark:border-secondary text-secondary dark:text-secondary' : 'bg-danger/70 dark:bg-danger/30 border border-danger dark:border-danger text-danger dark:text-danger'}`}>
             {result.ok ? '✓ ' : '✗ '}{result.message}
           </div>
         )}

@@ -11,7 +11,7 @@
 
 import { useCallback, useState } from 'react';
 import { View, Text, TextInput, TouchableOpacity, ScrollView, ActivityIndicator } from 'react-native';
-import { useFocusEffect } from 'expo-router';
+import { useFocusEffect, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useI18n } from '@ubercole/shared';
 import { api } from '../../lib/api-client';
@@ -60,6 +60,7 @@ function docTone(status: string): { label: string; cls: string; bg: string } {
 
 export default function VehicleScreen() {
   const { t } = useI18n();
+  const router = useRouter();
   const [vehicle, setVehicle] = useState<Vehicle | null>(null);
   const [documents, setDocuments] = useState<DriverDoc[]>([]);
   const [loading, setLoading] = useState(true);
@@ -127,7 +128,7 @@ export default function VehicleScreen() {
   if (loading) {
     return (
       <View className="flex-1 items-center justify-center bg-surface-background">
-        <ActivityIndicator size="large" color="#10B981" />
+        <ActivityIndicator size="large" color="#0E9F7B" />
       </View>
     );
   }
@@ -143,7 +144,7 @@ export default function VehicleScreen() {
           <View className="flex-row items-center justify-between mb-md">
             <View className="flex-row items-center">
               <View className="w-11 h-11 rounded-lg bg-brand-secondary/15 items-center justify-center mr-md">
-                <Ionicons name="car" size={22} color="#10B981" />
+                <Ionicons name="car" size={22} color="#0E9F7B" />
               </View>
               <View>
                 <Text className="text-heading3 text-text-primary">
@@ -165,7 +166,7 @@ export default function VehicleScreen() {
         </View>
       ) : (
         <View className="bg-surface-card rounded-xl p-xl mb-lg border border-border items-center">
-          <Ionicons name="car-outline" size={36} color="#CBD5E1" />
+          <Ionicons name="car-outline" size={36} color="#C9BFC9" />
           <Text className="text-body text-text-tertiary mt-sm mb-md">{t('driver.noVehicle')}</Text>
           <TouchableOpacity className="bg-brand-secondary rounded-lg px-lg py-sm" onPress={() => setShowForm(true)}>
             <Text className="text-button text-text-inverse">{t('driver.addVehicle')}</Text>
@@ -173,8 +174,17 @@ export default function VehicleScreen() {
         </View>
       )}
 
-      {/* {t('driver.verification')} documents */}
-      <Text className="text-heading3 text-text-primary mb-md">{t('driver.verification')}</Text>
+      <View className="flex-row items-center justify-between mb-md">
+        <Text className="text-heading3 text-text-primary">{t('driver.verification')}</Text>
+        <TouchableOpacity
+          onPress={() => router.push('/(tabs)/documents')}
+          accessibilityRole="button"
+          accessibilityLabel="Manage verification documents"
+          hitSlop={8}
+        >
+          <Text className="text-button text-brand-secondary">Manage</Text>
+        </TouchableOpacity>
+      </View>
       {documents.length === 0 ? (
         <Text className="text-bodySmall text-text-tertiary mb-lg">{t('driver.noDocs')}</Text>
       ) : (
@@ -184,7 +194,7 @@ export default function VehicleScreen() {
             return (
               <View key={doc.id} className="bg-surface-card rounded-lg p-md mb-sm border border-border flex-row items-center justify-between">
                 <View className="flex-row items-center flex-1">
-                  <Ionicons name="document-text-outline" size={18} color="#94A3B8" />
+                  <Ionicons name="document-text-outline" size={18} color="#8C8294" />
                   <View className="ml-md">
                     <Text className="text-bodySmall text-text-primary">{DOC_LABEL[doc.type] ?? doc.type}</Text>
                     {doc.expiryDate != null && (
@@ -264,7 +274,7 @@ function Field({
         value={value}
         onChangeText={onChange}
         placeholder={placeholder}
-        placeholderTextColor="#94A3B8"
+        placeholderTextColor="#8C8294"
         keyboardType={numeric ? 'numeric' : 'default'}
       />
     </View>

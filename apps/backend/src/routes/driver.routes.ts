@@ -6,7 +6,9 @@
 
 import { FastifyInstance, FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
+import type { Server as SocketIOServer } from 'socket.io';
 import { getDriverPerformance } from '../services/driver-suspension.service.js';
+import { emitDriverStatusChange, setDriverStatus, type DriverStatusValue } from '../services/driver-status.service.js';
 import { getDriverPendingPayments } from '../services/payments.service.js';
 
 const vehicleSchema = z.object({
@@ -28,7 +30,7 @@ const documentSchema = z.object({
 });
 
 export const driverRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) => {
-  const { prisma } = fastify as any;
+  const { prisma, redis } = fastify as any;
 
   // GET /drivers/me
   fastify.get('/me', { preHandler: [(fastify as any).authenticate] }, async (request, reply) => {
@@ -42,14 +44,43 @@ export const driverRoutes: FastifyPluginAsync = async (fastify: FastifyInstance)
     return reply.send({ driver });
   });
 
-  // PATCH /drivers/me — update status (online/offline handled via socket usually)
+  // PATCH /drivers/me — update status via the unified driver-status service
+  // (audit 2026-12-25 S08: no BUSY in GEO, no OFFLINE mid-trip, no unsynchronized
+  // REST/socket status writes). Emits realtime status / rejection directly.
   fastify.patch('/me', { preHandler: [(fastify as any).authenticate] }, async (request, reply) => {
     if ((request.user as any).role !== 'DRIVER') return reply.status(403).send({ error: 'FORBIDDEN' });
     const { status } = request.body as { status?: string };
     const allowed = ['ONLINE', 'OFFLINE', 'BUSY'];
     if (status && !allowed.includes(status)) return reply.status(400).send({ error: 'VALIDATION_ERROR', message: 'Invalid status' });
+    // BUSY is a legacy no-op status ignored by matching; never GEOADD it.
+    if (status === 'BUSY') return reply.status(400).send({ error: 'INVALID_STATE', message: 'BUSY status is not available' });
 
-    const driver = await prisma.driverProfile.update({ where: { userId: (request.user as any).userId }, data: status ? { status } : {} });
+    const userId = (request.user as any).userId as string;
+    const io = (fastify as any).io as SocketIOServer | undefined;
+
+    if (!status) {
+      const driver = await prisma.driverProfile.findUnique({ where: { userId } });
+      if (!driver) return reply.status(404).send({ error: 'DRIVER_PROFILE_NOT_FOUND' });
+      return reply.send({ driver });
+    }
+
+    const result = await setDriverStatus({
+      prisma,
+      redis,
+      userId,
+      status: status as 'ONLINE' | 'OFFLINE',
+    });
+
+    if (!result.ok) {
+      emitDriverStatusChange(userId, status as DriverStatusValue, false, result.reason);
+      io?.to(`user:${userId}`).emit('driver:status:rejected', { status, reason: result.reason });
+      const httpStatus = result.reason === 'DRIVER_SUSPENDED' ? 409 : result.reason === 'ACTIVE_TRIP' ? 409 : 400;
+      return reply.status(httpStatus).send({ error: result.reason, message: `Cannot set status to ${status}` });
+    }
+
+    const driver = await prisma.driverProfile.findUnique({ where: { userId } });
+    emitDriverStatusChange(userId, result.status, true);
+    io?.to('role:DISPATCHER').emit('driver:status', { driverId: userId, status: result.status });
     return reply.send({ driver });
   });
 

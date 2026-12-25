@@ -3,9 +3,12 @@
     "target": "ES2022",
     "module": "ESNext",
     "moduleResolution": "Bundler",
-    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "lib": [
+      "ES2022",
+      "DOM",
+      "DOM.Iterable"
+    ],
     "jsx": "react-jsx",
-
     "strict": true,
     "strictBindCallApply": true,
     "strictFunctionTypes": true,
@@ -19,32 +22,49 @@
     "noUnusedParameters": true,
     "noUncheckedIndexedAccess": true,
     "forceConsistentCasingInFileNames": true,
-
     "esModuleInterop": true,
     "allowSyntheticDefaultImports": true,
     "resolveJsonModule": true,
     "isolatedModules": true,
     "verbatimModuleSyntax": true,
     "skipLibCheck": true,
-
     "incremental": true,
     "composite": true,
     "declaration": true,
     "declarationMap": true,
     "sourceMap": true,
-
     "baseUrl": ".",
     "paths": {
-      "@ubercole/shared": ["packages/shared/src/index.ts"],
-      "@ubercole/shared/*": ["packages/shared/src/*"],
-      "@ubercole/types": ["packages/types/src/index.ts"],
-      "@ubercole/types/*": ["packages/types/src/*"],
-      "@ubercole/api": ["packages/api/src/index.ts"],
-      "@ubercole/api/*": ["packages/api/src/*"],
-      "@ubercole/ui": ["packages/ui/src/index.ts"],
-      "@ubercole/ui/*": ["packages/ui/src/*"],
-      "@ubercole/utils": ["packages/utils/src/index.ts"],
-      "@ubercole/utils/*": ["packages/utils/src/*"]
+      "@ubercole/shared": [
+        "packages/shared/src/index.ts"
+      ],
+      "@ubercole/shared/*": [
+        "packages/shared/src/*"
+      ],
+      "@ubercole/types": [
+        "packages/types/src/index.ts"
+      ],
+      "@ubercole/types/*": [
+        "packages/types/src/*"
+      ],
+      "@ubercole/api": [
+        "packages/api/src/index.ts"
+      ],
+      "@ubercole/api/*": [
+        "packages/api/src/*"
+      ],
+      "@ubercole/ui": [
+        "packages/ui/src/index.ts"
+      ],
+      "@ubercole/ui/*": [
+        "packages/ui/src/*"
+      ],
+      "@ubercole/utils": [
+        "packages/utils/src/index.ts"
+      ],
+      "@ubercole/utils/*": [
+        "packages/utils/src/*"
+      ]
     }
   },
   "include": [
@@ -61,6 +81,11 @@
     "dist",
     "build",
     "coverage",
-    ".turbo"
-  ]
+    ".turbo",
+    // E2E harnesses import the backend app, which is its own TS project with
+    // its own compiler options (see apps/backend/tsconfig.json). Including
+    // them here would typecheck backend sources under the root options.
+    "tests/e2e/**"
+  ],
+  "extends": "expo/tsconfig.base"
 }

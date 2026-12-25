@@ -16,6 +16,8 @@
  */
 
 import type { PrismaClient } from '@prisma/client';
+import type Redis from 'ioredis';
+import type { Server as SocketIOServer } from 'socket.io';
 import {
   LOW_RATING_THRESHOLD,
   UNCONFIRMED_PAYMENT_SUSPENSION_THRESHOLD,
@@ -92,9 +94,23 @@ export async function evaluateSuspension(
     reasons.push(`Rating ${driver.ratingAvg.toFixed(2)} below threshold ${LOW_RATING_THRESHOLD}`);
   }
 
-  // Check unconfirmed payments
-  if (driver.unconfirmedPayments >= UNCONFIRMED_PAYMENT_SUSPENSION_THRESHOLD) {
-    reasons.push(`${driver.unconfirmedPayments} unconfirmed cash payments (threshold: ${UNCONFIRMED_PAYMENT_SUSPENSION_THRESHOLD})`);
+  // Unconfirmed cash payments — count from the ledger, not the cached counter.
+  // The persisted `unconfirmedPayments` field drifts (incremented at trip
+  // completion, decremented at confirm, never recomputed), which produced
+  // false-positive suspensions of drivers who had confirmed recent payments
+  // (live-device audit 2026-09-25). The authoritative value is the number of
+  // CASH payments still PENDING for this driver's trips.
+  const liveUnconfirmed = await prisma.payment.count({
+    where: { method: 'CASH', status: 'PENDING', trip: { driverId: driverProfileId } },
+  });
+  if (liveUnconfirmed !== driver.unconfirmedPayments) {
+    await prisma.driverProfile.update({
+      where: { id: driverProfileId },
+      data: { unconfirmedPayments: liveUnconfirmed },
+    });
+  }
+  if (liveUnconfirmed >= UNCONFIRMED_PAYMENT_SUSPENSION_THRESHOLD) {
+    reasons.push(`${liveUnconfirmed} unconfirmed cash payments (threshold: ${UNCONFIRMED_PAYMENT_SUSPENSION_THRESHOLD})`);
   }
 
   // Check complaints
@@ -124,6 +140,11 @@ export async function evaluateSuspension(
 
 /**
  * Applies a suspension to a driver. Sets driver status and creates suspension record.
+ *
+ * Optional `redis`/`io` (audit 2026-12-25 S08): after commit, removes the driver
+ * from the matching GEO index and emits `driver:status:rejected` to `user:{userId}`
+ * so an in-flight accept cannot succeed and the driver app sees the rejection.
+ * Existing callers that pass only the first 4 args keep working unchanged.
  */
 export async function applySuspension(
   prisma: PrismaClient,
@@ -131,10 +152,12 @@ export async function applySuspension(
   type: 'TEMPORARY' | 'PERMANENT',
   reason: string,
   triggeredBy: string, // userId or 'SYSTEM'
+  redis?: Redis,
+  io?: SocketIOServer,
 ): Promise<{ suspensionId: string }> {
   const driver = await prisma.driverProfile.findUnique({
     where: { id: driverProfileId },
-    select: { ratingAvg: true, complaintCount: true },
+    select: { ratingAvg: true, complaintCount: true, userId: true },
   });
 
   const expiresAt = type === 'TEMPORARY'
@@ -163,6 +186,22 @@ export async function applySuspension(
 
     return s;
   });
+
+  // Post-commit availability cleanup: a suspended driver must disappear from
+  // the matching GEO index immediately and be told why their status changed.
+  if (redis && driver?.userId) {
+    try {
+      await redis.zrem('drivers:locations', driver.userId);
+    } catch {
+      // Redis failure must not fail the suspension commit.
+    }
+  }
+  if (io && driver?.userId) {
+    io.to(`user:${driver.userId}`).emit('driver:status:rejected', {
+      status: type === 'PERMANENT' ? 'SUSPENDED_PERMANENT' : 'SUSPENDED_TEMPORARY',
+      reason: 'DRIVER_SUSPENDED',
+    });
+  }
 
   return { suspensionId: suspension.id };
 }

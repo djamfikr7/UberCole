@@ -55,13 +55,13 @@ export default function RegisterScreen() {
         </View>
 
         <TextInput className="bg-surface-card rounded-lg border border-border px-md py-md text-body text-text-primary mb-sm"
-          placeholder={t('profile.my')} placeholderTextColor="#94A3B8" value={fullName} onChangeText={setFullName} />
+          placeholder={t('profile.my')} placeholderTextColor="#8C8294" value={fullName} onChangeText={setFullName} />
         <TextInput className="bg-surface-card rounded-lg border border-border px-md py-md text-body text-text-primary mb-sm"
-          placeholder={t('auth.email')} placeholderTextColor="#94A3B8" autoCapitalize="none" keyboardType="email-address" value={email} onChangeText={setEmail} />
+          placeholder={t('auth.email')} placeholderTextColor="#8C8294" autoCapitalize="none" keyboardType="email-address" value={email} onChangeText={setEmail} />
         <TextInput className="bg-surface-card rounded-lg border border-border px-md py-md text-body text-text-primary mb-sm"
-          placeholder={t('auth.phone')} placeholderTextColor="#94A3B8" keyboardType="phone-pad" value={phone} onChangeText={setPhone} />
+          placeholder={t('auth.phone')} placeholderTextColor="#8C8294" keyboardType="phone-pad" value={phone} onChangeText={setPhone} />
         <TextInput className="bg-surface-card rounded-lg border border-border px-md py-md text-body text-text-primary mb-md"
-          placeholder={t('auth.password')} placeholderTextColor="#94A3B8" secureTextEntry value={password} onChangeText={setPassword} />
+          placeholder={t('auth.password')} placeholderTextColor="#8C8294" secureTextEntry value={password} onChangeText={setPassword} />
 
         {error !== null && <Text className="text-bodySmall text-brand-danger mb-md">{error}</Text>}
 

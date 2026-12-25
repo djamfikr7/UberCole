@@ -26,14 +26,14 @@ export function Pagination({
 
   return (
     <div className="flex items-center justify-between gap-3 px-1 pt-3 text-sm">
-      <span className="text-slate-500 dark:text-slate-400">
+      <span className="text-muted-foreground dark:text-muted-foreground">
         Page {page} of {pages}
       </span>
       <div className="flex items-center gap-1">
         <button
           onClick={() => onPageChange(page - 1)}
           disabled={page <= 1}
-          className="flex h-8 w-8 items-center justify-center rounded-md border border-slate-300 text-slate-600 hover:bg-slate-100 disabled:opacity-40 disabled:hover:bg-transparent dark:border-slate-600 dark:text-slate-300 dark:hover:bg-slate-800"
+          className="flex h-8 w-8 items-center justify-center rounded-md border border-border text-muted-foreground hover:bg-muted disabled:opacity-40 disabled:hover:bg-transparent dark:border-border dark:text-muted-foreground dark:hover:bg-card"
           aria-label="Previous page"
         >
           <ChevronLeft size={16} />
@@ -45,8 +45,8 @@ export function Pagination({
             className={cn(
               'h-8 min-w-8 rounded-md px-2 font-medium',
               n === page
-                ? 'bg-slate-900 text-white dark:bg-sky-500 dark:text-white'
-                : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
+                ? 'bg-background text-white dark:bg-primary dark:text-primary-foreground'
+                : 'text-muted-foreground hover:bg-muted dark:text-muted-foreground dark:hover:bg-card'
             )}
           >
             {n}
@@ -55,7 +55,7 @@ export function Pagination({
         <button
           onClick={() => onPageChange(page + 1)}
           disabled={page >= pages}
-          className="flex h-8 w-8 items-center justify-center rounded-md border border-slate-300 text-slate-600 hover:bg-slate-100 disabled:opacity-40 disabled:hover:bg-transparent dark:border-slate-600 dark:text-slate-300 dark:hover:bg-slate-800"
+          className="flex h-8 w-8 items-center justify-center rounded-md border border-border text-muted-foreground hover:bg-muted disabled:opacity-40 disabled:hover:bg-transparent dark:border-border dark:text-muted-foreground dark:hover:bg-card"
           aria-label="Next page"
         >
           <ChevronRight size={16} />

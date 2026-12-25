@@ -36,8 +36,9 @@ module.exports = function (api) {
             '@ubercole/types/': '../../packages/types/src/',
             '@ubercole/api': '../../packages/api/src/index.ts',
             '@ubercole/api/': '../../packages/api/src/',
-            '@ubercole/ui': '../../packages/ui/src/index.ts',
+            '@ubercole/ui/maps/controls': '../../packages/ui/src/maps/controls',
             '@ubercole/ui/': '../../packages/ui/src/',
+            '@ubercole/ui': '../../packages/ui/src/index.ts',
             '@ubercole/utils': '../../packages/utils/src/index.ts',
             '@ubercole/utils/': '../../packages/utils/src/',
           },
@@ -46,3 +47,4 @@ module.exports = function (api) {
     ],
   };
 };
+

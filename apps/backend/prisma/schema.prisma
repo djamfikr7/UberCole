@@ -40,6 +40,7 @@ enum TripStatus {
   CANCELLED_BY_DRIVER
   CANCELLED_BY_SYSTEM
   NO_DRIVER_FOUND
+  SCHEDULED
 }
 
 enum VehicleType {
@@ -381,6 +382,13 @@ model Trip {
   completedAt DateTime?
   cancelledAt DateTime?
   cancelReason String?
+
+  // Scheduled rides (null = ASAP)
+  scheduledFor DateTime?
+
+  // Pickup PIN verification (rider shows, driver enters to start)
+  startPin    String?
+  pinAttempts Int     @default(0)
   
   // Payment
   paymentMethod PaymentMethod @default(CASH)
@@ -410,10 +418,45 @@ model Trip {
   payment     Payment?
   ratings      Rating[]
   conversation Conversation?
+  stops        TripStop[]
+  events       TripEvent[]
 
   @@index([riderId, status])
   @@index([driverId, status])
   @@index([status, requestedAt])
+}
+
+// ─── Append-only trip state transition audit log ─────────────
+
+model TripEvent {
+  id          String     @id @default(cuid())
+  tripId      String
+  trip        Trip       @relation(fields: [tripId], references: [id], onDelete: Restrict)
+  fromStatus  String
+  toStatus    String
+  actorRole   String?
+  actorId     String?
+  reason      String?
+  createdAt   DateTime   @default(now())
+
+  @@index([tripId, createdAt])
+}
+
+// ─── Trip stops (multi-stop trips: up to 2 intermediate stops) ──
+
+model TripStop {
+  id        String    @id @default(cuid())
+  tripId    String
+  trip      Trip      @relation(fields: [tripId], references: [id], onDelete: Cascade)
+  sequence  Int       // 1-based order along the leg chain (1..2)
+  lat       Float
+  lng       Float
+  address   String
+  arrivedAt DateTime?
+  createdAt DateTime  @default(now())
+
+  @@unique([tripId, sequence])
+  @@index([tripId])
 }
 
 // ─── Pricing ───────────────────────────────────────────────
@@ -526,7 +569,7 @@ model Wallet {
   userId      String   @unique
   user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   balance     Decimal  @default(0) @db.Decimal(12, 2)
-  currency    String   @default("USD")
+  currency    String   @default("DZD")
   
   transactions WalletTransaction[]
   
@@ -586,7 +629,7 @@ model Payment {
   method      PaymentMethod
   status       PaymentStatus  @default(PENDING)
   amount       Decimal        @db.Decimal(12, 2)
-  currency     String         @default("USD")
+  currency     String         @default("DZD")
   
   // Cash confirmation (driver confirms receipt)
   confirmedAt   DateTime?
@@ -671,6 +714,7 @@ model Rating {
   
   createdAt   DateTime @default(now())
 
+  @@unique([tripId, fromUserId])
   @@index([toUserId])
 }
 
@@ -1423,4 +1467,110 @@ model AuditLog {
 
   @@index([adminId, createdAt])
   @@index([resource, createdAt])
+}
+
+// ─── Ledger (double-entry money core) ─────────────────────────────────────
+//
+// The ledger is the authoritative record of money movement. Every money write
+// posts a balanced transaction: debits == credits per currency, enforced by a
+// DEFERRED database trigger, so an unbalanced posting can never be committed.
+//
+// `Wallet.balance` survives as a DERIVED CACHE (kept in sync by the same
+// transaction that posts the ledger entries) until every read path has been
+// migrated. See docs/integration/03-implementation-backlog.md (P0-1) and
+// apps/backend/prisma/sql/ledger-core.reference.sql for the reference design.
+
+enum LedgerOwnerType {
+  USER
+  MERCHANT
+  DRIVER
+  AGENT
+  PLATFORM
+}
+
+enum LedgerAccountKind {
+  USER_WALLET       // rider spendable credit
+  DRIVER_PAYABLE    // driver spendable credit
+  MERCHANT_PAYABLE  // merchant spendable credit
+  AGENT_FLOAT       // cash held by a collection agent
+  PLATFORM_REVENUE  // platform commission and fees
+  PLATFORM_FLOAT    // platform treasury (cash and wallet float)
+  CASH_CLEARING     // cash held by a driver/courier on behalf of the platform
+  DRIVER_ADVANCE    // cash held by a driver/courier as advance against their payable
+  RIDER_RECEIVABLE  // cash owed to the platform by riders
+  CREDIT_GRANT      // promotional credit issued by the platform
+}
+
+enum LedgerDirection {
+  DEBIT
+  CREDIT
+}
+
+model LedgerWallet {
+  id        String          @id @default(cuid())
+  ownerType LedgerOwnerType
+  ownerId   String
+  currency  String          @default("DZD")
+  tier      Int             @default(0)
+  status    String          @default("active")
+
+  accounts  LedgerAccount[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([ownerType, ownerId, currency])
+  @@index([ownerType, ownerId])
+}
+
+model LedgerAccount {
+  id        String            @id @default(cuid())
+  walletId  String
+  wallet    LedgerWallet      @relation(fields: [walletId], references: [id], onDelete: Cascade)
+  kind      LedgerAccountKind
+  currency  String            @default("DZD")
+  balance   Decimal           @default(0) @db.Decimal(14, 2)
+  version   Int               @default(0) // optimistic locking
+
+  entries   LedgerEntry[]
+
+  createdAt DateTime          @default(now())
+  updatedAt DateTime          @updatedAt
+
+  @@unique([walletId, kind])
+  @@index([kind])
+}
+
+model LedgerTxn {
+  id             String   @id @default(cuid())
+  type           String   // TRIP_PAYMENT | TOPUP | PAYOUT | REFUND | OPENING_BALANCE | DELIVERY_SETTLEMENT | TIP
+  refType        String?
+  refId          String?
+  idempotencyKey String   @unique // replay-safe money writes
+  currency       String   @default("DZD")
+  note           String?
+  createdBy      String?
+
+  postedAt       DateTime @default(now())
+  entries        LedgerEntry[]
+
+  @@index([type, postedAt])
+  @@index([refType, refId])
+}
+
+model LedgerEntry {
+  id           Int             @id @default(autoincrement())
+  txnId        String
+  txn          LedgerTxn       @relation(fields: [txnId], references: [id], onDelete: Restrict)
+  accountId    String
+  account      LedgerAccount   @relation(fields: [accountId], references: [id], onDelete: Restrict)
+  direction    LedgerDirection
+  amount       Decimal         @db.Decimal(14, 2)
+  balanceAfter Decimal         @db.Decimal(14, 2)
+  currency     String          @default("DZD")
+
+  createdAt    DateTime        @default(now())
+
+  @@index([accountId, createdAt])
+  @@index([txnId])
 }

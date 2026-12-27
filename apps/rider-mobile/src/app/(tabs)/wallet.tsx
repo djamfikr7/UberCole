@@ -82,9 +82,36 @@ function fmtRel(iso: string): string {
   return new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 }
 
-/** Money flowing out of the wallet (charges). */
-function isCharge(type: string): boolean {
-  return type === 'TRIP_PAYMENT' || type === 'WITHDRAWAL';
+/**
+ * Types that historically stored a POSITIVE amount even though the money left
+ * the wallet (M-03: WalletTransaction.amount conventions are mixed — newer
+ * writers store a signed delta, older rows are unsigned).
+ */
+const OUTFLOW_TYPES = new Set([
+  'TRIP_PAYMENT',
+  'WITHDRAWAL',
+  'TIP_SENT',
+  'FLEET_UNLOCK',
+  'FLEET_RIDE',
+  'CANCELLATION_FEE',
+]);
+
+/**
+ * F-03: money leaving the wallet. Prefer the amount's own sign (new rows are
+ * signed deltas); fall back to the type list for legacy unsigned rows. The
+ * screen then prints `-150 DA` — never the old `+DZD -150` that showed a
+ * negative amount next to a plus sign.
+ */
+function isCharge(tx: { type: string; amount: string | number }): boolean {
+  const n = Number(tx.amount);
+  if (Number.isFinite(n) && n !== 0) return n < 0;
+  return OUTFLOW_TYPES.has(tx.type);
+}
+
+/** Absolute value for display (the sign is rendered separately). */
+function absAmount(v: string | number): number {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.abs(n) : 0;
 }
 
 function txIcon(type: string): keyof typeof Ionicons.glyphMap {
@@ -99,6 +126,14 @@ function txIcon(type: string): keyof typeof Ionicons.glyphMap {
       return 'cash-outline';
     case 'BONUS':
       return 'gift-outline';
+    case 'TIP_SENT':
+      return 'heart-outline';
+    case 'CASHBACK':
+      return 'sparkles-outline';
+    case 'CANCELLATION_FEE':
+      return 'alert-circle-outline';
+    case 'TRIP_EARNING':
+      return 'cash-outline';
     default:
       return 'receipt-outline';
   }
@@ -117,6 +152,12 @@ function txLabel(type: string, description: string | null): string {
       return 'Withdrawal';
     case 'BONUS':
       return 'Bonus';
+    case 'TIP_SENT':
+      return 'Tip';
+    case 'CASHBACK':
+      return 'Loyalty cashback';
+    case 'CANCELLATION_FEE':
+      return 'Cancellation fee';
     default:
       return type.replace(/_/g, ' ');
   }
@@ -208,8 +249,8 @@ export default function WalletScreen() {
   const transactions = wallet?.transactions ?? [];
 
   const filtered = transactions.filter((tx) => {
-    if (tab === 'Charges') return isCharge(tx.type);
-    if (tab === 'Refunds') return !isCharge(tx.type);
+    if (tab === 'Charges') return isCharge(tx);
+    if (tab === 'Refunds') return !isCharge(tx);
     return true;
   });
 
@@ -317,7 +358,7 @@ export default function WalletScreen() {
         </View>
       ) : (
         filtered.slice(0, 20).map((tx) => {
-          const charge = isCharge(tx.type);
+          const charge = isCharge(tx);
           return (
             <View
               key={tx.id}
@@ -337,7 +378,7 @@ export default function WalletScreen() {
               </View>
               <Text className={`text-body font-bold ${charge ? 'text-brand-danger' : 'text-brand-secondary'}`}>
                 {charge ? '-' : '+'}
-                {fmtMoney(tx.amount, locale)}
+                {fmtMoney(absAmount(tx.amount), locale)}
               </Text>
             </View>
           );

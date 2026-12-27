@@ -24,6 +24,7 @@ import {
   NEGOTIATION_SEARCH_RADII_KM,
   NEGOTIATION_EVENTS_CHANNEL,
   expireOffer,
+  offerTargetsKey,
 } from '../services/negotiation.service.js';
 
 // Parse Redis URL for BullMQ connection
@@ -111,16 +112,31 @@ export function startNegotiationBridge(io: SocketIOServer, redis: Redis) {
             agreedAmount: event.agreedAmount,
           });
           break;
-        case 'expired':
-          io.to(`user:${event.riderId}`).emit('negotiation:expired', {
-            offerId: event.offerId,
-          });
+        case 'expired': {
+          // RT-01: notify the drivers who were actually offered this fare (they
+          // hold an open offer card) and the rider. The fan-out job records the
+          // recipients in Redis; only { offerId } is sent to drivers.
+          const driverUserIds = Array.isArray(event.driverUserIds)
+            ? (event.driverUserIds as string[])
+            : [];
+          const rooms = [
+            `user:${event.riderId}`,
+            ...driverUserIds.map((id) => `user:${id}`),
+          ];
+          io.to(rooms).emit('negotiation:expired', { offerId: event.offerId });
           break;
-        case 'withdrawn':
-          io.to(`user:${event.riderId}`).emit('negotiation:withdrawn', {
-            offerId: event.offerId,
-          });
+        }
+        case 'withdrawn': {
+          const driverUserIds = Array.isArray(event.driverUserIds)
+            ? (event.driverUserIds as string[])
+            : [];
+          const rooms = [
+            `user:${event.riderId}`,
+            ...driverUserIds.map((id) => `user:${id}`),
+          ];
+          io.to(rooms).emit('negotiation:withdrawn', { offerId: event.offerId });
           break;
+        }
         default:
           break;
       }
@@ -164,7 +180,6 @@ async function handleFanout(
       vehicleType: true,
       paymentMethod: true,
       offeredAmount: true,
-      floorAmount: true,
       expiresAt: true,
     },
   });
@@ -204,6 +219,14 @@ async function handleFanout(
     'Negotiation: offer fan-out',
   );
 
+  // RT-01: remember who received the offer so expiry/withdrawal can be pushed
+  // to exactly those drivers' rooms.
+  if (eligibleDrivers.length > 0) {
+    const targetsKey = offerTargetsKey(offer.id);
+    await redis.sadd(targetsKey, ...eligibleDrivers.map((d) => d.userId));
+    await redis.expire(targetsKey, Math.ceil(NEGOTIATION_OFFER_TTL_MS / 1000) + 300);
+  }
+
   for (const driver of eligibleDrivers) {
     await redis.publish(
       NEGOTIATION_EVENTS_CHANNEL,
@@ -217,7 +240,10 @@ async function handleFanout(
           vehicleType: offer.vehicleType,
           paymentMethod: offer.paymentMethod,
           offeredAmount: Number(offer.offeredAmount),
-          floorAmount: Number(offer.floorAmount),
+          // floorAmount is deliberately NOT sent to drivers (A-02 / RT-01):
+          // the platform floor is internal pricing data; drivers only see the
+          // rider's offered amount. A counter below the floor is rejected by
+          // respondToOffer with OFFER_BELOW_FLOOR.
           expiresAt: offer.expiresAt,
         },
       }),

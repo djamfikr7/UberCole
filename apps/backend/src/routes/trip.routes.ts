@@ -16,10 +16,12 @@ import type { FastifyInstance, FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
 import { calculateFareEstimate, haversineDistance, sumLegDistanceMeters, estimateDurationSec, MAX_TRIP_STOPS } from '../services/pricing.service.js';
 import { validatePromo, lockPromoForUser } from '../services/promotions.service.js';
-import { chargeTrip, tipTrip } from '../services/payments.service.js';
+import { chargeTrip, tipTrip, createPendingWalletCharge } from '../services/payments.service.js';
 import { canAttemptPin, generateStartPin, isPinFormat, redactStartPin } from '../services/trip-pin.js';
 import { validateScheduledFor, computeMatchDelayMs } from '../services/scheduled-ride.js';
-import { ACTIVE_TRIP_STATUSES } from '../services/trip-status.js';
+import { evaluateCancellation, applyCancellationFinancials } from '../services/cancellation.service.js';
+import { FeatureFlagService } from '../services/feature-flags.service.js';
+import { ACTIVE_TRIP_STATUSES, IN_FLIGHT_TRIP_STATUSES } from '../services/trip-status.js';
 import { checkAndApplyAutoSuspension } from '../services/driver-suspension.service.js';
 import { summarizeRatings } from '../services/rating.service.js';
 import { trackEvent } from '../services/analytics.service.js';
@@ -79,6 +81,26 @@ const startTripSchema = z.object({
   pin: z.string().max(10).optional(),
 });
 
+const TRIP_STATUS_VALUES = [
+  'REQUESTED', 'MATCHING', 'MATCHED', 'DRIVER_ARRIVING', 'ARRIVED', 'IN_PROGRESS',
+  'COMPLETED', 'CANCELLED_BY_RIDER', 'CANCELLED_BY_DRIVER', 'CANCELLED_BY_SYSTEM',
+  'NO_DRIVER_FOUND', 'SCHEDULED',
+] as const;
+
+const listTripsQuerySchema = z.object({
+  status: z.enum([...TRIP_STATUS_VALUES, 'active']).optional(),
+  page: z.coerce.number().int().min(1).max(100_000).default(1),
+  limit: z.coerce.number().int().min(1).max(100).default(20),
+});
+
+/**
+ * Grace period after driver arrival before either party can exit the ARRIVED
+ * state (driver no-show / rider cancel). Audit 2026-12-26 T-01: ARRIVED must
+ * always have a timed exit so neither rider nor driver is locked indefinitely.
+ */
+export const NO_SHOW_GRACE_MS =
+  Math.max(1, Number(process.env.NO_SHOW_GRACE_MINUTES ?? 5)) * 60_000;
+
 // ─── Routes ────────────────────────────────────────────────
 
 export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) => {
@@ -122,11 +144,29 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
     ];
     const legDistanceMeters = stops.length > 0 ? sumLegDistanceMeters(legPoints) : undefined;
 
-    // Check for active trip
+    // Validate schedule early so the active-trip guard knows whether this is an
+    // immediate ride or a scheduled booking (audit 2026-12-26 T-05: a SCHEDULED
+    // ride must never block an immediate request).
+    let scheduledFor: Date | null = null;
+    if (data.scheduledFor !== undefined) {
+      const at = new Date(data.scheduledFor);
+      const err = validateScheduledFor(at, Date.now());
+      if (err) {
+        return reply.status(422).send({ error: err, message: 'Pickup must be 1 hour to 7 days ahead' });
+      }
+      scheduledFor = at;
+    }
+    const immediate = scheduledFor === null;
+
+    // Check for active trip. Immediate requests are blocked only by non-SCHEDULED
+    // active trips; scheduled requests are blocked by any active trip.
+    const blockingStatuses = immediate
+      ? ACTIVE_TRIP_STATUSES.filter((s) => s !== 'SCHEDULED')
+      : ACTIVE_TRIP_STATUSES;
     const activeTrip = await prisma.trip.findFirst({
       where: {
         riderId,
-        status: { in: [...ACTIVE_TRIP_STATUSES] },
+        status: { in: [...blockingStatuses] },
       },
     });
 
@@ -199,20 +239,6 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
         promoCode = promoResult.promotion.code;
       }
     }
-
-    let scheduledFor: Date | null = null;
-    if (data.scheduledFor !== undefined) {
-      const at = new Date(data.scheduledFor);
-      const err = validateScheduledFor(at, Date.now());
-      if (err) {
-        return reply.status(422).send({ error: err, message: 'Pickup must be 1 hour to 7 days ahead' });
-      }
-      scheduledFor = at;
-    }
-    // validateScheduledFor rejects anything <60min ahead, so every validated
-    // scheduledFor is always beyond the 15min match-lead window — the
-    // isWithinMatchLead branch was dead. Immediate == no schedule requested.
-    const immediate = scheduledFor === null;
 
     // Fetch OSRM route geometry for map display (non-blocking, best-effort).
     // Multi-stop trips route through all waypoints; the full geometry is stored.
@@ -356,19 +382,39 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
   // GET /trips — List trips
   fastify.get('/', { preHandler: [authenticate] }, async (request, reply) => {
     const { role, userId } = request.user as { role: string; userId: string };
-    const { status, page = '1', limit = '20' } = (request.query as { status?: string; page?: string; limit?: string }) ?? {};
-    const skip = (parseInt(page ?? '1') - 1) * parseInt(limit ?? '20');
-    const take = parseInt(limit ?? '20');
+    const parsedQuery = listTripsQuerySchema.safeParse(request.query ?? {});
+    if (!parsedQuery.success) {
+      return reply.status(400).send({ error: 'VALIDATION_ERROR', details: parsedQuery.error.flatten() });
+    }
+    const { status, page, limit } = parsedQuery.data;
+    const skip = (page - 1) * limit;
 
+    // Default-deny role scoping (audit 2026-12-26 A-01): only staff see every
+    // trip; riders see their own; drivers see trips assigned to their profile.
+    // MERCHANT and any other role is refused instead of leaking all trips.
     const where: Record<string, unknown> = {};
-    if (role === 'RIDER') {
+    if (role === 'ADMIN' || role === 'DISPATCHER') {
+      // staff: unscoped
+    } else if (role === 'RIDER') {
       where.riderId = userId;
     } else if (role === 'DRIVER') {
       const driverProfile = await prisma.driverProfile.findUnique({ where: { userId } });
-      if (driverProfile) where.driverId = driverProfile.id;
+      if (!driverProfile) {
+        return reply.send({
+          trips: [],
+          pagination: { page, limit, total: 0, pages: 0 },
+        });
+      }
+      where.driverId = driverProfile.id;
+    } else {
+      return reply.status(403).send({ error: 'FORBIDDEN', message: 'Not authorized to list trips' });
     }
-    // `status=active` is a dispatcher/panel shorthand for "any non-terminal trip".
-    const ACTIVE_STATUSES = [...ACTIVE_TRIP_STATUSES];
+
+    // `status=active` is a dispatcher/panel shorthand for "any in-flight trip".
+    // SCHEDULED is excluded (T-05): a future booking is not an active ride, and
+    // including it made the rider app rehydrate a scheduled ride as "searching"
+    // and the driver app poll the wrong trip. Query ?status=SCHEDULED for those.
+    const ACTIVE_STATUSES = [...IN_FLIGHT_TRIP_STATUSES];
     if (status === 'active') {
       where.status = { in: ACTIVE_STATUSES };
     } else if (status) {
@@ -379,7 +425,7 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       prisma.trip.findMany({
         where,
         skip,
-        take,
+        take: limit,
         orderBy: { requestedAt: 'desc' },
         include: {
           rider: { select: { fullName: true, phone: true } },
@@ -396,10 +442,10 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
     return reply.send({
       trips: visibleTrips,
       pagination: {
-        page: parseInt(page ?? '1'),
-        limit: take,
+        page,
+        limit,
         total,
-        pages: Math.ceil(total / take),
+        pages: Math.ceil(total / limit),
       },
     });
   });
@@ -447,8 +493,10 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       return reply.status(403).send({ error: 'FORBIDDEN', message: 'Driver profile not found' });
     }
 
-    // Completion and charge share one database transaction. A wallet failure or
-    // other known charge error rolls the status transition and TripEvent back.
+    // Completion is server-authoritative and must never roll back because of a
+    // payment-method failure (audit 2026-12-26 T-02). The trip transitions to
+    // COMPLETED first; charging then either succeeds, records a PENDING wallet
+    // obligation, or returns the existing payment idempotently.
     const completion = await (async () => {
       try {
         return await prisma.$transaction(async (tx) => {
@@ -464,16 +512,38 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
           });
           if (!transition.ok) return { ok: false as const, reason: transition.reason };
 
-          const charge = await chargeTrip(tx, {
+          const amount = Number(transition.trip.fareEstimate);
+          let charge = await chargeTrip(tx, {
             tripId: id,
-            amount: Number(transition.trip.fareEstimate),
+            amount,
             paymentMethod: transition.trip.paymentMethod,
           });
+          let walletObligation = false;
           if ('error' in charge) {
-            throw Object.assign(new Error(charge.message), { completionChargeError: charge });
+            if (charge.error === 'INSUFFICIENT_WALLET_BALANCE') {
+              // Complete the ride and carry the unpaid fare as a PENDING wallet
+              // obligation the rider can settle via /payments/:tripId/retry or
+              // by switching to cash.
+              charge = await createPendingWalletCharge(tx, { tripId: id, amount });
+              walletObligation = true;
+            } else if (charge.error === 'PAYMENT_ALREADY_PROCESSED') {
+              const existingPayment = await tx.payment.findUnique({ where: { tripId: id } });
+              if (existingPayment && (existingPayment.status === 'PENDING' || existingPayment.status === 'SUCCESS')) {
+                charge = {
+                  paymentId: existingPayment.id,
+                  status: existingPayment.status,
+                  driverEarning: Number(existingPayment.driverEarning ?? 0),
+                  platformFee: Number(existingPayment.platformFee ?? 0),
+                };
+              } else {
+                throw Object.assign(new Error(charge.message), { completionChargeError: charge });
+              }
+            } else {
+              throw Object.assign(new Error(charge.message), { completionChargeError: charge });
+            }
           }
           const completed = await tx.trip.findUniqueOrThrow({ where: { id } });
-          return { ok: true as const, trip: completed, charge };
+          return { ok: true as const, trip: completed, charge, walletObligation };
         });
       } catch (err) {
         const chargeFailure = (err as { completionChargeError?: { error: string; message: string } }).completionChargeError;
@@ -504,6 +574,7 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
               status: payment.status,
               driverEarning: Number(payment.driverEarning ?? 0),
               requiresConfirmation: payment.method === 'CASH' && payment.status === 'PENDING',
+              requiresPayment: payment.method === 'WALLET' && payment.status === 'PENDING',
             },
           });
         }
@@ -535,7 +606,7 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
     void notifyUser(prisma, completedTrip.riderId, {
       type: 'TRIP_COMPLETED',
       title: 'Trip completed',
-      body: `Your trip to ${completedTrip.destinationAddress} is complete. Fare: $${Number(completedTrip.fareEstimate).toFixed(2)}`,
+      body: `Your trip to ${completedTrip.destinationAddress} is complete. Fare: ${Number(completedTrip.fareEstimate).toFixed(2)} DA`,
       data: { tripId: id },
     });
 
@@ -548,6 +619,7 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
         status: chargeResult.status,
         driverEarning: chargeResult.driverEarning,
         requiresConfirmation: chargeResult.status === 'PENDING' && completedTrip.paymentMethod === 'CASH',
+        requiresPayment: chargeResult.status === 'PENDING' && completedTrip.paymentMethod === 'WALLET',
       },
     });
   });
@@ -693,13 +765,31 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       : role === 'RIDER' ? 'CANCELLED_BY_RIDER'
       : 'CANCELLED_BY_SYSTEM';
     const ALL_ACTIVE = [...ACTIVE_TRIP_STATUSES] as readonly string[];
+    const arrivedWaitMs = trip.status === 'ARRIVED' && trip.driverArrivedAt
+      ? Date.now() - new Date(trip.driverArrivedAt).getTime()
+      : null;
+    const arrivedGraceElapsed = arrivedWaitMs !== null && arrivedWaitMs >= NO_SHOW_GRACE_MS;
+    // Audit 2026-12-26 T-01: ARRIVED has a timed exit. Riders may cancel once
+    // the grace window has elapsed; drivers use POST /trips/:id/no-show.
     const riderCancelFrom: readonly string[] = [
       'REQUESTED', 'MATCHING', 'SCHEDULED', 'MATCHED', 'DRIVER_ARRIVING',
+      ...(arrivedGraceElapsed ? ['ARRIVED'] : []),
     ];
     const driverCancelFrom: readonly string[] = ['MATCHED', 'DRIVER_ARRIVING'];
     const allowedFrom = role === 'RIDER' ? riderCancelFrom
       : role === 'DRIVER' ? driverCancelFrom
       : ALL_ACTIVE;
+
+    if (role === 'RIDER' && trip.status === 'ARRIVED' && !arrivedGraceElapsed) {
+      return reply.status(409).send({
+        error: 'CANCEL_GRACE_ACTIVE',
+        message: `You can cancel after the driver has waited ${Math.round(NO_SHOW_GRACE_MS / 60_000)} minutes`,
+        details: {
+          graceMinutes: Math.round(NO_SHOW_GRACE_MS / 60_000),
+          retryAfterSeconds: Math.max(0, Math.ceil((NO_SHOW_GRACE_MS - (arrivedWaitMs ?? 0)) / 1000)),
+        },
+      });
+    }
 
     const result = await transitionTrip({
       prisma,
@@ -747,6 +837,40 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       }
     }
 
+    // M-03 (audit 2026-12-26): the cancellation policy engine existed but was
+    // never called — a rider could cancel for free after the driver had driven
+    // to the pickup and the driver received nothing. Wire it here, gated by the
+    // `cancellation_fees` flag, for rider-initiated cancellations only:
+    //   - within the grace window (CANCEL_GRACE_PERIOD_MIN, default 3 min): free
+    //   - after grace: fee debited from the rider's wallet (only if the balance
+    //     covers it — never drives the wallet negative) + driver compensation
+    // A failure here must never fail the cancellation itself.
+    let cancellation: { feeApplied: boolean; feeAmount: number; driverCompensation: number } | null = null;
+    if (cancelStatus === 'CANCELLED_BY_RIDER' && role === 'RIDER') {
+      try {
+        const flags = new FeatureFlagService(redis);
+        if (await flags.isEnabled('cancellation_fees')) {
+          const evaluated = await evaluateCancellation(prisma, id, 'RIDER', reason ?? '');
+          if (evaluated.feeApplied) {
+            await applyCancellationFinancials(prisma, id, evaluated, 'RIDER');
+            cancellation = {
+              feeApplied: true,
+              feeAmount: evaluated.feeAmount,
+              driverCompensation: evaluated.driverCompensation,
+            };
+            void notifyUser(prisma, updated.riderId, {
+              type: 'TRIP_CANCELLED',
+              title: 'Cancellation fee applied',
+              body: `A cancellation fee of ${evaluated.feeAmount.toFixed(2)} DA was applied because the trip was cancelled after the free cancellation window.`,
+              data: { tripId: id, feeAmount: evaluated.feeAmount },
+            });
+          }
+        }
+      } catch (err) {
+        logger.warn({ err: (err as Error).message, tripId: id }, 'Cancellation financials failed — trip cancelled without fee');
+      }
+    }
+
     // Notify the other party about the cancellation
     if (role === 'RIDER' && updated.driverId) {
       const driverProfile = await prisma.driverProfile.findUnique({ where: { id: updated.driverId }, select: { userId: true } });
@@ -770,7 +894,10 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
     // Notify rider, driver, trip room and dispatchers via canonical emit
     emitTripStatus(id, cancelStatus, { cancelReason: reason ?? null }, role);
 
-    return reply.send({ trip: redactStartPin(updated, { role, userId }) });
+    return reply.send({
+      trip: redactStartPin(updated, { role, userId }),
+      ...(cancellation ? { cancellation } : {}),
+    });
   });
 
   // POST /trips/:id/rate — Rate trip
@@ -969,6 +1096,97 @@ export const tripRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
     if (!result.ok) return reply.status(409).send({ error: 'TRIP_NOT_ARRIVABLE', message: 'Trip state changed concurrently' });
     emitTripStatus(id, 'ARRIVED', undefined, role);
     return reply.send({ trip: redactStartPin(result.trip, { role, userId }) });
+  });
+
+  // POST /trips/:id/en-route — driver starts approaching the pickup
+  // (MATCHED → DRIVER_ARRIVING; idempotent when already en route).
+  fastify.post('/:id/en-route', { preHandler: [authenticate] }, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const { role, userId } = request.user as { role: string; userId: string };
+    const trip = await prisma.trip.findUnique({ where: { id } });
+    if (!trip) return reply.status(404).send({ error: 'NOT_FOUND', message: 'Trip not found' });
+
+    const driverProfile = trip.driverId
+      ? await prisma.driverProfile.findUnique({ where: { id: trip.driverId }, select: { userId: true } })
+      : null;
+    if (!driverProfile || driverProfile.userId !== userId) {
+      return reply.status(403).send({ error: 'FORBIDDEN', message: 'Only the trip driver can start navigation' });
+    }
+    if (trip.status === 'DRIVER_ARRIVING' || trip.status === 'ARRIVED') {
+      return reply.send({ trip: redactStartPin(trip, { role, userId }) });
+    }
+    if (trip.status !== 'MATCHED') {
+      return reply.status(409).send({ error: 'TRIP_NOT_MATCHED', message: `Trip is ${trip.status}, cannot start navigation` });
+    }
+    const result = await transitionTrip({
+      prisma,
+      tripId: id,
+      from: ['MATCHED'],
+      to: 'DRIVER_ARRIVING',
+      actorRole: role,
+      actorId: userId,
+      reason: 'DRIVER_EN_ROUTE',
+    });
+    if (!result.ok) return reply.status(409).send({ error: 'TRIP_NOT_MATCHED', message: 'Trip state changed concurrently' });
+    emitTripStatus(id, 'DRIVER_ARRIVING', undefined, role);
+    return reply.send({ trip: redactStartPin(result.trip, { role, userId }) });
+  });
+
+  // POST /trips/:id/no-show — driver exits ARRIVED after the grace window when
+  // the rider does not show. Releases the driver; audit 2026-12-26 T-01.
+  fastify.post('/:id/no-show', { preHandler: [authenticate] }, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const { role, userId } = request.user as { role: string; userId: string };
+    if (role !== 'DRIVER') {
+      return reply.status(403).send({ error: 'FORBIDDEN', message: 'Only drivers can report a rider no-show' });
+    }
+    const trip = await prisma.trip.findUnique({ where: { id } });
+    if (!trip) return reply.status(404).send({ error: 'NOT_FOUND', message: 'Trip not found' });
+
+    const driverProfile = await prisma.driverProfile.findUnique({ where: { userId } });
+    if (!driverProfile || driverProfile.id !== trip.driverId) {
+      return reply.status(403).send({ error: 'FORBIDDEN', message: 'Not your trip' });
+    }
+    if (trip.status !== 'ARRIVED') {
+      return reply.status(409).send({ error: 'TRIP_NOT_ARRIVED', message: `Trip is ${trip.status}, no-show requires ARRIVED` });
+    }
+    const arrivedMs = trip.driverArrivedAt ? new Date(trip.driverArrivedAt).getTime() : null;
+    const waitedMs = arrivedMs === null ? 0 : Date.now() - arrivedMs;
+    if (arrivedMs === null || waitedMs < NO_SHOW_GRACE_MS) {
+      return reply.status(409).send({
+        error: 'NO_SHOW_GRACE_ACTIVE',
+        message: `You can report a no-show after waiting ${Math.round(NO_SHOW_GRACE_MS / 60_000)} minutes`,
+        details: {
+          graceMinutes: Math.round(NO_SHOW_GRACE_MS / 60_000),
+          retryAfterSeconds: Math.max(0, Math.ceil((NO_SHOW_GRACE_MS - waitedMs) / 1000)),
+        },
+      });
+    }
+
+    const result = await transitionTrip({
+      prisma,
+      tripId: id,
+      from: ['ARRIVED'],
+      to: 'CANCELLED_BY_SYSTEM',
+      data: { cancelledAt: new Date(), cancelReason: 'RIDER_NO_SHOW' },
+      actorRole: role,
+      actorId: userId,
+      reason: 'RIDER_NO_SHOW',
+    });
+    if (!result.ok) {
+      return reply.status(409).send({ error: 'CANNOT_CANCEL', message: 'Trip state changed concurrently' });
+    }
+
+    const released = await releaseDriverIfIdle({ prisma, redis, driverProfileId: driverProfile.id, finishedTripId: id });
+    if (released) emitDriverStatus(userId, 'ONLINE');
+    emitTripStatus(id, 'CANCELLED_BY_SYSTEM', { cancelReason: 'RIDER_NO_SHOW' }, role);
+    void notifyUser(prisma, result.trip.riderId, {
+      type: 'TRIP_CANCELLED',
+      title: 'Trip cancelled',
+      body: 'Your driver reported that you did not show up. Please request another ride.',
+      data: { tripId: id, cancelReason: 'RIDER_NO_SHOW' },
+    });
+    return reply.send({ trip: redactStartPin(result.trip, { role, userId }), cancelReason: 'RIDER_NO_SHOW' });
   });
 
   // Simulator endpoints — gated by SIMULATOR_ENABLED=true AND elevated role

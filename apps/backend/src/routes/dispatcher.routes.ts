@@ -16,7 +16,7 @@ import { z } from 'zod';
 import { notifyUser } from '../services/notification.service.js';
 import { claimTripDriver, reassignTripDriver, transitionTrip, REASSIGNABLE_TRIP_STATUSES } from '../services/trip-state-machine.js';
 import { removeDemand } from '../services/surge.service.js';
-import { emitDriverStatus, emitMatchFound, emitTripStatus } from '../realtime/socket.handlers.js';
+import { emitDriverStatus, emitMatchFound, emitTripReassigned, emitTripStatus } from '../realtime/socket.handlers.js';
 
 const ACTIVE_TRIP_STATUSES = ['MATCHED', 'DRIVER_ARRIVING', 'ARRIVED', 'IN_PROGRESS'] as const;
 
@@ -267,6 +267,9 @@ export const dispatcherRoutes: FastifyPluginAsync = async (fastify: FastifyInsta
       emitDriverStatus(transition.previousDriverUserId, 'ONLINE');
     }
     if (transition.previousDriverUserId) {
+        // RT-02: the old driver's socket must drop the trip immediately — a
+        // dedicated event + removal from the trip room (chat + live GPS).
+        emitTripReassigned(tripId, transition.previousDriverUserId, newDriver!.userId);
         void notifyUser(prisma, transition.previousDriverUserId, {
           type: 'TRIP_CANCELLED',
           title: 'Trip reassigned',

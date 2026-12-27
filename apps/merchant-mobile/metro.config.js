@@ -12,6 +12,7 @@ const { getDefaultConfig } = require('expo/metro-config');
 const { FileStore } = require('metro-cache');
 const { withNativeWind } = require('nativewind/metro');
 const path = require('path');
+const fs = require('fs');
 
 const projectRoot = __dirname;
 const monorepoRoot = path.resolve(projectRoot, '../..');
@@ -29,6 +30,11 @@ config.cacheStores = [new FileStore({ root: path.join(projectRoot, '.metro-cache
 // monorepo root, so Metro's default os.tmpdir()/metro-file-map-<hash> is a
 // single shared file (hash depends only on watchFolders). Per-app dirs.
 config.fileMapCacheDirectory = path.join(projectRoot, '.metro-file-map');
+
+// S-07: Metro never creates these directories itself (clean checkout → ENOENT
+// writing the haste map / cache). Create them before Metro boots.
+fs.mkdirSync(path.join(projectRoot, '.metro-cache'), { recursive: true });
+fs.mkdirSync(config.fileMapCacheDirectory, { recursive: true });
 
 // Cache version must differ per app: Metro's transform cache key does NOT
 // include the caller projectRoot, so the shared expo-router/_ctx.android.js

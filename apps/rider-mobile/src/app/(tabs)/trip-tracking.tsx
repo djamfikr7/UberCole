@@ -21,7 +21,6 @@ import {
   ActivityIndicator,
   StyleSheet,
   Linking,
-  Platform,
   Share,
 } from 'react-native';
 import MapView, { PROVIDER_DEFAULT, Marker, Polyline } from 'react-native-maps';
@@ -395,14 +394,14 @@ export default function TripTrackingScreen() {
           (existing.fareEstimate?.total ?? 0) !== Number(bt.fareFinal ?? bt.fareEstimate ?? 0)
         ) {
           // Clear a stale driver when the backend reports none; never invent one.
-          const { driver: _stale, ...withoutDriver } = existing;
           const fareTotal = Number(bt.fareFinal ?? bt.fareEstimate ?? existing.fareEstimate?.total ?? 0);
           const nextTrip = {
-            ...withoutDriver,
+            ...existing,
             status: nextStatus,
             ...(fareTotal > 0 ? { fareEstimate: makeFareEstimate(fareTotal) } : {}),
             ...(nextDriver ? { driver: nextDriver } : {}),
           };
+          if (!nextDriver) delete nextTrip.driver;
           setTrip(nextTrip);
           statusSeqRef.current += 1;
         }
@@ -806,16 +805,14 @@ export default function TripTrackingScreen() {
     })();
   };
 
+  const liveDriverPoint = smoothDriverPoint ?? driver?.location ?? null;
   const mapRegion =
     cameraOverride ??
-    (isEnRoute && driver && (smoothDriverPoint ?? driver.location)
-      ? regionForPoints(
-          smoothDriverPoint ?? {
-            latitude: driver.location!.latitude,
-            longitude: driver.location!.longitude,
-          },
-          { latitude: pickup.latitude, longitude: pickup.longitude },
-        )
+    (isEnRoute && liveDriverPoint
+      ? regionForPoints(liveDriverPoint, {
+          latitude: pickup.latitude,
+          longitude: pickup.longitude,
+        })
       : routeCoords.length >= 2
         ? regionForCoords(routeCoords)
         : regionForPoints(

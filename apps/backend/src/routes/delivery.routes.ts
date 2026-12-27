@@ -31,7 +31,9 @@ const createSchema = z.object({
   dropoffLat: z.number().min(-90).max(90),
   dropoffLng: z.number().min(-180).max(180),
   dropoffAddress: z.string().min(3).max(500),
-  paymentMethod: z.enum(['CASH', 'WALLET']).default('CASH'),
+  // WALLET is rejected until a real wallet debit/hold path exists for
+  // deliveries (audit 2026-12-26 M-01): accepting it silently never charged.
+  paymentMethod: z.literal('CASH').default('CASH'),
 });
 
 // Simple per-km DZD tariff for courier (pricing rules live in ServicePricing
@@ -115,16 +117,28 @@ export const deliveryRoutes: FastifyPluginAsync = async (fastify: FastifyInstanc
   });
 
   // GET /deliveries/available/list — driver: open deliveries
+  // Merchant orders only become visible once the merchant marks them READY
+  // (audit 2026-12-26 V-01: couriers must not see orders the merchant has not accepted/prepared).
   fastify.get('/available/list', { preHandler: [authenticate] }, async (request, reply) => {
     const { role } = request.user as { role: string };
     if (role !== 'DRIVER') {
       return reply.status(403).send({ error: 'FORBIDDEN', message: 'Drivers only' });
     }
-    const deliveries = await prisma.delivery.findMany({
+    const candidates = await prisma.delivery.findMany({
       where: { status: 'REQUESTED' },
       orderBy: { createdAt: 'asc' },
-      take: 30,
+      take: 200,
     });
+    const orderIds = candidates
+      .map((d) => d.merchantOrderId)
+      .filter((v): v is string => typeof v === 'string');
+    const orders = orderIds.length > 0
+      ? await prisma.merchantOrder.findMany({ where: { id: { in: orderIds } }, select: { id: true, status: true } })
+      : [];
+    const orderStatus = new Map(orders.map((o) => [o.id, o.status]));
+    const deliveries = candidates
+      .filter((d) => !d.merchantOrderId || orderStatus.get(d.merchantOrderId) === 'READY')
+      .slice(0, 30);
     return reply.send({ deliveries });
   });
 
@@ -156,6 +170,30 @@ export const deliveryRoutes: FastifyPluginAsync = async (fastify: FastifyInstanc
     if (!driverProfileId) {
       return reply.status(403).send({ error: 'FORBIDDEN', message: 'Driver profile not found' });
     }
+    // Assignment must respect availability: ONLINE, not suspended, not already
+    // carrying a trip (audit 2026-12-26 V-04).
+    const driver = await prisma.driverProfile.findFirst({
+      where: {
+        id: driverProfileId,
+        status: 'ONLINE',
+        suspensions: { none: { liftedAt: null } },
+        driverTrips: { none: { status: { in: ['MATCHED', 'DRIVER_ARRIVING', 'ARRIVED', 'IN_PROGRESS'] } } },
+      },
+      select: { id: true },
+    });
+    if (!driver) {
+      return reply.status(409).send({ error: 'DRIVER_UNAVAILABLE', message: 'Driver must be ONLINE, not suspended and free of active trips' });
+    }
+    const delivery = await prisma.delivery.findUnique({ where: { id } });
+    if (!delivery || delivery.status !== 'REQUESTED') {
+      return reply.status(409).send({ error: 'ALREADY_TAKEN', message: 'Delivery no longer available' });
+    }
+    if (delivery.merchantOrderId) {
+      const order = await prisma.merchantOrder.findUnique({ where: { id: delivery.merchantOrderId }, select: { status: true } });
+      if (!order || order.status !== 'READY') {
+        return reply.status(409).send({ error: 'ORDER_NOT_READY', message: 'Merchant has not marked this order ready for pickup' });
+      }
+    }
     const updated = await prisma.delivery.updateMany({
       where: { id, status: 'REQUESTED' },
       data: { courierId: driverProfileId, status: 'ASSIGNED' },
@@ -163,8 +201,27 @@ export const deliveryRoutes: FastifyPluginAsync = async (fastify: FastifyInstanc
     if (updated.count === 0) {
       return reply.status(409).send({ error: 'ALREADY_TAKEN', message: 'Delivery no longer available' });
     }
-    const delivery = await prisma.delivery.findUnique({ where: { id } });
-    return reply.send({ delivery });
+    const assigned = await prisma.delivery.findUnique({ where: { id } });
+    return reply.send({ delivery: assigned });
+  });
+
+  // POST /deliveries/:id/release — courier releases an assigned delivery
+  // (audit 2026-12-26 V-03: previously a courier had no way to unclaim).
+  fastify.post('/:id/release', { preHandler: [authenticate] }, async (request, reply) => {
+    const { role, userId } = request.user as { role: string; userId: string };
+    const { id } = request.params as { id: string };
+    if (role !== 'DRIVER') {
+      return reply.status(403).send({ error: 'FORBIDDEN', message: 'Drivers only' });
+    }
+    const driverProfileId = await resolveDriverProfileId(userId);
+    const released = await prisma.delivery.updateMany({
+      where: { id, courierId: driverProfileId, status: 'ASSIGNED' },
+      data: { courierId: null, status: 'REQUESTED' },
+    });
+    if (released.count === 0) {
+      return reply.status(409).send({ error: 'CANNOT_RELEASE', message: 'Only an assigned, not-yet-picked-up delivery can be released' });
+    }
+    return reply.send({ released: true });
   });
 
   // POST /deliveries/:id/pickup — driver picked up
@@ -182,7 +239,20 @@ export const deliveryRoutes: FastifyPluginAsync = async (fastify: FastifyInstanc
     if (delivery.status !== 'ASSIGNED') {
       return reply.status(409).send({ error: 'INVALID_STATE', message: `Delivery is ${delivery.status}` });
     }
-    const updated = await prisma.delivery.update({ where: { id }, data: { status: 'PICKED_UP' } });
+    if (delivery.merchantOrderId) {
+      const order = await prisma.merchantOrder.findUnique({ where: { id: delivery.merchantOrderId }, select: { status: true } });
+      if (!order || order.status !== 'READY') {
+        return reply.status(409).send({ error: 'ORDER_NOT_READY', message: 'Merchant order is not ready for pickup' });
+      }
+    }
+    const claimed = await prisma.delivery.updateMany({
+      where: { id, courierId: driverProfileId, status: 'ASSIGNED' },
+      data: { status: 'PICKED_UP' },
+    });
+    if (claimed.count === 0) {
+      return reply.status(409).send({ error: 'INVALID_STATE', message: 'Delivery state changed concurrently' });
+    }
+    const updated = await prisma.delivery.findUnique({ where: { id } });
     return reply.send({ delivery: updated });
   });
 
@@ -199,21 +269,62 @@ export const deliveryRoutes: FastifyPluginAsync = async (fastify: FastifyInstanc
       return reply.status(403).send({ error: 'FORBIDDEN', message: 'Not your delivery' });
     }
     if (delivery.status !== 'PICKED_UP') {
+      if (delivery.status === 'DELIVERED') {
+        // Idempotent retry: delivery already delivered; re-run settlement (safe)
+        // and report the real settlement outcome instead of a hardcoded reply.
+        const { settleDelivery } = await import('../services/settlement.service.js');
+        const settlement = await settleDelivery(prisma, id);
+        const settledOk = settlement.settled || settlement.reason === 'ALREADY_SETTLED';
+        return reply.send({
+          delivery,
+          settlement: { status: settledOk ? 'SETTLED' : 'PENDING', ...settlement },
+        });
+      }
       return reply.status(409).send({ error: 'INVALID_STATE', message: `Delivery is ${delivery.status}` });
     }
-    const updated = await prisma.delivery.update({
-      where: { id },
+    const claimed = await prisma.delivery.updateMany({
+      where: { id, courierId: driverProfileId, status: 'PICKED_UP' },
       data: { status: 'DELIVERED', deliveredAt: new Date(), codCollected: delivery.codAmount != null },
     });
+    if (claimed.count === 0) {
+      return reply.status(409).send({ error: 'INVALID_STATE', message: 'Delivery state changed concurrently' });
+    }
+    const updated = await prisma.delivery.findUniqueOrThrow({ where: { id } });
     // G1 settlement: credit merchant (commission split) + courier (fee),
     // sync MerchantOrder → DELIVERED, record COD obligation. Idempotent.
-    // A settlement failure must not be reported as a successful delivery.
+    // The delivery stays DELIVERED even if settlement throws; the real status
+    // is reported and an admin can retry via POST /deliveries/:id/settle (M-02).
     const { settleDelivery } = await import('../services/settlement.service.js');
-    await settleDelivery(prisma, id);
-    return reply.send({ delivery: updated, settlement: { status: 'SETTLED' } });
+    let settlementStatus: 'SETTLED' | 'PENDING' = 'PENDING';
+    let settlement: Record<string, unknown> = {};
+    try {
+      const result = await settleDelivery(prisma, id);
+      const settledOk = result.settled || result.reason === 'ALREADY_SETTLED';
+      settlementStatus = settledOk ? 'SETTLED' : 'PENDING';
+      settlement = { ...result };
+    } catch (err) {
+      settlement = { settled: false, reason: 'SETTLEMENT_ERROR', message: (err as Error).message };
+    }
+    return reply.send({ delivery: updated, settlement: { status: settlementStatus, ...settlement } });
   });
 
-  // POST /deliveries/:id/cancel — sender cancels before assign
+  // POST /deliveries/:id/settle — admin retries settlement for a delivered
+  // delivery whose settlement did not complete (audit 2026-12-26 M-02).
+  fastify.post('/:id/settle', { preHandler: [authenticate] }, async (request, reply) => {
+    const { role } = request.user as { role: string };
+    if (role !== 'ADMIN' && role !== 'DISPATCHER') {
+      return reply.status(403).send({ error: 'FORBIDDEN', message: 'Staff only' });
+    }
+    const { id } = request.params as { id: string };
+    const { settleDelivery } = await import('../services/settlement.service.js');
+    const result = await settleDelivery(prisma, id);
+    const settledOk = result.settled || result.reason === 'ALREADY_SETTLED';
+    return reply.status(settledOk ? 200 : 409).send({ settlement: { status: settledOk ? 'SETTLED' : 'PENDING', ...result } });
+  });
+
+  // POST /deliveries/:id/cancel — sender cancels before pickup
+  // Allowed while REQUESTED or ASSIGNED (releases the courier); PICKED_UP and
+  // beyond cannot be cancelled by the sender (audit 2026-12-26 V-03).
   fastify.post('/:id/cancel', { preHandler: [authenticate] }, async (request, reply) => {
     const { userId } = request.user as { userId: string };
     const { id } = request.params as { id: string };
@@ -221,10 +332,13 @@ export const deliveryRoutes: FastifyPluginAsync = async (fastify: FastifyInstanc
     if (!delivery || delivery.senderId !== userId) {
       return reply.status(404).send({ error: 'NOT_FOUND', message: 'Delivery not found' });
     }
-    if (delivery.status !== 'REQUESTED') {
+    const cancelled = await prisma.delivery.updateMany({
+      where: { id, senderId: userId, status: { in: ['REQUESTED', 'ASSIGNED'] } },
+      data: { status: 'CANCELLED' },
+    });
+    if (cancelled.count === 0) {
       return reply.status(409).send({ error: 'CANNOT_CANCEL', message: `Delivery is ${delivery.status}` });
     }
-    await prisma.delivery.update({ where: { id }, data: { status: 'CANCELLED' } });
     return reply.send({ cancelled: true });
   });
 };

@@ -1,7 +1,7 @@
 'use client';
 
 import { create } from 'zustand';
-import { api, ApiError } from '@/lib/api-client';
+import { api, ApiError, setAccessCookie } from '@/lib/api-client';
 
 interface User {
   id: string; email: string; phone?: string; fullName: string;
@@ -36,8 +36,8 @@ export const useAuth = create<AuthState>((set) => ({
       if (typeof window !== 'undefined') {
         localStorage.setItem('access_token', res.accessToken);
         localStorage.setItem('refresh_token', res.refreshToken);
-        // Set cookie for Next.js middleware (presence gate only)
-        document.cookie = `access_token=${res.accessToken}; path=/; max-age=${60 * 60 * 24 * 7}; SameSite=Lax`;
+        // Presence gate for the Next.js middleware (lifetime = access token).
+        setAccessCookie(res.accessToken);
       }
       set({ user: res.user, accessToken: res.accessToken, isLoading: false });
     } catch (e) {
@@ -55,7 +55,7 @@ export const useAuth = create<AuthState>((set) => ({
     if (typeof window !== 'undefined') {
       localStorage.removeItem('access_token');
       localStorage.removeItem('refresh_token');
-      document.cookie = 'access_token=; path=/; max-age=0';
+      setAccessCookie(null);
     }
     set({ user: null, accessToken: null });
   },
@@ -73,8 +73,16 @@ export const useAuth = create<AuthState>((set) => ({
       }
       set({ user, accessToken: token });
       return user;
-    } catch {
-      set({ user: null, accessToken: null });
+    } catch (e) {
+      // F-05: only an explicit auth rejection ends the session. A network blip
+      // (status 0) or a 5xx used to wipe the user and bounce the admin to
+      // /forbidden — "Admin access required" — when the API was merely
+      // unreachable. Keep the session and let the next call retry.
+      if (e instanceof ApiError && (e.status === 401 || e.status === 403)) {
+        set({ user: null, accessToken: null });
+        setAccessCookie(null);
+        return null;
+      }
       return null;
     }
   },

@@ -36,6 +36,23 @@ function backoffDelay(attempt: number): number {
 
 let refreshInFlight: Promise<string | null> | null = null;
 
+/**
+ * F-05: the `access_token` cookie is only a presence gate for the Next.js
+ * middleware, so its lifetime must track the access token (15 min), not 7
+ * days. A 7-day cookie kept "logged-in" state alive for days after the token
+ * had expired, which surfaced as a hard bounce to /forbidden on the next API
+ * call. Refresh rotates the cookie with the token.
+ */
+export const SESSION_COOKIE_MAX_AGE_SEC = 15 * 60;
+
+/** Write (or clear, with null) the middleware presence cookie. */
+export function setAccessCookie(token: string | null): void {
+  if (typeof document === 'undefined') return;
+  document.cookie = token
+    ? `access_token=${token}; path=/; max-age=${SESSION_COOKIE_MAX_AGE_SEC}; SameSite=Lax`
+    : 'access_token=; path=/; max-age=0';
+}
+
 /** Single-flight refresh — concurrent 401 callers share one in-flight request. */
 function refreshTokenSingleFlight(): Promise<string | null> {
   if (!refreshInFlight) {
@@ -63,7 +80,7 @@ async function refreshToken(): Promise<string | null> {
     const newRefreshToken = json?.refreshToken ?? json?.data?.refreshToken;
     if (newToken) {
       localStorage.setItem('access_token', newToken);
-      document.cookie = `access_token=${newToken}; path=/; max-age=${60 * 60 * 24 * 7}; SameSite=Lax`;
+      setAccessCookie(newToken);
       if (newRefreshToken) localStorage.setItem('refresh_token', newRefreshToken);
     }
     return newToken ?? null;
@@ -111,7 +128,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
       // Refresh failed — clear tokens and redirect to login
       localStorage.removeItem('access_token');
       localStorage.removeItem('refresh_token');
-      document.cookie = 'access_token=; path=/; max-age=0';
+      setAccessCookie(null);
       if (window.location.pathname !== '/login') {
         window.location.href = '/login';
       }

@@ -18,7 +18,7 @@
  */
 
 import type { PrismaClient } from '@prisma/client';
-import { LedgerDirection, postWalletMovement } from './ledger.service.js';
+import { LedgerAccountKind, LedgerDirection, postWalletMovement } from './ledger.service.js';
 
 const round2 = (n: number): number => Math.round(n * 100) / 100;
 
@@ -41,11 +41,14 @@ export async function creditWalletTx(
   type: string,
   description: string,
   reference?: string,
+  counterKind: LedgerAccountKind = LedgerAccountKind.CASH_CLEARING,
 ): Promise<number> {
   let wallet = await tx.wallet.findUnique({ where: { userId } });
   if (!wallet) wallet = await tx.wallet.create({ data: { userId, balance: 0 } });
-  const newBalance = round2(Number(wallet.balance) + amount);
-  await tx.wallet.update({ where: { id: wallet.id }, data: { balance: newBalance } });
+  // Atomic increment (no read-then-write lost updates under concurrency).
+  await tx.wallet.update({ where: { id: wallet.id }, data: { balance: { increment: round2(amount) } } });
+  const updated = await tx.wallet.findUniqueOrThrow({ where: { id: wallet.id } });
+  const newBalance = round2(Number(updated.balance));
   const walletTx = await tx.walletTransaction.create({
     data: {
       walletId: wallet.id,
@@ -57,12 +60,15 @@ export async function creditWalletTx(
     },
   });
   // Dual-write: mirror the wallet movement into the double-entry ledger.
+  // COD cash collected by couriers settles against CASH_CLEARING (not the
+  // platform float) so physical cash and ledger balances reconcile (M-02).
   await postWalletMovement(tx, {
     walletTxId: walletTx.id,
     userId,
     amount: round2(amount),
     type,
     direction: LedgerDirection.CREDIT,
+    counterKind,
     refType: reference ? 'Reference' : undefined,
     refId: reference,
     description,

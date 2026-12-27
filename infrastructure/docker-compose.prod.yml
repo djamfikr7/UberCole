@@ -68,9 +68,13 @@ services:
       SES_ACCESS_KEY_ID: ${SES_ACCESS_KEY_ID:-}
       SES_SECRET_ACCESS_KEY: ${SES_SECRET_ACCESS_KEY:-}
       SES_FROM_EMAIL: ${SES_FROM_EMAIL:-}
+    # S-03: bind published ports to loopback only. Caddy reaches the backend
+    # over the compose network (backend:3001 / backend:3002); publishing on
+    # 0.0.0.0 let anyone hit the API and consoles directly, bypassing TLS and
+    # the WireGuard remote_ip allowlist on admin./dispatch.ubercole.com.
     ports:
-      - "3001:3001"
-      - "3002:3002"
+      - "127.0.0.1:3001:3001"
+      - "127.0.0.1:3002:3002"
     depends_on:
       postgres:
         condition: service_healthy
@@ -83,21 +87,63 @@ services:
       start_period: 15s
       retries: 3
 
+  # ─── One-shot migration job (T-04) ─────────────────────────
+  # Migrations are no longer applied by the backend CMD. Run this explicitly,
+  # AFTER `npm run predeploy:reconcile:apply` reports CLEAN:
+  #   docker compose -f docker-compose.prod.yml run --rm migrate
+  migrate:
+    image: ubercole/backend:${IMAGE_TAG:-latest}
+    container_name: ubercole-migrate
+    restart: "no"
+    profiles: ["migrate"]
+    environment:
+      DATABASE_URL: ${DATABASE_URL}
+      NODE_ENV: production
+    command: ["sh", "-c", "npx prisma migrate deploy"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # ─── Optional separate worker process ──────────────────────
+  # Only needed when WORKERS_INLINE=false is set on the backend (heavy load).
+  # Requires SOCKET_REDIS_ADAPTER=true on BOTH processes so realtime emits
+  # cross processes. The worker now binds the realtime services itself
+  # (RT-02), so emits are no longer silent no-ops.
+  worker:
+    image: ubercole/backend:${IMAGE_TAG:-latest}
+    container_name: ubercole-worker
+    restart: unless-stopped
+    profiles: ["workers"]
+    command: ["node", "dist/worker.js"]
+    environment:
+      DATABASE_URL: ${DATABASE_URL}
+      REDIS_URL: ${REDIS_URL}
+      JWT_SECRET: ${JWT_SECRET}
+      NODE_ENV: production
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      SOCKET_REDIS_ADAPTER: "true"
+      WORKERS_INLINE: "false"
+      OSRM_URL: ${OSRM_URL}
+      PHOTON_URL: ${PHOTON_URL}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
   # ─── Admin Web (Next.js) ────────────────────────────────────
   admin-web:
     image: ubercole/admin-web:${IMAGE_TAG:-latest}
     container_name: ubercole-admin-web
     restart: unless-stopped
     environment:
-      # NEXT_PUBLIC_API_URL is baked into the browser bundles at build time: set it
-      # to the public API origin (e.g. https://api.ubercole.com) or leave it empty
-      # to use the same-origin /api proxy on the Caddy vhost serving the console.
-      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-}
-      # Public realtime origin for the dispatcher console (empty = same-origin).
-      NEXT_PUBLIC_SOCKET_URL: ${NEXT_PUBLIC_SOCKET_URL:-}
+      # NEXT_PUBLIC_* values are baked into the browser bundles at BUILD time
+      # (docker build --build-arg NEXT_PUBLIC_API_URL=...). Setting them here
+      # has no effect on a prebuilt image; kept only for server-side reads.
+      PORT: 3000
       NODE_ENV: production
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     depends_on:
       - backend
 
@@ -107,15 +153,12 @@ services:
     container_name: ubercole-dispatcher-web
     restart: unless-stopped
     environment:
-      # NEXT_PUBLIC_API_URL is baked into the browser bundles at build time: set it
-      # to the public API origin (e.g. https://api.ubercole.com) or leave it empty
-      # to use the same-origin /api proxy on the Caddy vhost serving the console.
-      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-}
-      # Public realtime origin for the dispatcher console (empty = same-origin).
-      NEXT_PUBLIC_SOCKET_URL: ${NEXT_PUBLIC_SOCKET_URL:-}
+      # See admin-web: NEXT_PUBLIC_* is a build-time value. Port unified to
+      # 3010 everywhere (S-02): next start -p 3010, compose, Caddy.
+      PORT: 3010
       NODE_ENV: production
     ports:
-      - "3003:3003"
+      - "127.0.0.1:3010:3010"
     depends_on:
       - backend
 

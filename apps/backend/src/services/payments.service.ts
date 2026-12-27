@@ -23,6 +23,7 @@ import {
   postLedgerTx,
   postWalletMovement,
 } from './ledger.service.js';
+import { logger } from '../utils/logger.js';
 
 // ─── Types ────────────────────────────────────────────────────
 
@@ -234,6 +235,38 @@ export async function tipTrip(
 // ─── chargeTrip ──────────────────────────────────────────────
 
 /**
+ * Settlement: 75/25 base split, plus driver tier reward bonus (P04) funded from
+ * the platform fee — e.g. rewardPct 2% → driver 77%, platform 23%.
+ */
+async function computeTripSettlement(
+  client: PrismaClient | Prisma.TransactionClient,
+  trip: { id: string; driverId: string | null },
+  amount: number,
+): Promise<{ driverEarning: number; platformFee: number }> {
+  const base = calculateSettlement(amount);
+  let driverBonusPct = 0;
+  if (trip.driverId) {
+    const driverProfile = await client.driverProfile.findUnique({
+      where: { id: trip.driverId },
+      select: { userId: true },
+    });
+    if (driverProfile) {
+      const { computeUserTier } = await import('../routes/loyalty.routes.js');
+      const tierInfo = await computeUserTier(client as PrismaClient, driverProfile.userId, 'DRIVER');
+      driverBonusPct = Number((tierInfo.benefits as { rewardPct: number }).rewardPct ?? 0);
+    }
+  }
+  driverBonusPct = Math.min(20, Math.max(0, driverBonusPct));
+  const bonusAmount = driverBonusPct > 0
+    ? Math.min(base.platformFee, Math.round(amount * (driverBonusPct / 100) * 100) / 100)
+    : 0;
+  return {
+    driverEarning: Math.round((base.driverEarning + bonusAmount) * 100) / 100,
+    platformFee: Math.round((base.platformFee - bonusAmount) * 100) / 100,
+  };
+}
+
+/**
  * Creates a payment record for a completed trip.
  *
  * For CASH: records payment as PENDING (driver must confirm receipt).
@@ -268,27 +301,7 @@ export async function chargeTrip(
 
   // Settlement: 75/25 base split, plus driver tier reward bonus (P04) funded
   // from the platform fee — e.g. rewardPct 2% → driver 77%, platform 23%.
-  const base = calculateSettlement(input.amount);
-  let driverBonusPct = 0;
-  if (trip.driverId) {
-    const driverProfile = await prisma.driverProfile.findUnique({
-      where: { id: trip.driverId },
-      select: { userId: true },
-    });
-    if (driverProfile) {
-      const { computeUserTier } = await import('../routes/loyalty.routes.js');
-      const tierInfo = await computeUserTier(prisma as PrismaClient, driverProfile.userId, 'DRIVER');
-      driverBonusPct = Number((tierInfo.benefits as { rewardPct: number }).rewardPct ?? 0);
-    }
-  }
-  // rewardPct is a percentage (0-20) funded from the platform fee:
-  // e.g. 2% → driver 77%, platform 23%.
-  driverBonusPct = Math.min(20, Math.max(0, driverBonusPct));
-  const bonusAmount = driverBonusPct > 0
-    ? Math.min(base.platformFee, Math.round(input.amount * (driverBonusPct / 100) * 100) / 100)
-    : 0;
-  const driverEarning = Math.round((base.driverEarning + bonusAmount) * 100) / 100;
-  const platformFee = Math.round((base.platformFee - bonusAmount) * 100) / 100;
+  const { driverEarning, platformFee } = await computeTripSettlement(prisma, trip, input.amount);
   const currency = input.currency ?? 'DZD';
 
   let status: PaymentStatus = 'PENDING';
@@ -388,6 +401,13 @@ export async function chargeTrip(
     if (status === 'SUCCESS' && trip.driverId) {
       await creditDriverWalletTx(tx, trip.driverId, driverEarning, input.tripId);
     }
+    if (status === 'SUCCESS') {
+      await creditRiderCashbackTx(tx, {
+        riderId: trip.riderId,
+        tripId: input.tripId,
+        amount: input.amount,
+      });
+    }
     return paymentRow;
   };
   try {
@@ -411,6 +431,274 @@ export async function chargeTrip(
     driverEarning,
     platformFee,
   };
+}
+
+// ─── Pending wallet obligation & recovery (audit 2026-12-26 T-02) ───────
+
+/**
+ * Records an unpaid WALLET fare as a PENDING obligation for a completed trip.
+ * Called when the rider's wallet is short at completion so the ride still
+ * finishes; the rider can settle it with retryPendingWalletPayment or switch
+ * to cash with switchPendingPaymentMethod.
+ */
+export async function createPendingWalletCharge(
+  tx: Prisma.TransactionClient,
+  input: { tripId: string; amount: number; currency?: string },
+): Promise<ChargeResult> {
+  const trip = await tx.trip.findUnique({ where: { id: input.tripId } });
+  if (!trip) throw Object.assign(new Error('Trip not found'), { code: 'TRIP_NOT_FOUND' });
+
+  const existing = await tx.payment.findUnique({ where: { tripId: input.tripId } });
+  if (existing && existing.status !== 'FAILED') {
+    return {
+      paymentId: existing.id,
+      status: existing.status,
+      driverEarning: Number(existing.driverEarning ?? 0),
+      platformFee: Number(existing.platformFee ?? 0),
+    };
+  }
+
+  const { driverEarning, platformFee } = await computeTripSettlement(tx, trip, input.amount);
+  const currency = input.currency ?? 'DZD';
+  let paymentId: string;
+
+  if (existing) {
+    const claimed = await tx.payment.updateMany({
+      where: { tripId: input.tripId, status: 'FAILED', method: 'WALLET' },
+      data: { status: 'PENDING', amount: input.amount, currency, driverEarning, platformFee },
+    });
+    if (claimed.count !== 1) {
+      throw Object.assign(new Error('Payment already processed'), { code: 'PAYMENT_ALREADY_PROCESSED' });
+    }
+    paymentId = existing.id;
+  } else {
+    const created = await tx.payment.create({
+      data: {
+        tripId: input.tripId,
+        method: 'WALLET',
+        status: 'PENDING',
+        amount: input.amount,
+        currency,
+        driverEarning,
+        platformFee,
+      },
+    });
+    paymentId = created.id;
+  }
+
+  await tx.trip.update({
+    where: { id: input.tripId },
+    data: { paymentStatus: 'PENDING', paymentId, fareFinal: input.amount },
+  });
+
+  return { paymentId, status: 'PENDING', driverEarning, platformFee };
+}
+
+export type RetryPaymentResult =
+  | { success: true; paymentId: string; status: PaymentStatus; driverEarning: number }
+  | { error: PaymentError | 'TRIP_NOT_COMPLETED' | 'FORBIDDEN'; message: string };
+
+/**
+ * Rider retries a PENDING WALLET payment (e.g. after topping up the wallet).
+ * Atomically debits the wallet, marks the payment SUCCESS and credits the driver.
+ */
+export async function retryPendingWalletPayment(
+  prisma: PrismaClient,
+  input: { tripId: string; riderId: string },
+): Promise<RetryPaymentResult> {
+  const trip = await prisma.trip.findUnique({ where: { id: input.tripId } });
+  if (!trip) return { error: 'TRIP_NOT_FOUND', message: 'Trip not found' };
+  if (trip.riderId !== input.riderId) {
+    return { error: 'FORBIDDEN', message: 'Only the trip rider can pay for this trip' };
+  }
+  if (trip.status !== 'COMPLETED') {
+    return { error: 'TRIP_NOT_COMPLETED', message: 'Trip must be COMPLETED to pay' };
+  }
+  const payment = await prisma.payment.findUnique({ where: { tripId: input.tripId } });
+  if (!payment) return { error: 'PAYMENT_NOT_FOUND', message: 'Payment not found for this trip' };
+  if (payment.status === 'SUCCESS') {
+    return { success: true, paymentId: payment.id, status: 'SUCCESS', driverEarning: Number(payment.driverEarning ?? 0) };
+  }
+  if (payment.method !== 'WALLET') {
+    return {
+      error: 'INVALID_PAYMENT_METHOD',
+      message: payment.method === 'CASH'
+        ? 'Cash payment is confirmed by the driver'
+        : 'Only pending wallet payments can be retried',
+    };
+  }
+  if (payment.status !== 'PENDING') {
+    return { error: 'PAYMENT_NOT_PENDING', message: `Payment is ${payment.status}` };
+  }
+
+  const amount = round2(Number(payment.amount));
+  const driverEarning = Number(payment.driverEarning ?? 0);
+  try {
+    await prisma.$transaction(async (tx) => {
+      const debit = await tx.wallet.updateMany({
+        where: { userId: input.riderId, balance: { gte: amount } },
+        data: { balance: { decrement: amount } },
+      });
+      if (debit.count === 0) {
+        throw Object.assign(new Error('Rider wallet has insufficient balance'), { code: 'INSUFFICIENT_WALLET_BALANCE' });
+      }
+      const wallet = await tx.wallet.findUniqueOrThrow({ where: { userId: input.riderId } });
+      const walletTx = await tx.walletTransaction.create({
+        data: {
+          walletId: wallet.id,
+          type: 'TRIP_PAYMENT',
+          amount,
+          balanceAfter: wallet.balance,
+          description: `Trip payment for ${input.tripId}`,
+          tripId: input.tripId,
+        },
+      });
+      await postWalletMovement(tx, {
+        walletTxId: walletTx.id,
+        userId: input.riderId,
+        amount,
+        type: 'TRIP_PAYMENT',
+        direction: LedgerDirection.DEBIT,
+        refType: 'Trip',
+        refId: input.tripId,
+      });
+      const confirmed = await tx.payment.updateMany({
+        where: { tripId: input.tripId, status: 'PENDING', method: 'WALLET' },
+        data: { status: 'SUCCESS', confirmedAt: new Date(), settledAt: new Date() },
+      });
+      if (confirmed.count !== 1) {
+        throw Object.assign(new Error('Payment state changed'), { code: 'PAYMENT_CONFIRM_RACE' });
+      }
+      await tx.trip.update({ where: { id: input.tripId }, data: { paymentStatus: 'SUCCESS' } });
+      if (trip.driverId) await creditDriverWalletTx(tx, trip.driverId, driverEarning, input.tripId);
+      await creditRiderCashbackTx(tx, { riderId: trip.riderId, tripId: input.tripId, amount });
+    });
+  } catch (err) {
+    const code = (err as { code?: string })?.code;
+    if (code === 'INSUFFICIENT_WALLET_BALANCE') {
+      return { error: 'INSUFFICIENT_WALLET_BALANCE', message: 'Rider wallet has insufficient balance' };
+    }
+    if (code === 'PAYMENT_CONFIRM_RACE') {
+      return { error: 'ALREADY_CONFIRMED', message: 'Payment was already processed' };
+    }
+    throw err;
+  }
+  return { success: true, paymentId: payment.id, status: 'SUCCESS', driverEarning };
+}
+
+export type SwitchMethodResult =
+  | { switched: true; method: PaymentMethod; status: PaymentStatus; driverEarning: number; requiresConfirmation: boolean }
+  | { error: PaymentError | 'TRIP_NOT_COMPLETED' | 'FORBIDDEN'; message: string };
+
+/**
+ * Rider switches the method of a PENDING payment on a completed trip:
+ *  - WALLET → CASH: the unpaid obligation becomes cash the driver confirms.
+ *  - CASH → WALLET: charges the wallet now; insufficient balance keeps cash.
+ */
+export async function switchPendingPaymentMethod(
+  prisma: PrismaClient,
+  input: { tripId: string; riderId: string; method: 'CASH' | 'WALLET' },
+): Promise<SwitchMethodResult> {
+  const trip = await prisma.trip.findUnique({ where: { id: input.tripId } });
+  if (!trip) return { error: 'TRIP_NOT_FOUND', message: 'Trip not found' };
+  if (trip.riderId !== input.riderId) {
+    return { error: 'FORBIDDEN', message: 'Only the trip rider can change the payment method' };
+  }
+  if (trip.status !== 'COMPLETED') {
+    return { error: 'TRIP_NOT_COMPLETED', message: 'Trip must be COMPLETED to change the payment method' };
+  }
+  const payment = await prisma.payment.findUnique({ where: { tripId: input.tripId } });
+  if (!payment) return { error: 'PAYMENT_NOT_FOUND', message: 'Payment not found for this trip' };
+  if (payment.status !== 'PENDING') {
+    return { error: 'PAYMENT_NOT_PENDING', message: `Payment is ${payment.status}` };
+  }
+  if (input.method !== 'CASH' && input.method !== 'WALLET') {
+    return { error: 'INVALID_PAYMENT_METHOD', message: 'Only CASH and WALLET are supported' };
+  }
+  if (payment.method === input.method) {
+    return { error: 'INVALID_PAYMENT_METHOD', message: 'Payment already uses this method' };
+  }
+
+  const amount = round2(Number(payment.amount));
+  const driverEarning = Number(payment.driverEarning ?? 0);
+
+  if (input.method === 'CASH') {
+    await prisma.$transaction(async (tx) => {
+      const changed = await tx.payment.updateMany({
+        where: { tripId: input.tripId, status: 'PENDING', method: 'WALLET' },
+        data: { method: 'CASH' },
+      });
+      if (changed.count !== 1) {
+        throw Object.assign(new Error('Payment state changed'), { code: 'PAYMENT_CONFIRM_RACE' });
+      }
+      await tx.trip.update({ where: { id: input.tripId }, data: { paymentMethod: 'CASH' } });
+      if (trip.driverId) {
+        await tx.driverProfile.update({
+          where: { id: trip.driverId },
+          data: { unconfirmedPayments: { increment: 1 } },
+        });
+      }
+    });
+    return { switched: true, method: 'CASH', status: 'PENDING', driverEarning, requiresConfirmation: true };
+  }
+
+  try {
+    await prisma.$transaction(async (tx) => {
+      const debit = await tx.wallet.updateMany({
+        where: { userId: input.riderId, balance: { gte: amount } },
+        data: { balance: { decrement: amount } },
+      });
+      if (debit.count === 0) {
+        throw Object.assign(new Error('Rider wallet has insufficient balance'), { code: 'INSUFFICIENT_WALLET_BALANCE' });
+      }
+      const wallet = await tx.wallet.findUniqueOrThrow({ where: { userId: input.riderId } });
+      const walletTx = await tx.walletTransaction.create({
+        data: {
+          walletId: wallet.id,
+          type: 'TRIP_PAYMENT',
+          amount,
+          balanceAfter: wallet.balance,
+          description: `Trip payment for ${input.tripId}`,
+          tripId: input.tripId,
+        },
+      });
+      await postWalletMovement(tx, {
+        walletTxId: walletTx.id,
+        userId: input.riderId,
+        amount,
+        type: 'TRIP_PAYMENT',
+        direction: LedgerDirection.DEBIT,
+        refType: 'Trip',
+        refId: input.tripId,
+      });
+      const changed = await tx.payment.updateMany({
+        where: { tripId: input.tripId, status: 'PENDING', method: 'CASH' },
+        data: { method: 'WALLET', status: 'SUCCESS', confirmedAt: new Date(), settledAt: new Date() },
+      });
+      if (changed.count !== 1) {
+        throw Object.assign(new Error('Payment state changed'), { code: 'PAYMENT_CONFIRM_RACE' });
+      }
+      await tx.trip.update({ where: { id: input.tripId }, data: { paymentMethod: 'WALLET', paymentStatus: 'SUCCESS' } });
+      if (trip.driverId) {
+        await creditDriverWalletTx(tx, trip.driverId, driverEarning, input.tripId);
+        await tx.driverProfile.updateMany({
+          where: { id: trip.driverId, unconfirmedPayments: { gt: 0 } },
+          data: { unconfirmedPayments: { decrement: 1 } },
+        });
+      }
+      await creditRiderCashbackTx(tx, { riderId: trip.riderId, tripId: input.tripId, amount });
+    });
+  } catch (err) {
+    const code = (err as { code?: string })?.code;
+    if (code === 'INSUFFICIENT_WALLET_BALANCE') {
+      return { error: 'INSUFFICIENT_WALLET_BALANCE', message: 'Rider wallet has insufficient balance' };
+    }
+    if (code === 'PAYMENT_CONFIRM_RACE') {
+      return { error: 'ALREADY_CONFIRMED', message: 'Payment was already processed' };
+    }
+    throw err;
+  }
+  return { switched: true, method: 'WALLET', status: 'SUCCESS', driverEarning, requiresConfirmation: false };
 }
 
 // ─── confirmCashPayment ──────────────────────────────────────
@@ -483,6 +771,13 @@ export async function confirmCashPayment(
 
     // Credit driver wallet
     await creditDriverWalletTx(tx, driverProfileId, driverEarning, tripId);
+
+    // Rider loyalty cashback (M-04) — paid on confirmed cash too.
+    await creditRiderCashbackTx(tx, {
+      riderId: payment.trip.riderId,
+      tripId,
+      amount: round2(Number(payment.amount)),
+    });
 
     // Cash facet: the driver holds the fare in cash; the platform's share is
     // revenue and the driver's share is a payable (already credited above).
@@ -633,8 +928,75 @@ async function creditDriverWalletTx(
   });
 }
 
-// ─── refundTrip ──────────────────────────────────────────────
+// ─── Rider loyalty cashback (M-04) ───────────────────────────
 
+/**
+ * Credits the rider's loyalty cashback (tier `rewardPct` % of the fare) into
+ * their wallet. M-04 (audit 2026-12-26): rider tiers advertised `rewardPct`
+ * (Silver 1% / Gold 2% / Platinum 3%) but only DRIVER rewardPct was ever paid
+ * out, so the rider benefit was a promise the product never kept.
+ *
+ * Idempotent: a `CASHBACK` WalletTransaction carrying the tripId is the marker,
+ * so the same trip can never be credited twice (charge, cash confirm, retry and
+ * method-switch paths all call this). Runs inside the caller's transaction and
+ * never throws — a cashback failure must not roll back a successful payment.
+ */
+async function creditRiderCashbackTx(
+  tx: Prisma.TransactionClient,
+  params: { riderId: string; tripId: string; amount: number },
+): Promise<number> {
+  try {
+    if (!params.riderId || params.amount <= 0) return 0;
+    const { computeUserTier } = await import('../routes/loyalty.routes.js');
+    const tierInfo = await computeUserTier(tx as unknown as PrismaClient, params.riderId, 'RIDER');
+    const pct = Math.min(20, Math.max(0, Number((tierInfo.benefits as { rewardPct?: number }).rewardPct ?? 0)));
+    if (pct <= 0) return 0;
+
+    const cashback = Math.round(params.amount * (pct / 100) * 100) / 100;
+    if (cashback <= 0) return 0;
+
+    const already = await tx.walletTransaction.findFirst({
+      where: { tripId: params.tripId, type: 'CASHBACK' },
+      select: { id: true },
+    });
+    if (already) return 0;
+
+    let wallet = await tx.wallet.findUnique({ where: { userId: params.riderId } });
+    if (!wallet) {
+      wallet = await tx.wallet.create({ data: { userId: params.riderId } });
+    }
+    const updated = await tx.wallet.update({
+      where: { id: wallet.id },
+      data: { balance: { increment: cashback } },
+      select: { balance: true },
+    });
+    const walletTx = await tx.walletTransaction.create({
+      data: {
+        walletId: wallet.id,
+        type: 'CASHBACK',
+        amount: cashback,
+        balanceAfter: round2(Number(updated.balance)),
+        description: `Loyalty cashback (${pct}%) for trip ${params.tripId}`,
+        tripId: params.tripId,
+      },
+    });
+    await postWalletMovement(tx, {
+      walletTxId: walletTx.id,
+      userId: params.riderId,
+      amount: cashback,
+      type: 'CASHBACK',
+      direction: LedgerDirection.CREDIT,
+      refType: 'Trip',
+      refId: params.tripId,
+    });
+    return cashback;
+  } catch (err) {
+    logger.warn({ err: (err as Error).message, tripId: params.tripId }, 'Rider cashback failed');
+    return 0;
+  }
+}
+
+// ─── refundTrip ──────────────────────────────────────────────
 /**
  * Refunds a payment (e.g., for disputed trips).
  * For CASH: marks as refunded (physical cash return handled offline).

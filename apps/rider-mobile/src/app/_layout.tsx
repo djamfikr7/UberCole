@@ -11,7 +11,7 @@
 
 import '../global.css';
 
-import type { ComponentType, ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import { Component, useEffect, useState } from 'react';
 import { ActivityIndicator, I18nManager, Text, View } from 'react-native';
 import { Slot, SplashScreen } from 'expo-router';

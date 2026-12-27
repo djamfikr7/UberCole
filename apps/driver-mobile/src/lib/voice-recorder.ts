@@ -54,7 +54,7 @@ export async function startVoiceRecording(): Promise<boolean> {
       return true;
     }
     if (Platform.OS !== 'web') {
-      const { Audio } = require('expo-av') as typeof import('expo-av');
+      const { Audio } = await import('expo-av');
       const perm = await Audio.requestPermissionsAsync();
       if (!perm.granted) return false;
       await Audio.setAudioModeAsync({ allowsRecordingIOS: true, playsInSilentModeIOS: true });

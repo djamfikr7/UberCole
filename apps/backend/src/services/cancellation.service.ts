@@ -97,17 +97,26 @@ export async function applyCancellationFinancials(
   if (!trip) return;
 
   await prisma.$transaction(async (tx) => {
-    // Charge rider (deduct from wallet if available)
+    // Charge rider (deduct from wallet if available).
+    // M-03: WalletTransaction.amount is a SIGNED delta of the wallet balance —
+    // negative for every debit, positive for every credit — so statements and
+    // any SUM(amount) report are correct.
     if (cancelledBy === 'RIDER' && trip.rider) {
       const wallet = await tx.wallet.findUnique({ where: { userId: trip.rider.id } });
       if (wallet && parseFloat(wallet.balance.toString()) >= result.feeAmount) {
-        const newBalance = parseFloat(wallet.balance.toString()) - result.feeAmount;
-        await tx.wallet.update({
+        const updated = await tx.wallet.update({
           where: { id: wallet.id },
           data: { balance: { decrement: result.feeAmount } },
+          select: { balance: true },
         });
         const walletTx = await tx.walletTransaction.create({
-          data: { walletId: wallet.id, type: 'DEBIT', amount: result.feeAmount, balanceAfter: newBalance, description: `Cancellation fee for trip ${tripId}` },
+          data: {
+            walletId: wallet.id,
+            type: 'DEBIT',
+            amount: -result.feeAmount,
+            balanceAfter: parseFloat(updated.balance.toString()),
+            description: `Cancellation fee for trip ${tripId}`,
+          },
         });
         await postWalletMovement(tx, {
           walletTxId: walletTx.id,
@@ -123,17 +132,24 @@ export async function applyCancellationFinancials(
       }
     }
 
-    // Compensate driver
-    if (trip.driver && result.driverCompensation > 0) {
+    // Compensate the driver only when the RIDER cancelled late — a driver
+    // cancelling their own trip must never be paid for it.
+    if (cancelledBy === 'RIDER' && trip.driver && result.driverCompensation > 0) {
       const driverWallet = await tx.wallet.findUnique({ where: { userId: trip.driver.userId } });
       if (driverWallet) {
-        const newBalance = parseFloat(driverWallet.balance.toString()) + result.driverCompensation;
-        await tx.wallet.update({
+        const updated = await tx.wallet.update({
           where: { id: driverWallet.id },
           data: { balance: { increment: result.driverCompensation } },
+          select: { balance: true },
         });
         const walletTx = await tx.walletTransaction.create({
-          data: { walletId: driverWallet.id, type: 'CREDIT', amount: result.driverCompensation, balanceAfter: newBalance, description: `Driver compensation for cancelled trip ${tripId}` },
+          data: {
+            walletId: driverWallet.id,
+            type: 'CREDIT',
+            amount: result.driverCompensation,
+            balanceAfter: parseFloat(updated.balance.toString()),
+            description: `Driver compensation for cancelled trip ${tripId}`,
+          },
         });
         await postWalletMovement(tx, {
           walletTxId: walletTx.id,

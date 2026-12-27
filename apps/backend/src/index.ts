@@ -80,13 +80,17 @@ const JWT_REFRESH_SECRET = process.env.JWT_REFRESH_SECRET || 'ubercole-dev-refre
 // Fail closed in production: the development fallbacks above must never ship
 // to a VPS (a known secret lets anyone mint valid access tokens).
 if (process.env.NODE_ENV === 'production') {
+  const MIN_SECRET_LENGTH = 32;
   const weakSecrets = [
     !process.env.JWT_SECRET || JWT_SECRET === 'ubercole-dev-jwt-secret-change-me',
     !process.env.JWT_REFRESH_SECRET || JWT_REFRESH_SECRET === 'ubercole-dev-refresh-secret-change-me',
+    // S-05: reject short secrets too — a 12-char secret is brute-forceable.
+    (process.env.JWT_SECRET ?? '').length < MIN_SECRET_LENGTH,
+    (process.env.JWT_REFRESH_SECRET ?? '').length < MIN_SECRET_LENGTH,
   ];
   if (weakSecrets.some(Boolean)) {
     throw new Error(
-      'JWT_SECRET and JWT_REFRESH_SECRET must be set to strong, non-default values in production',
+      `JWT_SECRET and JWT_REFRESH_SECRET must be set to strong, non-default values of at least ${MIN_SECRET_LENGTH} characters in production`,
     );
   }
 }
@@ -154,12 +158,46 @@ async function startServer() {
     secret: JWT_SECRET,
     sign: { expiresIn: '15m' },
   });
-  // Global API rate limit. Strict in production; relaxed in development so the
-  // multi-panel simulator's polling (rider/driver/health) and repeated E2E runs
-  // don't trip 429s during local testing.
+  // Global API rate limit (T-07 / A-05, audit 2026-12-26).
+  //
+  // The old limiter was 100 req/min keyed on request.ip only. Algerian mobile
+  // carriers use CGNAT, so 20–40 riders/drivers behind one public IP shared a
+  // single 100/min bucket and got random 429s on /accept, /arrive, /start,
+  // /complete (non-GET requests are not retried by the client). Now:
+  //   - authenticated requests are keyed by userId with a generous budget,
+  //   - anonymous requests are keyed by IP with a modest budget,
+  //   - credential endpoints (/auth/login|register|forgot-password|…) keep a
+  //     strict per-IP limit (brute-force protection is exactly where you DO
+  //     want IP keying).
+  // Development stays relaxed so simulator polling and E2E reruns don't trip.
+  const IS_PRODUCTION = process.env.NODE_ENV === 'production';
+  const AUTH_ROUTE_RE = /^\/api\/v1\/auth\/(login|register|forgot-password|reset-password|verify|refresh|resend)/;
+  const AUTH_LIMIT = Number(process.env.RATE_LIMIT_AUTH_MAX) || (IS_PRODUCTION ? 20 : 500);
+  const ANON_LIMIT = Number(process.env.RATE_LIMIT_ANON_MAX) || (IS_PRODUCTION ? 120 : 2000);
+  const USER_LIMIT = Number(process.env.RATE_LIMIT_USER_MAX) || (IS_PRODUCTION ? 900 : 6000);
+
   await fastify.register(rateLimit, {
-    max: Number(process.env.RATE_LIMIT_MAX) || (process.env.NODE_ENV === 'production' ? 100 : 1000),
     timeWindow: '1 minute',
+    keyGenerator: (request) => {
+      const url = request.raw.url ?? request.url ?? '';
+      if (AUTH_ROUTE_RE.test(url)) return `auth:${request.ip}`;
+      const auth = request.headers.authorization;
+      const token = auth?.startsWith('Bearer ') ? auth.slice(7) : null;
+      if (token) {
+        try {
+          const payload = fastify.jwt.verify(token) as { userId?: string };
+          if (payload.userId) return `user:${payload.userId}`;
+        } catch {
+          // invalid/expired token → fall through to the IP bucket
+        }
+      }
+      return `ip:${request.ip}`;
+    },
+    max: (request) => {
+      const url = request.raw.url ?? request.url ?? '';
+      if (AUTH_ROUTE_RE.test(url)) return AUTH_LIMIT;
+      return request.headers.authorization ? USER_LIMIT : ANON_LIMIT;
+    },
   });
   // Multipart uploads (voice recordings, documents) — 25MB cap
   await fastify.register(multipart, { limits: { fileSize: 25 * 1024 * 1024 } });
@@ -173,9 +211,17 @@ async function startServer() {
       servers: [{ url: `http://localhost:${PORT}`, description: 'Local dev' }],
     },
   });
-  await fastify.register(swaggerUi, {
-    routePrefix: '/docs',
-  });
+  // A-04: the Swagger UI route was mounted unconditionally, so the full API
+  // surface (route list, payload shapes) was public in production. Only mount
+  // it outside production or when ENABLE_API_DOCS=true is set explicitly.
+  const exposeDocs = process.env.ENABLE_API_DOCS === 'true' || !IS_PRODUCTION;
+  if (exposeDocs) {
+    await fastify.register(swaggerUi, {
+      routePrefix: '/docs',
+    });
+  } else {
+    fastify.log.info('API docs (/docs) disabled in production (set ENABLE_API_DOCS=true to enable)');
+  }
 
   // --- Decorate with shared services ---
   fastify.decorate('prisma', prisma);

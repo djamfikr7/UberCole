@@ -172,25 +172,20 @@ export default function TripChatScreen() {
   // (polling above stays as the offline/fallback sync path)
   useEffect(() => {
     if (!tripId) return;
-    let socket: Socket | null = null;
-    let cancelled = false;
-    (async () => {
-      socket = io(SOCKET_URL, {
-        transports: ['websocket'],
-        // Refresh the JWT on every (re)connect; a static token expires after 15m.
-        auth: (cb) => {
-          void getValidAccessToken().then((t) => cb({ token: t }));
-        },
-      });
-      socket.on('connect', () => socket?.emit('trip:join', tripId));
-      socket.on('reconnect', () => socket?.emit('trip:join', tripId));
-      socket.on('message:new', (msg: ChatMessage) => {
-        setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
-      });
-    })();
+    const socket: Socket = io(SOCKET_URL, {
+      transports: ['websocket'],
+      // Refresh the JWT on every (re)connect; a static token expires after 15m.
+      auth: (cb) => {
+        void getValidAccessToken().then((t) => cb({ token: t }));
+      },
+    });
+    socket.on('connect', () => socket.emit('trip:join', tripId));
+    socket.on('reconnect', () => socket.emit('trip:join', tripId));
+    socket.on('message:new', (msg: ChatMessage) => {
+      setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
+    });
     return () => {
-      cancelled = true;
-      socket?.disconnect();
+      socket.disconnect();
     };
   }, [tripId]);
 

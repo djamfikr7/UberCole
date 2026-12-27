@@ -12,7 +12,7 @@
  * Localized AR/EN/FR via @ubercole/shared i18n.
  */
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
   View,
@@ -23,7 +23,6 @@ import {
 } from 'react-native';
 import { router } from 'expo-router';
 import MapView, { PROVIDER_DEFAULT, Marker } from 'react-native-maps';
-import type { Region } from 'react-native-maps';
 import { Ionicons } from '@expo/vector-icons';
 import * as ExpoLocation from 'expo-location';
 import { useI18n } from '@ubercole/shared';
@@ -34,17 +33,15 @@ import { useAuthStore } from '../../lib/auth';
 import { apiRequest } from '../../lib/api-client';
 import { useCurrentLocation } from '../../lib/use-current-location';
 
-/** Live driver telemetry fetched from the platform orchestrator (/status). */
-interface LiveDriverInfo {
-  id: string;
-  lat: number;
-  lng: number;
-  phase?: string;
-}
-
 /**
  * Service tile registry — the single source of truth for the hub grid.
  * Adding a vertical = one entry here (icon, brand color, i18n label, route).
+ *
+ * F-01 (audit 2026-12-26): every vertical tile carries the feature flag that
+ * gates it on the backend. A tile renders only when its flag is enabled (the
+ * public flag endpoint is unauthenticated), so the hub never offers a service
+ * that would reject the request with 403 FEATURE_DISABLED. `ride` and
+ * `loyalty` have no flag — they are always available.
  */
 const SERVICE_TILES: Array<{
   key: string;
@@ -52,15 +49,16 @@ const SERVICE_TILES: Array<{
   labelKey: string;
   route: string;
   color: string;
+  flagKey?: string;
 }> = [
   { key: 'ride', icon: 'car', labelKey: 'nav.home', route: '/(tabs)/request-ride', color: '#FB2576' },
-  { key: 'scooter', icon: 'bicycle', labelKey: 'fleet.title', route: '/(tabs)/fleet', color: '#0E9F7B' },
-  { key: 'food', icon: 'restaurant', labelKey: 'food.title', route: '/(tabs)/food', color: '#FFB020' },
-  { key: 'grocery', icon: 'basket', labelKey: 'grocery.title', route: '/(tabs)/grocery', color: '#B8337F' },
-  { key: 'courier', icon: 'cube', labelKey: 'courier.title', route: '/(tabs)/courier', color: '#6BB8FF' },
-  { key: 'roadside', icon: 'car-sport', labelKey: 'roadside.title', route: '/(tabs)/roadside', color: '#FF5A6E' },
-  { key: 'shared', icon: 'people', labelKey: 'shared.title', route: '/(tabs)/shared-rides', color: '#FFB020' },
-  { key: 'negotiate', icon: 'pricetag', labelKey: 'trip.negotiate', route: '/(tabs)/negotiate', color: '#0E9F7B' },
+  { key: 'scooter', icon: 'bicycle', labelKey: 'fleet.title', route: '/(tabs)/fleet', color: '#0E9F7B', flagKey: 'fleet_sharing' },
+  { key: 'food', icon: 'restaurant', labelKey: 'food.title', route: '/(tabs)/food', color: '#FFB020', flagKey: 'food_delivery' },
+  { key: 'grocery', icon: 'basket', labelKey: 'grocery.title', route: '/(tabs)/grocery', color: '#B8337F', flagKey: 'food_delivery' },
+  { key: 'courier', icon: 'cube', labelKey: 'courier.title', route: '/(tabs)/courier', color: '#6BB8FF', flagKey: 'courier_delivery' },
+  { key: 'roadside', icon: 'car-sport', labelKey: 'roadside.title', route: '/(tabs)/roadside', color: '#FF5A6E', flagKey: 'vehicle_services' },
+  { key: 'shared', icon: 'people', labelKey: 'shared.title', route: '/(tabs)/shared-rides', color: '#FFB020', flagKey: 'shared_rides' },
+  { key: 'negotiate', icon: 'pricetag', labelKey: 'trip.negotiate', route: '/(tabs)/negotiate', color: '#0E9F7B', flagKey: 'negotiable_pricing' },
   { key: 'loyalty', icon: 'trophy', labelKey: 'loyalty.title', route: '/(tabs)/loyalty', color: '#B8337F' },
 ];
 
@@ -96,34 +94,11 @@ export default function HomeScreen() {
   const signal = '#FB2576';
   const mint = isDark ? '#37E0AE' : '#0E9F7B';
 
-  // Live driver proximity — poll the platform orchestrator every 4s so the
-  // map shows the REAL roaming driver, not static mock dots.
-  const ORCH = process.env.EXPO_PUBLIC_ORCHESTRATOR_URL || 'http://localhost:8787';
-  const [liveDrivers, setLiveDrivers] = useState<LiveDriverInfo[]>([]);
-  useEffect(() => {
-    let active = true;
-    const poll = async () => {
-      try {
-        const res = await fetch(`${ORCH}/status`);
-        const st = await res.json();
-        if (!res.ok || !st?.driver?.pos) return;
-        if (active) {
-          const d = st.driver;
-          setLiveDrivers([
-            {
-              id: 'demo-driver',
-              lat: d.pos.lat,
-              lng: d.pos.lng,
-              phase: d.state?.phase ?? 'IDLE',
-            },
-          ]);
-        }
-      } catch { /* orchestrator offline — keep last known */ }
-    };
-    poll();
-    const t = setInterval(poll, 4000);
-    return () => { active = false; clearInterval(t); };
-  }, [ORCH]);
+  // F-02 (audit 2026-12-26): the orchestrator poll that drew a fake
+  // `demo-driver` marker from http://localhost:8787 has been removed. It ran
+  // in production builds (no __DEV__ guard) and showed a ghost driver that no
+  // rider could ever be matched with. Live driver positions arrive through the
+  // trip room once a trip is matched.
 
   // Seed the pickup from the device location on first mount so the map starts
   // near the rider instead of the Algiers demo centre. Best-effort: the last
@@ -278,6 +253,23 @@ export default function HomeScreen() {
     refetchInterval: 60000,
   });
 
+  // ── Feature flags: gate the vertical tiles (F-01) ────────────────────
+  // Public, unauthenticated endpoint. Until the flags arrive only the
+  // unflagged tiles (ride, loyalty) render — a disabled vertical must never
+  // be offered as a dead-end screen that rejects the final submit with 403.
+  const flagsQuery = useQuery({
+    queryKey: ['home', 'feature-flags'],
+    queryFn: async () => {
+      const res = await apiRequest<{ flags: Record<string, boolean> }>(
+        '/admin-ext/feature-flags/public',
+      );
+      return res.ok ? (res.data.flags ?? {}) : {};
+    },
+    refetchInterval: 60000,
+  });
+  const flags = flagsQuery.data ?? {};
+  const visibleTiles = SERVICE_TILES.filter((s) => !s.flagKey || flags[s.flagKey] === true);
+
   // ── Recent destinations: real completed trip history (no hardcoded city) ──
   interface RecentDestination {
     id: string;
@@ -345,13 +337,6 @@ export default function HomeScreen() {
           showsUserLocation
           onPress={handleMapPress}
         >
-          {liveDrivers.map((d) => (
-            <Marker key={d.id} coordinate={{ latitude: d.lat, longitude: d.lng }} tracksViewChanges={false}>
-              <View className="w-9 h-9 rounded-full bg-surface-card items-center justify-center shadow-md">
-                <Ionicons name="car" size={20} color={mint} />
-              </View>
-            </Marker>
-          ))}
           {pickup && (
             <Marker
               coordinate={{ latitude: pickup.latitude, longitude: pickup.longitude }}
@@ -516,7 +501,7 @@ export default function HomeScreen() {
             ) : null}
           </View>
           <View className="flex-row flex-wrap mb-md">
-            {SERVICE_TILES.map((s) => (
+            {visibleTiles.map((s) => (
               <TouchableOpacity
                 key={s.key}
                 className="w-[31%] items-center py-md mx-[1%] rounded-xl border border-border bg-surface-card"

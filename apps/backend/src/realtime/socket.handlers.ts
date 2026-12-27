@@ -145,6 +145,57 @@ export function emitDispatchAlertToOps(alert: Record<string, unknown>): void {
 
 let _prisma: PrismaClient | null = null;
 
+/**
+ * Bind the module-level Socket.IO + Prisma handles used by every emit helper
+ * above (`emitTripStatus`, `emitDriverStatus`, `emitMatchFound`, …).
+ *
+ * RT-02: `setupSocketHandlers` used to be the only place assigning these
+ * globals, so the separate worker process (`worker.ts`, WORKERS_INLINE=false)
+ * created a headless `SocketIOServer` and passed it to the matching worker
+ * while every `emit*` helper silently no-op'd because `_io` was still null.
+ * The worker now calls this directly.
+ */
+export function bindRealtimeServices(io: SocketIOServer, prisma: PrismaClient): void {
+  _io = io;
+  _prisma = prisma;
+}
+
+/** True once bindRealtimeServices/setupSocketHandlers has run (tests/diagnostics). */
+export function realtimeServicesBound(): boolean {
+  return _io !== null;
+}
+
+/**
+ * Tell the previous driver they no longer own the trip (RT-02).
+ *
+ * `emitTripStatus` resolves the trip's *current* driver after reassignment has
+ * committed, i.e. the new driver — the old driver's socket kept the trip on
+ * screen and stayed in `trip:{id}` (chat + live GPS). This sends a dedicated
+ * `trip:reassigned` to the old driver's personal room and force-leaves their
+ * sockets from the trip room.
+ */
+export function emitTripReassigned(
+  tripId: string,
+  previousDriverUserId: string,
+  newDriverUserId: string,
+  reason: 'REASSIGNED' = 'REASSIGNED',
+): void {
+  if (!_io) return;
+  _io.to(`user:${previousDriverUserId}`).emit('trip:reassigned', {
+    tripId,
+    reason,
+    newDriverUserId,
+  });
+  try {
+    _io.in(`user:${previousDriverUserId}`).socketsLeave(`trip:${tripId}`);
+  } catch (err) {
+    logger.warn(
+      { err: (err as Error).message, tripId, previousDriverUserId },
+      'emitTripReassigned: socketsLeave failed',
+    );
+  }
+}
+
 // ─── Re-offer pending trips after a driver reconnects ─────────
 // An offer is delivered once and expires after 30 s. If the driver app was
 // frozen/disconnected when it was sent (common on aggressive Android battery
@@ -209,8 +260,7 @@ async function requeuePendingTripsForDriver(prisma: PrismaClient, redis: Redis, 
 }
 
 export function setupSocketHandlers(io: SocketIOServer, prisma: PrismaClient, redis: Redis) {
-  _io = io;
-  _prisma = prisma;
+  bindRealtimeServices(io, prisma);
   // --- Authentication middleware ---
   io.use(async (socket: Socket, next) => {
     const token = socket.handshake.auth?.token as string;

@@ -15,6 +15,7 @@ const { getDefaultConfig } = require('expo/metro-config');
 const { FileStore } = require('metro-cache');
 const { withNativeWind } = require('nativewind/metro');
 const path = require('path');
+const fs = require('fs');
 
 const projectRoot = __dirname;
 const monorepoRoot = path.resolve(projectRoot, '../..');
@@ -32,6 +33,12 @@ config.cacheStores = [new FileStore({ root: path.join(projectRoot, '.metro-cache
 // monorepo root, so Metro's default os.tmpdir()/metro-file-map-<hash> is a
 // single shared file (hash depends only on watchFolders). Per-app dirs.
 config.fileMapCacheDirectory = path.join(projectRoot, '.metro-file-map');
+
+// S-07: Metro never creates these directories itself. On a clean checkout the
+// file-map / cache writes failed with ENOENT ("... .metro-file-map ... no such
+// file or directory"). Create them before Metro boots.
+fs.mkdirSync(path.join(projectRoot, '.metro-cache'), { recursive: true });
+fs.mkdirSync(config.fileMapCacheDirectory, { recursive: true });
 
 // Cap bundler parallelism: the default worker count makes the release bundle
 // crash on this Windows machine (0xC0000409). Two workers is stable.
@@ -65,6 +72,11 @@ config.resolver.resolveRequest = (context, moduleName, platform) => {
   if (moduleName === 'react-native-maps') {
     const target = platform === 'web' ? mapsWebStub : mapsNativeBridge;
     return { type: 'sourceFile', filePath: target };
+  }
+  // MapLibre GL JS/CSS are inlined verbatim into the WebView HTML by the native
+  // bridge; treat them as raw text assets, not JS modules.
+  if (moduleName.includes('maplibre-gl.bundle.js') || moduleName.includes('maplibre-gl.bundle.css')) {
+    return { type: 'sourceFile', filePath: path.resolve(monorepoRoot, 'packages/ui/src', path.basename(moduleName)) };
   }
   // Pin react / react-dom (and their subpaths) to the app's React 18 copies.
   if (

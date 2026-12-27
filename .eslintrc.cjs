@@ -55,6 +55,10 @@ module.exports = {
     '.turbo/',
     '.next/',
     '.expo/',
+    // Vendored research/spec extracts (460+ md, 50+ ts reference files from
+    // other projects) — never compiled, never shipped. Linting them produced
+    // hundreds of noise errors that masked real ones in CI.
+    'docs/',
     '**/next-env.d.ts',
     '**/*-env.d.ts',
     'verification/',

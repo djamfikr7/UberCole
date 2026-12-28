@@ -44,7 +44,10 @@ export const notificationRoutes: FastifyPluginAsync = async (fastify: FastifyIns
   });
 
   // ── G2: device-token registration (push channel) ───────────────────
-  // POST /notifications/device-token — register/refresh a push token for this user.
+  // POST /notifications/device-token — register/refresh a real Expo push token.
+  // M-05: reject locally generated `dev-...` IDs; only genuine Expo push tokens
+  // from expo-notifications can be delivered by the Expo Push API.
+  const EXPO_TOKEN_RE = /^Expo(?:nent)?PushToken\[.+\]$/;
   fastify.post('/device-token', auth, async (request, reply) => {
     const parse = z.object({
       token: z.string().min(8).max(500),
@@ -54,6 +57,11 @@ export const notificationRoutes: FastifyPluginAsync = async (fastify: FastifyIns
       return reply.status(400).send({ error: 'VALIDATION_ERROR', message: 'token (min 8 chars) and platform required' });
     }
     const { token, platform } = parse.data;
+    if (!EXPO_TOKEN_RE.test(token)) {
+      // Purge any legacy fake token stored for this user so it is never retried.
+      await prisma.deviceToken.deleteMany({ where: { userId: userIdOf(request), token: { not: { startsWith: 'Expo' } } } });
+      return reply.status(400).send({ error: 'INVALID_PUSH_TOKEN', message: 'A real Expo push token is required (M-05)' });
+    }
     // Same token may move between users (device handover) — re-point it.
     await prisma.deviceToken.upsert({
       where: { token },

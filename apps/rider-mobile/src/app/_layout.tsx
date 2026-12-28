@@ -20,6 +20,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { I18nProvider } from '@ubercole/shared';
 import { ThemeProvider, useTheme } from '@ubercole/ui';
 import { useAuthStore } from '../lib/auth';
+import { startNotificationSocket } from '../lib/notification-socket';
 import { hasOnboarded } from '../lib/onboarding';
 import OnboardingFlow from '../components/onboarding/OnboardingFlow';
 
@@ -71,13 +72,18 @@ export default function RootLayout() {
   const bootstrap = useAuthStore((s) => s.bootstrap);
 
   useEffect(() => {
+    let stopNotifications: (() => void) | undefined;
     async function init() {
       await bootstrap();
+      // RT-01 (client): foreground `notification:new` listener (Expo Push
+      // handles background/closed app delivery).
+      stopNotifications = startNotificationSocket(queryClient);
       setOnboarded(await hasOnboarded());
       setAppReady(true);
       await SplashScreen.hideAsync();
     }
     init();
+    return () => stopNotifications?.();
   }, [bootstrap]);
 
   if (!appReady) {

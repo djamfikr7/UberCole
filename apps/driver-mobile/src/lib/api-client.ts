@@ -1,4 +1,5 @@
 import * as SecureStore from 'expo-secure-store';
+import * as Notifications from 'expo-notifications';
 
 const API_URL = process.env.EXPO_PUBLIC_API_URL || 'http://localhost:3001';
 
@@ -137,15 +138,19 @@ async function tryRefresh(): Promise<string | null> {
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const token = await getToken();
+  // FormData (KYC multipart upload) must be passed through untouched so the
+  // runtime sets the multipart boundary; JSON bodies are serialized below.
   // Use null (not undefined) for body so the fetch signature is satisfied
   // under exactOptionalPropertyTypes (BodyInit | null).
-  const bodyPayload: string | null = body !== undefined && body !== null ? JSON.stringify(body) : null;
+  const isForm = typeof FormData !== 'undefined' && body instanceof FormData;
+  const bodyPayload: BodyInit | null =
+    body === undefined || body === null ? null : isForm ? (body as FormData) : JSON.stringify(body);
 
-  // Only send Content-Type when there IS a body — Fastify rejects
+  // Only send Content-Type for JSON bodies — Fastify rejects
   // "Body cannot be empty when content-type is set to application/json"
-  // on bodyless POSTs (deliveries assign/pickup/deliver, jobs, etc.).
+  // on bodyless POSTs, and multipart needs the runtime-generated boundary.
   const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
-  if (bodyPayload !== null) headers['Content-Type'] = 'application/json';
+  if (bodyPayload !== null && !isForm) headers['Content-Type'] = 'application/json';
 
   const maxRetries = method === 'GET' ? MAX_GET_RETRIES : 0;
   let refreshed = false;
@@ -233,22 +238,31 @@ async function secureWrite(key: string, value: string): Promise<void> {
   }
 }
 
-async function getOrCreateDeviceId(): Promise<string> {
-  const existing = await secureRead(DEVICE_ID_KEY);
-  if (existing) return existing;
-  const id = `dev-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-  await secureWrite(DEVICE_ID_KEY, id);
-  return id;
+const EXPO_TOKEN_RE = /^Expo(?:nent)?PushToken\[.+\]$/;
+
+// Show incoming push banners while the app is in the foreground (M-05).
+Notifications.setNotificationHandler({
+  handleNotification: async () => ({ shouldShowAlert: true, shouldPlaySound: true, shouldSetBadge: true }),
+});
+
+async function getExpoPushToken(): Promise<string | null> {
+  if (typeof window !== 'undefined' && window.document) return null;
+  const { status } = await Notifications.requestPermissionsAsync();
+  if (status !== 'granted') return null;
+  const { data } = await Notifications.getExpoPushTokenAsync();
+  return EXPO_TOKEN_RE.test(data) ? data : null;
 }
 
-/** Register this install's push token with the backend (G2). Never throws. */
+/** Register this install's real Expo push token with the backend (M-05). Never throws. */
 export async function registerDeviceToken(): Promise<void> {
   try {
-    const token = await getOrCreateDeviceId();
+    const token = await getExpoPushToken();
+    if (!token) return; // permission denied / web — never register a fake dev-... ID
     await api.post('/api/v1/notifications/device-token', {
       token,
-      platform: typeof window !== 'undefined' && window.document ? 'WEB' : 'ANDROID',
+      platform: 'ANDROID',
     });
+    await secureWrite(DEVICE_ID_KEY, token);
   } catch {
     // Non-fatal: offline or backend down — retried on next login/restore.
   }
@@ -260,6 +274,7 @@ export async function unregisterDeviceToken(): Promise<void> {
     const token = await secureRead(DEVICE_ID_KEY);
     if (!token) return;
     await api.del('/api/v1/notifications/device-token', { token });
+    await SecureStore.deleteItemAsync(DEVICE_ID_KEY).catch(() => undefined);
   } catch {
     // Non-fatal.
   }

@@ -45,6 +45,18 @@ let refreshInFlight: Promise<string | null> | null = null;
  */
 export const SESSION_COOKIE_MAX_AGE_SEC = 15 * 60;
 
+/**
+ * F-04: server-stored KYC documents are referenced as `kyc/<key>`. Resolve
+ * them to the authenticated download endpoint (JWT via ?token for <img>/<a>),
+ * never to a public permanent URL. External https URLs pass through.
+ */
+export function kycDocumentUrl(fileUrl: string): string {
+  if (!fileUrl.startsWith('kyc/')) return fileUrl;
+  const token = typeof window !== 'undefined' ? localStorage.getItem('access_token') : null;
+  const key = encodeURIComponent(fileUrl.slice(4));
+  return `${API_URL}/api/v1/verification/files/${key}${token ? `?token=${encodeURIComponent(token)}` : ''}`;
+}
+
 /** Write (or clear, with null) the middleware presence cookie. */
 export function setAccessCookie(token: string | null): void {
   if (typeof document === 'undefined') return;

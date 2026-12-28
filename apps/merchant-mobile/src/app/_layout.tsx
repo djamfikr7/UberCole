@@ -18,6 +18,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { I18nProvider } from '@ubercole/shared';
 import { ThemeProvider, useTheme } from '@ubercole/ui';
 import { useAuthStore } from '../lib/auth';
+import { startNotificationSocket } from '../lib/notification-socket';
 
 SplashScreen.preventAutoHideAsync();
 
@@ -32,11 +33,14 @@ export default function RootLayout() {
   const bootstrap = useAuthStore((s) => s.bootstrap);
 
   useEffect(() => {
+    let stopNotifications: (() => void) | undefined;
     (async () => {
       await bootstrap();
+      stopNotifications = startNotificationSocket(queryClient);
       setAppReady(true);
       await SplashScreen.hideAsync();
     })();
+    return () => stopNotifications?.();
   }, [bootstrap]);
 
   if (!appReady) {

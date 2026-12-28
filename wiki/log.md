@@ -1106,3 +1106,9 @@ Previously required a manual `psql` step + `read -r` pause. Now:
 - Executed on the VPS against the live Postgres/Redis: **20 passed, 0 failed**, trip `cmy6eqb4q006b2oejcz6yb9er`, `match:failed=0`, `NO_DRIVER_FOUND` notifications=0, cash confirmed (driver earning 3.91 DA). Report: `tests/reports/live-vps-e2e-2026-12-28.json`.
 - Root cause of the historical 117 `NO_DRIVER_FOUND` BIKE trips is supply/geo, not code: the only ONLINE driver (`biker@ubercole.test`, BIKE) was parked at 36.199385/5.420725 (~70 km east of Algiers) while requests originated in Algiers, outside the 5/10/20 km matching radii; the two ECONOMY drivers were OFFLINE. With the driver ONLINE within 5 km of pickup, matching succeeded immediately.
 - Committed remediation as `bb25201` on branch `fix/2026-12-26-audit-remediation` (stacked on `consolidation/2026-12-15`, PR #8) and opened **PR #9**: https://github.com/djamfikr7/UberCole/pull/9
+
+## 2026-12-28 - Next steps: web consoles + M-05/RT-01 client + F-04 (PR #9)
+- Rebuilt and restarted `ubercole-admin-web` (:3000 / HTTPS :8443) and `ubercole-dispatcher-web` (:3010 / HTTPS :8444) on the VPS after backing up both `.next` dirs; `/login` 200 on all four endpoints; admin F-05 session cookie fix is now live.
+- M-05: real Expo push tokens in rider/driver/merchant apps + Expo Push API sender with ticket/receipt invalid-token pruning; backend deployed, 4 legacy `dev-...` tokens pruned, fake token rejected (400 INVALID_PUSH_TOKEN), valid Expo token accepted (200).
+- RT-01 client: `notification:new` socket listeners added to all three mobile apps.
+- F-04: multipart KYC upload + authenticated `/verification/files/:key` download + `INTERCITY_PERMIT` enum; backend and admin-web deployed. Live checks: multipart upload 201, admin download 200 image/png, other user 403, no token 401, legacy `file://` JSON 400; test document cleaned up.

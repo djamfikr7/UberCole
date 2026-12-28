@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { Platform, ToastAndroid } from 'react-native';
 import { io, type Socket } from 'socket.io-client';
 import { api, getValidAccessToken } from '../lib/api-client';
 
@@ -548,8 +549,20 @@ export async function initDriverSocket(): Promise<() => void> {
       void useDriverStore.getState();
     };
 
+    // RT-01 (client): foreground notification listener so push payloads that
+    // arrive while the app is open also update the UI (toast + payment refresh).
+    const onNotification = (n: { title?: string; body?: string; type?: string }) => {
+      if (Platform.OS === 'android' && n.title) {
+        ToastAndroid.show(`${n.title}${n.body ? `: ${n.body}` : ''}`, ToastAndroid.SHORT);
+      }
+      if (n.type === 'PAYMENT_CONFIRMED' || n.type === 'TRIP_COMPLETED') {
+        void loadPendingPayments().catch(() => undefined);
+      }
+    };
+
     socket.on('connect', onConnect);
     socket.on('connect_error', onConnectError);
+    socket.on('notification:new', onNotification);
     socket.on('trip:offer', onOffer);
     socket.on('match:found', onMatchFound);
     socket.on('negotiation:offer', onNegotiationOffer);
@@ -563,6 +576,7 @@ export async function initDriverSocket(): Promise<() => void> {
     _cleanupListeners = () => {
       socket.off('connect', onConnect);
       socket.off('connect_error', onConnectError);
+      socket.off('notification:new', onNotification);
       socket.off('trip:offer', onOffer);
       socket.off('match:found', onMatchFound);
       socket.off('negotiation:offer', onNegotiationOffer);

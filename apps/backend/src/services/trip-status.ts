@@ -20,6 +20,23 @@ export const ACTIVE_TRIP_STATUSES = [
   'IN_PROGRESS',
 ] as const;
 
+/**
+ * Live (in-flight) trips — every active status EXCEPT `SCHEDULED` (T-05).
+ *
+ * A scheduled ride is a future booking, not a trip happening now: it must not
+ * appear in `?status=active` lists (rider home rehydrate, driver active-trip
+ * polling, "active trips" KPIs) and must not block an immediate request.
+ * `SCHEDULED` rows are queried explicitly with `?status=SCHEDULED`.
+ */
+export const IN_FLIGHT_TRIP_STATUSES = [
+  'REQUESTED',
+  'MATCHING',
+  'MATCHED',
+  'DRIVER_ARRIVING',
+  'ARRIVED',
+  'IN_PROGRESS',
+] as const;
+
 /** Non-terminal non-SCHEDULED trips older than this are stale, not active. */
 export const STALE_ACTIVE_AFTER_MS = 24 * 60 * 60 * 1000;
 

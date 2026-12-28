@@ -13,9 +13,7 @@ import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import { apiRequest } from '../lib/api-client';
 import {
-  mapServerTripStatus,
   canAdvanceRiderPhase,
-  STATUS_RANK,
   type RiderPhase,
 } from '../lib/trip-status';
 
@@ -97,7 +95,9 @@ export interface CurrentTrip {
 const SERVER_TO_STORE: Record<string, TripStatus> = {
   REQUESTED: 'searching',
   MATCHING: 'searching',
-  SCHEDULED: 'searching',
+  // T-05: SCHEDULED is intentionally absent — a future booking must never
+  // rehydrate as an active "searching" card. `/trips?status=active` now
+  // excludes SCHEDULED on the server as well.
   NO_DRIVER_FOUND: 'no_driver_found',
   COMPLETED: 'completed',
   CANCELLED_BY_RIDER: 'cancelled',

@@ -23,7 +23,10 @@ import { isPointInZone } from '../utils/geo.js';
 const PER_MINUTE_DZD = 25; // fleet pricing (wallet-only)
 const UNLOCK_FEE_DZD = 50;
 
-class InsufficientBalanceError extends Error {}
+const endRideSchema = z.object({
+  lat: z.number().min(-90).max(90).optional(),
+  lng: z.number().min(-180).max(180).optional(),
+});
 
 const vehicleSchema = z.object({
   type: z.enum(['SCOOTER', 'BICYCLE']),
@@ -232,9 +235,20 @@ export const fleetRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
   });
 
   // POST /fleet/rides/:id/end — end + charge per minute
+  // The ride ALWAYS ends: a short wallet becomes negative debt instead of
+  // blocking the end and stranding the rider with a running meter (audit
+  // 2026-12-26 V-07). Optional fresh GPS coordinates update the vehicle's
+  // parked position; ending outside a parking zone flags the vehicle for
+  // review rather than trapping the rider.
   fastify.post('/fleet/rides/:id/end', { preHandler: [authenticate] }, async (request, reply) => {
     const { userId } = request.user as { userId: string };
     const { id } = request.params as { id: string };
+    const parsedBody = endRideSchema.safeParse(request.body ?? {});
+    if (!parsedBody.success) {
+      return reply.status(400).send({ error: 'VALIDATION_ERROR', details: parsedBody.error.flatten() });
+    }
+    const endLat = parsedBody.data.lat;
+    const endLng = parsedBody.data.lng;
     const ride = await prisma.fleetRide.findUnique({ where: { id }, include: { vehicle: true } });
     if (!ride || ride.userId !== userId || ride.status !== 'ACTIVE') {
       return reply.status(404).send({ error: 'NOT_FOUND', message: 'Active ride not found' });
@@ -242,6 +256,14 @@ export const fleetRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
 
     const minutes = Math.max(1, Math.ceil((Date.now() - ride.startedAt.getTime()) / 60000));
     const fare = minutes * PER_MINUTE_DZD;
+
+    let parkingReview = false;
+    if (endLat !== undefined && endLng !== undefined) {
+      const zones = await prisma.parkingZone.findMany({ where: { isActive: true }, select: { id: true, zoneGeo: true } });
+      if (zones.length > 0) {
+        parkingReview = !zones.some((zone) => isPointInZone({ lat: endLat, lng: endLng }, zone.zoneGeo));
+      }
+    }
 
     try {
       const result = await prisma.$transaction(async (tx) => {
@@ -254,20 +276,17 @@ export const fleetRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
         if (claimed.count === 0) {
           throw new ConflictError('Ride already ended', 'ALREADY_ENDED');
         }
-        const debited = await tx.wallet.updateMany({
-          where: { userId, balance: { gte: fare } },
-          data: { balance: { decrement: fare } },
+        const wallet = await tx.wallet.upsert({
+          where: { userId },
+          create: { userId, balance: -fare },
+          update: { balance: { decrement: fare } },
         });
-        if (debited.count === 0) {
-          throw new InsufficientBalanceError(`Top up wallet (need ${fare} DA)`);
-        }
-        const updatedWallet = await tx.wallet.findUniqueOrThrow({ where: { userId } });
         const walletTx = await tx.walletTransaction.create({
           data: {
-            walletId: updatedWallet.id,
+            walletId: wallet.id,
             type: 'FLEET_RIDE',
             amount: -fare,
-            balanceAfter: Number(updatedWallet.balance),
+            balanceAfter: Number(wallet.balance),
             description: `Fleet ride ${ride.vehicle.qrCode} (${minutes} min)`,
             reference: ride.id,
           },
@@ -281,22 +300,31 @@ export const fleetRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
           refType: 'FleetRide',
           refId: ride.id,
         });
-        await tx.fleetVehicle.update({ where: { id: ride.vehicleId }, data: { status: 'AVAILABLE' } });
+        await tx.fleetVehicle.update({
+          where: { id: ride.vehicleId },
+          data: {
+            status: parkingReview ? 'PARKING_REVIEW' : 'AVAILABLE',
+            ...(endLat !== undefined && endLng !== undefined ? { lat: endLat, lng: endLng } : {}),
+          },
+        });
         return tx.fleetRide.update({
           where: { id },
           // paymentId links the ride to the wallet charge that was just made
           // (there is no Payment row for fleet rides - Payment is trip-only).
-          // Without it the ride looked unpaid even though the wallet was debited.
           data: { paymentId: walletTx.id },
         });
       });
-      return reply.send({ ride: result });
+      const walletAfter = await prisma.wallet.findUnique({ where: { userId }, select: { balance: true } });
+      const balance = Number(walletAfter?.balance ?? 0);
+      return reply.send({
+        ride: result,
+        walletBalance: balance,
+        outstandingDebt: Math.max(0, -balance),
+        parkingReview,
+      });
     } catch (err) {
       if (err instanceof ConflictError) {
         return reply.status(409).send({ error: err.code, message: err.message });
-      }
-      if (err instanceof InsufficientBalanceError) {
-        return reply.status(402).send({ error: 'INSUFFICIENT_BALANCE', message: err.message });
       }
       throw err;
     }

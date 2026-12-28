@@ -10,9 +10,10 @@ export const VALID_TRIP_TRANSITIONS: Readonly<Record<TripStatus, readonly TripSt
   MATCHING: ['MATCHED', 'NO_DRIVER_FOUND', 'CANCELLED_BY_RIDER', 'CANCELLED_BY_SYSTEM'],
   MATCHED: ['DRIVER_ARRIVING', 'ARRIVED', 'CANCELLED_BY_RIDER', 'CANCELLED_BY_DRIVER', 'CANCELLED_BY_SYSTEM'],
   DRIVER_ARRIVING: ['ARRIVED', 'CANCELLED_BY_RIDER', 'CANCELLED_BY_DRIVER', 'CANCELLED_BY_SYSTEM'],
-  // No rider/driver exit from ARRIVED is defined yet; stale system cleanup is
-  // the only conservative terminal path until no-show rules are specified.
-  ARRIVED: ['IN_PROGRESS', 'CANCELLED_BY_SYSTEM'],
+  // ARRIVED always has a timed exit (audit 2026-12-26 T-01): rider may cancel
+  // after the no-show grace window, driver may report a no-show, and the
+  // stale reaper can still clean up abandoned rows.
+  ARRIVED: ['IN_PROGRESS', 'CANCELLED_BY_RIDER', 'CANCELLED_BY_SYSTEM'],
   IN_PROGRESS: ['COMPLETED', 'CANCELLED_BY_SYSTEM'],
   NO_DRIVER_FOUND: [],
   COMPLETED: [],

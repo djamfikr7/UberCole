@@ -67,6 +67,7 @@
     "../../packages/shared/src/**/*.tsx",
     "../../packages/ui/src/**/*.ts",
     "../../packages/ui/src/**/*.tsx",
+    "../../packages/ui/src/*.bundle.js",
     "../../packages/types/src/**/*.ts",
     "../../packages/utils/src/**/*.ts",
     "../../packages/api/src/**/*.ts"

@@ -3,7 +3,7 @@
 import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Search, Car, Star, CheckCircle2 } from 'lucide-react';
-import { api } from '@/lib/api-client';
+import { api, kycDocumentUrl } from '@/lib/api-client';
 import { Table, THead, TBody, TR, TH, TD } from '@/components/ui/table';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -242,7 +242,7 @@ function PendingTab() {
                 {driver.documents.length === 0 && <p className="text-sm text-muted-foreground">None uploaded</p>}
                 {driver.documents.map((doc) => (
                   <div key={doc.id} className="flex items-center justify-between py-1 text-sm">
-                    <a href={doc.fileUrl} target="_blank" rel="noreferrer" className="text-primary hover:underline dark:text-primary">{doc.type}</a>
+                    <a href={kycDocumentUrl(doc.fileUrl)} target="_blank" rel="noreferrer" className="text-primary hover:underline dark:text-primary">{doc.type}</a>
                     <Badge variant={doc.status === 'PENDING' ? 'warning' : doc.status === 'APPROVED' ? 'success' : 'danger'}>{doc.status}</Badge>
                   </div>
                 ))}

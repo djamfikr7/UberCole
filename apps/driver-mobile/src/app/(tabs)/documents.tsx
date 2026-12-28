@@ -8,11 +8,10 @@
  * Endpoints:
  *   GET  /api/v1/verification/my-documents → { documents, verificationComplete }
  *   GET  /api/v1/drivers/me/performance    → { performance }
- *   POST /api/v1/verification/upload       → { type, fileUrl, expiryDate? }
+ *   POST /api/v1/verification/upload       → multipart (file, type, expiryDate?)
  *
- * Note: the backend upload endpoint takes JSON with a `fileUrl` (there is no
- * binary document-upload endpoint), so the picked image's URI is submitted as
- * the file reference.
+ * F-04: the picked image bytes are uploaded as multipart/form-data and stored
+ * on the server; admins review them via authenticated /verification/files/:key.
  */
 
 import { useCallback, useState } from 'react';
@@ -75,6 +74,7 @@ const UPLOAD_TYPES = [
   'VEHICLE_REGISTRATION',
   'PROFILE_PHOTO',
   'VEHICLE_PHOTO',
+  'INTERCITY_PERMIT',
 ] as const;
 
 type UploadType = (typeof UPLOAD_TYPES)[number];
@@ -85,6 +85,7 @@ const UPLOAD_LABEL: Record<UploadType, string> = {
   VEHICLE_REGISTRATION: 'Registration',
   PROFILE_PHOTO: 'Profile photo',
   VEHICLE_PHOTO: 'Vehicle photo',
+  INTERCITY_PERMIT: 'Intercity permit',
 };
 
 type ToneColorKey = keyof AuroraPalette;
@@ -207,15 +208,17 @@ export default function DocumentsScreen() {
       expiryIso = parsed.toISOString();
     }
 
+    const filename = asset.fileName || `document.${asset.mimeType?.includes('png') ? 'png' : 'jpg'}`;
+    const form = new FormData();
+    form.append('type', uploadType);
+    form.append('file', { uri: asset.uri, name: filename, type: asset.mimeType || 'image/jpeg' } as unknown as Blob);
+    if (expiryIso !== undefined) form.append('expiryDate', expiryIso);
+
     setUploading(true);
     setUploadError(null);
     setUploadNotice(null);
     try {
-      await api.post('/api/v1/verification/upload', {
-        type: uploadType,
-        fileUrl: asset.uri,
-        ...(expiryIso !== undefined ? { expiryDate: expiryIso } : {}),
-      });
+      await api.post('/api/v1/verification/upload', form);
       setUploadNotice(`${UPLOAD_LABEL[uploadType]} submitted for review.`);
       setAsset(null);
       setExpiry('');

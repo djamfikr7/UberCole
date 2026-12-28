@@ -17,6 +17,8 @@ import {
   getTripPaymentSummary,
   getDriverPendingPayments,
   refundTrip,
+  retryPendingWalletPayment,
+  switchPendingPaymentMethod,
 } from '../services/payments.service.js';
 import { notifyUser } from '../services/notification.service.js';
 
@@ -150,6 +152,75 @@ export const paymentRoutes: FastifyPluginAsync = async (fastify: FastifyInstance
         0,
       ),
     });
+  });
+
+  // POST /payments/:tripId/retry — rider retries a PENDING wallet payment
+  // (audit 2026-12-26 T-02: completion no longer rolls back on a short wallet;
+  // the rider tops up and settles the obligation here).
+  fastify.post('/:tripId/retry', { preHandler: [authenticate] }, async (request, reply) => {
+    const { tripId } = request.params as { tripId: string };
+    const { userId, role } = (request as { user: { userId: string; role: string } }).user;
+    if (role !== 'RIDER') {
+      return reply.status(403).send({ error: 'FORBIDDEN', message: 'Only riders can retry their payment' });
+    }
+    const result = await retryPendingWalletPayment(prisma, { tripId, riderId: userId });
+    if ('error' in result) {
+      const statusMap: Record<string, number> = {
+        TRIP_NOT_FOUND: 404,
+        PAYMENT_NOT_FOUND: 404,
+        FORBIDDEN: 403,
+        TRIP_NOT_COMPLETED: 409,
+        PAYMENT_NOT_PENDING: 409,
+        ALREADY_CONFIRMED: 409,
+        INVALID_PAYMENT_METHOD: 422,
+        INSUFFICIENT_WALLET_BALANCE: 402,
+      };
+      return reply.status(statusMap[result.error] ?? 422).send({ error: result.error, message: result.message });
+    }
+    return reply.send(result);
+  });
+
+  // POST /payments/:tripId/method — rider switches a PENDING payment method
+  // WALLET→CASH (driver collects) or CASH→WALLET (charged immediately).
+  fastify.post('/:tripId/method', { preHandler: [authenticate] }, async (request, reply) => {
+    const { tripId } = request.params as { tripId: string };
+    const { userId, role } = (request as { user: { userId: string; role: string } }).user;
+    if (role !== 'RIDER') {
+      return reply.status(403).send({ error: 'FORBIDDEN', message: 'Only riders can change their payment method' });
+    }
+    const parsed = z.object({ method: z.enum(['CASH', 'WALLET']) }).safeParse(request.body ?? {});
+    if (!parsed.success) {
+      return reply.status(400).send({ error: 'VALIDATION_ERROR', details: parsed.error.flatten() });
+    }
+    const result = await switchPendingPaymentMethod(prisma, { tripId, riderId: userId, method: parsed.data.method });
+    if ('error' in result) {
+      const statusMap: Record<string, number> = {
+        TRIP_NOT_FOUND: 404,
+        PAYMENT_NOT_FOUND: 404,
+        FORBIDDEN: 403,
+        TRIP_NOT_COMPLETED: 409,
+        PAYMENT_NOT_PENDING: 409,
+        ALREADY_CONFIRMED: 409,
+        INVALID_PAYMENT_METHOD: 422,
+        INSUFFICIENT_WALLET_BALANCE: 402,
+      };
+      return reply.status(statusMap[result.error] ?? 422).send({ error: result.error, message: result.message });
+    }
+    if (result.method === 'CASH') {
+      const trip = await prisma.trip.findUnique({
+        where: { id: tripId },
+        select: { driver: { select: { userId: true } } },
+      });
+      if (trip?.driver?.userId) {
+        void notifyUser(prisma, trip.driver.userId, {
+          type: 'PAYMENT_METHOD_CHANGED',
+          title: 'Collect cash payment',
+          body: 'The rider switched to cash payment for this trip. Please collect and confirm it.',
+          data: { tripId },
+        });
+      }
+    }
+    return reply.send(result);
   });
 
   // GET /payments/:tripId — payment summary (only the trip's rider, driver, or staff)

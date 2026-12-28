@@ -16,6 +16,8 @@
 
 import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
+import * as Notifications from 'expo-notifications';
+import Constants from 'expo-constants';
 
 const REQUEST_TIMEOUT_MS = 10_000;
 const MAX_GET_RETRIES = 2;
@@ -91,23 +93,33 @@ export async function clearTokens(): Promise<void> {
 // ---------------------------------------------------------------------------
 
 const DEVICE_ID_KEY = 'ubercole_device_id';
+const EXPO_TOKEN_RE = /^Expo(?:nent)?PushToken\[.+\]$/;
 
-async function getOrCreateDeviceId(): Promise<string> {
-  const existing = await secureGet(DEVICE_ID_KEY);
-  if (existing) return existing;
-  const id = `dev-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-  await secureSet(DEVICE_ID_KEY, id);
-  return id;
+// Show incoming push banners while the app is in the foreground (M-05).
+Notifications.setNotificationHandler({
+  handleNotification: async () => ({ shouldShowAlert: true, shouldPlaySound: true, shouldSetBadge: true }),
+});
+
+async function getExpoPushToken(): Promise<string | null> {
+  if (Platform.OS === 'web') return null;
+  const { status } = await Notifications.requestPermissionsAsync();
+  if (status !== 'granted') return null;
+  const easExtra = Constants.expoConfig?.extra as { eas?: { projectId?: string } } | undefined;
+  const projectId = easExtra?.eas?.projectId;
+  const { data } = await Notifications.getExpoPushTokenAsync(projectId ? { projectId } : undefined);
+  return EXPO_TOKEN_RE.test(data) ? data : null;
 }
 
-/** Register this install's push token with the backend (G2). Never throws. */
+/** Register this install's real Expo push token with the backend (M-05). Never throws. */
 export async function registerDeviceToken(): Promise<void> {
   try {
-    const token = await getOrCreateDeviceId();
+    const token = await getExpoPushToken();
+    if (!token) return; // permission denied / web — never register a fake dev-... ID
     await apiRequest('/notifications/device-token', {
       method: 'POST',
-      body: { token, platform: Platform.OS === 'web' ? 'WEB' : Platform.OS.toUpperCase() },
+      body: { token, platform: Platform.OS === 'ios' ? 'IOS' : 'ANDROID' },
     });
+    await secureSet(DEVICE_ID_KEY, token);
   } catch {
     // Non-fatal: offline or backend down — retried on next login/restore.
   }
@@ -122,6 +134,7 @@ export async function unregisterDeviceToken(): Promise<void> {
       method: 'DELETE',
       body: { token },
     });
+    await secureDelete(DEVICE_ID_KEY);
   } catch {
     // Non-fatal.
   }

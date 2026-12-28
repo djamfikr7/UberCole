@@ -70,6 +70,11 @@
   "include": [
     "packages/**/*.ts",
     "packages/**/*.tsx",
+    // Locally generated MapLibre bundle (packages/ui, ADR-0020 Phase B). It is
+    // imported from react-native-maps-native-bridge.tsx; with `composite: true`
+    // TS6307 fires unless the file is listed here. Absent on a clean checkout —
+    // the ambient `declare module '*.bundle.js'` in maplibre-assets.d.ts covers it.
+    "packages/ui/src/*.bundle.js",
     "tests/**/*.ts",
     "tests/**/*.tsx",
     "scripts/**/*.ts",

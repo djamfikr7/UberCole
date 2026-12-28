@@ -3,7 +3,7 @@
 import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Loader2, Ban, CheckCircle2, Star } from 'lucide-react';
-import { api } from '@/lib/api-client';
+import { api, kycDocumentUrl } from '@/lib/api-client';
 import { Drawer, Modal } from '@/components/ui/overlay';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -220,7 +220,7 @@ export function DriverDetailDrawer({ driverId, onClose }: { driverId: string | n
                 <ul className="space-y-2">
                   {d.documents.map((doc) => (
                     <li key={doc.id} className="flex items-center justify-between rounded-lg border border-border px-3 py-2 text-sm dark:border-border">
-                      <a href={doc.fileUrl} target="_blank" rel="noreferrer" className="text-primary hover:underline dark:text-primary">{doc.type}</a>
+                      <a href={kycDocumentUrl(doc.fileUrl)} target="_blank" rel="noreferrer" className="text-primary hover:underline dark:text-primary">{doc.type}</a>
                       <Badge variant={doc.status === 'APPROVED' ? 'success' : doc.status === 'PENDING' ? 'warning' : 'danger'}>{doc.status}</Badge>
                     </li>
                   ))}

@@ -23,7 +23,7 @@ export const VALID_TRIP_TRANSITIONS: Record<TripStatus, readonly TripStatus[]> =
   [TripStatus.MATCHING]: [TripStatus.MATCHED, TripStatus.NO_DRIVER_FOUND, TripStatus.CANCELLED_BY_RIDER, TripStatus.CANCELLED_BY_SYSTEM],
   [TripStatus.MATCHED]: [TripStatus.DRIVER_ARRIVING, TripStatus.ARRIVED, TripStatus.CANCELLED_BY_RIDER, TripStatus.CANCELLED_BY_DRIVER, TripStatus.CANCELLED_BY_SYSTEM],
   [TripStatus.DRIVER_ARRIVING]: [TripStatus.ARRIVED, TripStatus.CANCELLED_BY_RIDER, TripStatus.CANCELLED_BY_DRIVER, TripStatus.CANCELLED_BY_SYSTEM],
-  [TripStatus.ARRIVED]: [TripStatus.IN_PROGRESS, TripStatus.CANCELLED_BY_SYSTEM],
+  [TripStatus.ARRIVED]: [TripStatus.IN_PROGRESS, TripStatus.CANCELLED_BY_RIDER, TripStatus.CANCELLED_BY_SYSTEM],
   [TripStatus.IN_PROGRESS]: [TripStatus.COMPLETED, TripStatus.CANCELLED_BY_SYSTEM],
   [TripStatus.COMPLETED]: [],
   [TripStatus.CANCELLED_BY_RIDER]: [],

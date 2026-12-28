@@ -127,8 +127,13 @@ export const negotiationRoutes: FastifyPluginAsync = async (fastify: FastifyInst
     const isRider = offer.riderId === user.userId;
     const isAdmin = ['ADMIN', 'DISPATCHER'].includes(user.role);
 
-    // Driver views: offer summary + own response only
+    // Driver views: offer summary + own response only. Default-deny (A-02):
+    // any other role (MERCHANT, unaffiliated RIDER, …) gets 403 instead of
+    // silently falling into the driver branch.
     if (!isRider && !isAdmin) {
+      if (user.role !== 'DRIVER') {
+        return reply.status(403).send({ error: 'FORBIDDEN', message: 'Insufficient permissions' });
+      }
       const driverProfileId = await resolveDriverProfileId(user.userId);
       const ownResponse = driverProfileId
         ? offer.responses.find((r) => r.driverId === driverProfileId) ?? null
@@ -141,7 +146,7 @@ export const negotiationRoutes: FastifyPluginAsync = async (fastify: FastifyInst
           vehicleType: offer.vehicleType,
           paymentMethod: offer.paymentMethod,
           offeredAmount: Number(offer.offeredAmount),
-          floorAmount: Number(offer.floorAmount),
+          // floorAmount is intentionally omitted for drivers (internal floor).
           status: offer.status,
           expiresAt: offer.expiresAt,
         },

@@ -127,7 +127,9 @@ export const foodRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
         kind: parseResult.data.kind,
         ...(parseResult.data.cityId !== undefined ? { cityId: parseResult.data.cityId } : {}),
         ...(parseResult.data.commissionRate !== undefined ? { commissionRate: parseResult.data.commissionRate } : {}),
-        status: 'ACTIVE', // single-city pilot: auto-active; admin approval in V3
+        // Merchants start PENDING until an admin approves them (audit
+        // 2026-12-26 V-01: auto-ACTIVE bypassed KYC and exposed unvetted stores).
+        status: 'PENDING',
       },
     });
     return reply.status(201).send({ merchant });
@@ -135,6 +137,9 @@ export const foodRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
 
   // GET /merchants — active list (optional kind filter: RESTAURANT | GROCERY)
   fastify.get('/merchants', { preHandler: [authenticate] }, async (request, reply) => {
+    if (!(await requireFlag())) {
+      return reply.status(403).send({ error: 'FEATURE_DISABLED', message: 'Food delivery is not enabled' });
+    }
     const query = request.query as { kind?: string };
     const merchants = await prisma.merchant.findMany({
       where: {
@@ -368,14 +373,27 @@ export const foodRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       const today = new Date();
       const slotDate = new Date(today);
       slotDate.setDate(today.getDate() + ((slot.day - today.getDay() + 7) % 7));
+      slotDate.setHours(0, 0, 0, 0);
       const start = new Date(slotDate);
       start.setMinutes(slot.startMin, 0, 0);
       const end = new Date(slotDate);
       end.setMinutes(slot.endMin, 0, 0);
+      // A window that already ended today rolls to next week's occurrence
+      // instead of returning a past pickup window (audit 2026-12-26 V-02).
+      if (end.getTime() <= today.getTime()) {
+        start.setDate(start.getDate() + 7);
+        end.setDate(end.getDate() + 7);
+      }
       pickupWindow = { start: start.toISOString(), end: end.toISOString() };
-      // Capacity: orders already booked into this slot this week
+      // Capacity is scoped to this exact pickup window (date + slot), not the
+      // lifetime order count of the slot (audit 2026-12-26 V-02).
       const booked = await prisma.merchantOrder.count({
-        where: { merchantId: merchant.id, slotId: slot.id, status: { not: 'CANCELLED' } },
+        where: {
+          merchantId: merchant.id,
+          slotId: slot.id,
+          status: { not: 'CANCELLED' },
+          pickupWindow: { equals: { start: pickupWindow.start, end: pickupWindow.end } },
+        },
       });
       if (booked >= slot.capacity) {
         return reply.status(409).send({ error: 'SLOT_FULL', message: 'This pickup slot is full' });
@@ -385,6 +403,8 @@ export const foodRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
     // Order + COD delivery (customer pays the courier on delivery)
     const merchantPickup = await resolveMerchantPickup();
     const { order, delivery } = await prisma.$transaction(async (tx) => {
+      // The order starts CREATED and waits for the merchant to accept it
+      // (audit 2026-12-26 V-01: auto-CONFIRMED bypassed merchant acceptance).
       const createdOrder = await tx.merchantOrder.create({
         data: {
           merchantId: merchant.id,
@@ -415,11 +435,11 @@ export const foodRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
           trackingToken: randomUUID(),
         },
       });
-      const confirmedOrder = await tx.merchantOrder.update({
+      const linkedOrder = await tx.merchantOrder.update({
         where: { id: createdOrder.id },
-        data: { deliveryId: createdDelivery.id, status: 'CONFIRMED' },
+        data: { deliveryId: createdDelivery.id },
       });
-      return { order: confirmedOrder, delivery: createdDelivery };
+      return { order: linkedOrder, delivery: createdDelivery };
     });
     return reply.status(201).send({ order, deliveryId: delivery.id, trackingToken: delivery.trackingToken });
   });
@@ -476,9 +496,8 @@ export const foodRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
   });
 
   // POST /merchants/me/orders/:id/accept — owner accepts a CREATED order → CONFIRMED.
-  // Note: rider order creation auto-confirms + links a Delivery in one
-  // transaction, so most orders are already CONFIRMED; accept covers orders
-  // still sitting in CREATED. Strict transition: anything else → 409.
+  // Orders now always start CREATED (audit 2026-12-26 V-01); the courier only
+  // sees the delivery after the owner marks it READY. Strict transition: else → 409.
   fastify.post('/merchants/me/orders/:id/accept', { preHandler: [authenticate] }, async (request, reply) => {
     const { userId } = request.user as { userId: string };
     const { id } = request.params as { id: string };

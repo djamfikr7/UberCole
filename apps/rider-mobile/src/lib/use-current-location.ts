@@ -89,8 +89,9 @@ export async function getCurrentPositionAsync(): Promise<RiderCoords | null> {
     });
     const lat = pos?.coords?.latitude;
     const lng = pos?.coords?.longitude;
+    if (typeof lat !== 'number' || typeof lng !== 'number') return null;
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
-    return { latitude: lat!, longitude: lng! };
+    return { latitude: lat, longitude: lng };
   } catch {
     return null;
   }

@@ -37,10 +37,14 @@ admin.ubercole.com {
 	@private remote_ip 10.8.0.0/24 172.16.0.0/12 127.0.0.1 ::1
 	handle @private {
 		# Same-origin API / Socket.IO proxy when NEXT_PUBLIC_API_URL is empty.
-		handle_path /api/* {
+		# NOTE: `handle`, not `handle_path` — handle_path strips the matched
+		# prefix, which rewrote /api/v1/trips to /v1/trips (404) and
+		# /socket.io/ to / (handshake failure). Backend routes live under
+		# /api/v1/* and Socket.IO's default path is /socket.io/.
+		handle /api/* {
 			reverse_proxy backend:3001
 		}
-		handle_path /socket.io/* {
+		handle /socket.io/* {
 			reverse_proxy backend:3002
 		}
 		reverse_proxy admin-web:3000
@@ -61,13 +65,14 @@ dispatch.ubercole.com {
 	@private remote_ip 10.8.0.0/24 172.16.0.0/12 127.0.0.1 ::1
 	handle @private {
 		# Same-origin API / Socket.IO proxy when NEXT_PUBLIC_API_URL is empty.
-		handle_path /api/* {
+		# `handle` (not handle_path) preserves the /api and /socket.io prefixes.
+		handle /api/* {
 			reverse_proxy backend:3001
 		}
-		handle_path /socket.io/* {
+		handle /socket.io/* {
 			reverse_proxy backend:3002
 		}
-		reverse_proxy dispatcher-web:3003
+		reverse_proxy dispatcher-web:3010
 	}
 	handle {
 		respond "Private console - connect to the UberCole VPN first." 403

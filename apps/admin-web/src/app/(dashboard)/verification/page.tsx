@@ -3,7 +3,7 @@
 import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Search, FileCheck2, ZoomIn, ZoomOut } from 'lucide-react';
-import { api } from '@/lib/api-client';
+import { api, kycDocumentUrl } from '@/lib/api-client';
 import { Table, THead, TBody, TR, TH, TD } from '@/components/ui/table';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -211,13 +211,13 @@ export default function VerificationPage() {
               <div className="flex h-full items-center justify-center overflow-auto">
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img
-                  src={viewing.fileUrl}
+                  src={kycDocumentUrl(viewing.fileUrl)}
                   alt={docTypeLabel(viewing.type)}
                   style={{ transform: `scale(${zoom})`, transition: 'transform 150ms ease-out' }}
                   className="max-h-full max-w-full object-contain"
                   onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }}
                 />
-                <a href={viewing.fileUrl} target="_blank" rel="noreferrer" className="absolute bottom-2 left-2 text-xs text-primary underline dark:text-primary">
+                <a href={kycDocumentUrl(viewing.fileUrl)} target="_blank" rel="noreferrer" className="absolute bottom-2 left-2 text-xs text-primary underline dark:text-primary">
                   Open original ↗
                 </a>
               </div>

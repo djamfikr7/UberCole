@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { api, ApiError, getValidAccessToken, registerDeviceToken, setSessionExpiredHandler, unregisterDeviceToken } from './api-client';
+import { api, ApiError, registerDeviceToken, setSessionExpiredHandler, unregisterDeviceToken } from './api-client';
 import { secureGet, secureSet, secureDelete } from './secure-storage';
 import { disconnectDriverSocket, initDriverSocket, loadPendingPayments, useDriverStore } from '../store/driver-store';
 import { getDriverSocket } from '../store/driver-socket';

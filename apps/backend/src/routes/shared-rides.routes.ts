@@ -59,7 +59,9 @@ const createTemplateSchema = z.object({
 
 const bookSchema = z.object({
   seats: z.number().int().min(1).max(8).default(1),
-  paymentMethod: z.enum(['CASH', 'WALLET']).default('CASH'),
+  // WALLET is rejected until seat bookings actually debit the wallet
+  // (audit 2026-12-26 M-01).
+  paymentMethod: z.literal('CASH').default('CASH'),
   pickupStopSeq: z.number().int().optional(),
   dropoffStopSeq: z.number().int().optional(),
 });
@@ -453,6 +455,9 @@ export const sharedRidesRoutes: FastifyPluginAsync = async (fastify: FastifyInst
   });
 
   // DELETE /shared-rides/departures/:id/bookings/:bid — rider cancels
+  // CAS on booking status, atomic seat decrement with non-negative guard, and
+  // ride status recomputed only while the ride is still bookable (audit
+  // 2026-12-26 V-06: the old update resurrected COMPLETED/CANCELLED rides).
   fastify.delete('/shared-rides/departures/:id/bookings/:bid', { preHandler: [authenticate] }, async (request, reply) => {
     const { userId } = request.user as { userId: string };
     const { id, bid } = request.params as { id: string; bid: string };
@@ -463,17 +468,45 @@ export const sharedRidesRoutes: FastifyPluginAsync = async (fastify: FastifyInst
     if (booking.status === 'CANCELLED') {
       return reply.status(409).send({ error: 'ALREADY_CANCELLED', message: 'Already cancelled' });
     }
-    await prisma.$transaction([
-      prisma.seatBooking.update({ where: { id: bid }, data: { status: 'CANCELLED' } }),
-      prisma.sharedRide.update({
-        where: { id },
-        data: { bookedSeats: { decrement: booking.seats }, status: 'PUBLISHED' },
-      }),
-    ]);
+    if (booking.status === 'COMPLETED') {
+      return reply.status(409).send({ error: 'ALREADY_COMPLETED', message: 'Completed bookings cannot be cancelled' });
+    }
+    try {
+      await prisma.$transaction(async (tx) => {
+        const claimed = await tx.seatBooking.updateMany({
+          where: { id: bid, rideId: id, riderId: userId, status: { in: ['CONFIRMED', 'PENDING_PAYMENT'] } },
+          data: { status: 'CANCELLED' },
+        });
+        if (claimed.count !== 1) {
+          throw new ConflictError('Booking cannot be cancelled', 'CANNOT_CANCEL');
+        }
+        // Release seats only while the departure is still open for booking;
+        // never touch a DEPARTED/COMPLETED/CANCELLED ride.
+        const decremented = await tx.sharedRide.updateMany({
+          where: { id, status: { in: ['PUBLISHED', 'FULL'] }, bookedSeats: { gte: booking.seats } },
+          data: { bookedSeats: { decrement: booking.seats } },
+        });
+        if (decremented.count === 1) {
+          const fresh = await tx.sharedRide.findUniqueOrThrow({
+            where: { id },
+            select: { status: true, bookedSeats: true, totalSeats: true },
+          });
+          if (fresh.status === 'FULL' && fresh.bookedSeats < fresh.totalSeats) {
+            await tx.sharedRide.update({ where: { id }, data: { status: 'PUBLISHED' } });
+          }
+        }
+      });
+    } catch (err) {
+      if (err instanceof ConflictError) {
+        return reply.status(err.statusCode).send({ error: err.code, message: err.message });
+      }
+      throw err;
+    }
     return reply.send({ cancelled: true });
   });
 
-  // GET /shared-rides/departures/:id/bookings — driver views bookings
+  // GET /shared-rides/departures/:id/bookings — driver/staff view all bookings;
+  // a rider may only read their own booking on the departure (audit 2026-12-26 V-06 IDOR).
   fastify.get('/shared-rides/departures/:id/bookings', { preHandler: [authenticate] }, async (request, reply) => {
     const { userId, role } = request.user as { userId: string; role: string };
     const { id } = request.params as { id: string };
@@ -481,14 +514,19 @@ export const sharedRidesRoutes: FastifyPluginAsync = async (fastify: FastifyInst
     if (!ride) {
       return reply.status(404).send({ error: 'NOT_FOUND', message: 'Departure not found' });
     }
+    const isStaff = role === 'ADMIN' || role === 'DISPATCHER';
+    let isOwnerDriver = false;
     if (role === 'DRIVER') {
       const driverProfileId = await resolveDriverProfileId(userId);
-      if (ride.driverId !== driverProfileId) {
-        return reply.status(403).send({ error: 'FORBIDDEN', message: 'Not your departure' });
-      }
+      isOwnerDriver = ride.driverId === driverProfileId;
+    }
+    if (!isStaff && !isOwnerDriver && role !== 'RIDER') {
+      return reply.status(403).send({ error: 'FORBIDDEN', message: 'Not allowed to view these bookings' });
     }
     const bookings = await prisma.seatBooking.findMany({
-      where: { rideId: id, status: { not: 'CANCELLED' } },
+      where: isStaff || isOwnerDriver
+        ? { rideId: id, status: { not: 'CANCELLED' } }
+        : { rideId: id, riderId: userId, status: { not: 'CANCELLED' } },
       include: { ride: { select: { pricePerSeat: true } } },
     });
     return reply.send({ bookings });
@@ -533,6 +571,29 @@ export const sharedRidesRoutes: FastifyPluginAsync = async (fastify: FastifyInst
     },
   );
 
+  // POST .../bookings/confirm-cash-all — driver confirms all cash bookings at once
+  fastify.post(
+    '/shared-rides/departures/:id/confirm-cash-all',
+    { preHandler: [authenticate] },
+    async (request, reply) => {
+      const { userId, role } = request.user as { userId: string; role: string };
+      const { id } = request.params as { id: string };
+      if (role !== 'DRIVER') {
+        return reply.status(403).send({ error: 'FORBIDDEN', message: 'Drivers confirm cash' });
+      }
+      const ride = await prisma.sharedRide.findUnique({ where: { id } });
+      const driverProfileId = await resolveDriverProfileId(userId);
+      if (!ride || ride.driverId !== driverProfileId) {
+        return reply.status(403).send({ error: 'FORBIDDEN', message: 'Not your departure' });
+      }
+      const updated = await prisma.seatBooking.updateMany({
+        where: { rideId: id, paymentMethod: 'CASH', status: 'CONFIRMED', cashCollectedByDriver: false },
+        data: { cashCollectedByDriver: true, status: 'COMPLETED' },
+      });
+      return reply.send({ confirmed: updated.count });
+    },
+  );
+
   // POST /shared-rides/departures/:id/start | /complete — driver lifecycle
   fastify.post('/shared-rides/departures/:id/start', { preHandler: [authenticate] }, async (request, reply) => {
     const { userId, role } = request.user as { userId: string; role: string };
@@ -548,10 +609,14 @@ export const sharedRidesRoutes: FastifyPluginAsync = async (fastify: FastifyInst
     if (!['PUBLISHED', 'FULL'].includes(ride.status)) {
       return reply.status(409).send({ error: 'CANNOT_START', message: `Ride is ${ride.status}` });
     }
-    const updated = await prisma.sharedRide.update({
-      where: { id },
+    const claimed = await prisma.sharedRide.updateMany({
+      where: { id, status: { in: ['PUBLISHED', 'FULL'] } },
       data: { status: 'DEPARTED', departedAt: new Date() },
     });
+    if (claimed.count === 0) {
+      return reply.status(409).send({ error: 'CANNOT_START', message: 'Ride state changed concurrently' });
+    }
+    const updated = await prisma.sharedRide.findUniqueOrThrow({ where: { id } });
     return reply.send({ ride: updated });
   });
 
@@ -566,10 +631,18 @@ export const sharedRidesRoutes: FastifyPluginAsync = async (fastify: FastifyInst
     if (!ride || ride.driverId !== driverProfileId) {
       return reply.status(403).send({ error: 'FORBIDDEN', message: 'Not your departure' });
     }
-    const updated = await prisma.sharedRide.update({
-      where: { id },
+    // Only a DEPARTED ride can be completed; already COMPLETED is idempotent.
+    if (ride.status === 'COMPLETED') {
+      return reply.send({ ride });
+    }
+    const claimed = await prisma.sharedRide.updateMany({
+      where: { id, status: 'DEPARTED' },
       data: { status: 'COMPLETED', completedAt: new Date() },
     });
+    if (claimed.count === 0) {
+      return reply.status(409).send({ error: 'CANNOT_COMPLETE', message: `Ride is ${ride.status}; start the departure first` });
+    }
+    const updated = await prisma.sharedRide.findUniqueOrThrow({ where: { id } });
     return reply.send({ ride: updated });
   });
 };

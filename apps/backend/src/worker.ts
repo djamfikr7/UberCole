@@ -24,6 +24,7 @@ import { startStaleStateWorker } from './workers/stale-state.worker.js';
 import { processExpiredSuspensions } from './services/driver-suspension.service.js';
 import { startDriverGeoReconciler } from './services/driver-geo.service.js';
 import { attachRedisAdapter } from './realtime/socket-adapter.js';
+import { bindRealtimeServices } from './realtime/socket.handlers.js';
 import { logger } from './utils/logger.js';
 
 const REDIS_URL = process.env.REDIS_URL || 'redis://localhost:6379';
@@ -48,6 +49,11 @@ async function main() {
       'SOCKET_REDIS_ADAPTER is not true: realtime emits from this worker will not reach clients. Set it on both processes, or keep WORKERS_INLINE=true.',
     );
   }
+
+  // RT-02: bind the module-level handles used by every emit helper
+  // (emitTripStatus / emitDriverStatus / emitMatchFound / emitTripReassigned).
+  // Without this, all emits from this process were silent no-ops.
+  bindRealtimeServices(io, prisma);
 
   startMatchingWorker(io, prisma, redis);
   logger.info('🧠 Matching worker started');

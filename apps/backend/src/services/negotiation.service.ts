@@ -31,6 +31,26 @@ export const NEGOTIATION_SEARCH_RADII_KM = [5, 10, 20];
 /** Redis pub/sub channel carrying negotiation events → Socket.IO bridge. */
 export const NEGOTIATION_EVENTS_CHANNEL = 'negotiation:events';
 
+/**
+ * Redis set of driver userIds that received the fan-out for an offer
+ * (RT-01). The fan-out job records them so `expireOffer` / `withdrawOffer`
+ * can notify exactly those drivers instead of broadcasting to every driver
+ * or (as before) emitting `negotiation:expired` to the rider's room only.
+ */
+export function offerTargetsKey(offerId: string): string {
+  return `negotiation:offer:targets:${offerId}`;
+}
+
+/** Best-effort list of driver userIds that were offered this fare. */
+async function collectOfferTargets(redis: Redis, offerId: string): Promise<string[]> {
+  try {
+    const members = await redis.smembers(offerTargetsKey(offerId));
+    return Array.isArray(members) ? members : [];
+  } catch {
+    return [];
+  }
+}
+
 // ─── Types ──────────────────────────────────────────────────
 
 export interface NegotiationOfferInput {
@@ -349,7 +369,13 @@ export async function withdrawOffer(
     }),
   ]);
 
-  await publishEvent(redis, { type: 'withdrawn', offerId, riderId });
+  const driverUserIds = await collectOfferTargets(redis, offerId);
+  await publishEvent(redis, { type: 'withdrawn', offerId, riderId, driverUserIds });
+  try {
+    await redis.del(offerTargetsKey(offerId));
+  } catch {
+    /* best-effort cleanup (key also carries a TTL) */
+  }
 }
 
 /**
@@ -380,7 +406,13 @@ export async function expireOffer(
 
   const expired = result[0].count > 0;
   if (expired) {
-    await publishEvent(redis, { type: 'expired', offerId, riderId: offer.riderId });
+    const driverUserIds = await collectOfferTargets(redis, offerId);
+    await publishEvent(redis, { type: 'expired', offerId, riderId: offer.riderId, driverUserIds });
+    try {
+      await redis.del(offerTargetsKey(offerId));
+    } catch {
+      /* best-effort cleanup (key also carries a TTL) */
+    }
   }
   return expired;
 }
@@ -425,8 +457,8 @@ function assertOfferOpen(status: string, expiresAt: Date): void {
 type NegotiationEvent =
   | { type: 'response'; offerId: string; riderId: string; response: { id: string; driverId: string; type: string; amount: number } }
   | { type: 'accepted'; offerId: string; tripId: string; riderId: string; driverUserId: string; agreedAmount: number }
-  | { type: 'expired'; offerId: string; riderId: string }
-  | { type: 'withdrawn'; offerId: string; riderId: string };
+  | { type: 'expired'; offerId: string; riderId: string; driverUserIds?: string[] }
+  | { type: 'withdrawn'; offerId: string; riderId: string; driverUserIds?: string[] };
 
 async function publishEvent(redis: Redis, event: NegotiationEvent): Promise<void> {
   await redis.publish(NEGOTIATION_EVENTS_CHANNEL, JSON.stringify(event));

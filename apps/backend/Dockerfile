@@ -61,5 +61,15 @@ EXPOSE 3001 3002
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD wget --no-verbose --tries=1 --spider http://127.0.0.1:3001/health/live || exit 1
 
-# Apply migrations then start (ensures schema is up-to-date on boot)
-CMD ["sh", "-c", "npx prisma migrate deploy && node dist/index.js"]
+# Start the API only.
+#
+# T-04 (audit 2026-12-26): migrations are deliberately NOT run from this CMD.
+# The state-flow migration raises on legacy duplicate rows, so boot-time
+# `prisma migrate deploy` turned a data problem into a crash loop (and could
+# roll schema changes under a running API with no operator watching).
+# Deploy order instead:
+#   1. npm run predeploy:reconcile            (dry run, from apps/backend)
+#   2. npm run predeploy:reconcile:apply      (fix duplicate rows)
+#   3. docker compose -f infrastructure/docker-compose.prod.yml run --rm migrate
+#   4. docker compose -f infrastructure/docker-compose.prod.yml up -d backend
+CMD ["node", "dist/index.js"]

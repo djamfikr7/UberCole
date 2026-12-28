@@ -5,7 +5,7 @@
  * flows through `notifyUser()`, which:
  *   1. Persists an in-app Notification row (Prisma)
  *   2. Pushes a realtime `notification:new` event via Socket.IO (room `user:{userId}`)
- *   3. Fans-out to external delivery channels (FCM push, SMS via Twilio, email via SMTP or SES)
+ *   3. Fans-out to external delivery channels (Expo Push, SMS via Twilio, email via SMTP or SES)
  *      — each channel records SKIPPED in the delivery trail when its env config
  *        is absent, so the system works fully in local dev with zero external
  *        dependencies and never claims an unsent delivery.
@@ -174,7 +174,7 @@ async function deliverChannels(
 
   const ctx: ChannelCtx = { userId, notificationId, payload, prisma };
 
-  // ── Push (FCM) ────────────────────────────────────────────────
+  // ── Push (Expo Push API) ──────────────────────────────────────
   if (prefs.pushEnabled && (await flagOf('push_notifications'))) {
     await deliverPush(ctx);
   }
@@ -196,13 +196,76 @@ async function deliverChannels(
 }
 
 /**
- * FCM Push Notification (G2 adapter).
- * Required env: FCM_SERVER_KEY (legacy HTTP API — no SDK dependency).
- * When absent → SKIPPED delivery row (channel trail). When present → real
- * fire-and-forget HTTP send to fcm.googleapis.com with a 5s timeout.
+ * Expo Push Notification (M-05 / G2 adapter).
+ *
+ * The mobile apps register real Expo push tokens via expo-notifications
+ * (`getExpoPushTokenAsync`) — never local `dev-...` placeholders. Delivery uses
+ * the Expo Push API (`https://exp.host/--/api/v2/push/send`) with:
+ *   - batch send (<=100 tickets per request),
+ *   - optional `EXPO_ACCESS_TOKEN` Bearer auth for hardened Expo projects,
+ *   - ticket-level `DeviceNotRegistered` pruning,
+ *   - receipt-level `DeviceNotRegistered` pruning on the next send.
+ *
+ * Invalid/legacy tokens are deleted from DeviceToken so dead tokens are never
+ * retried for 90 days. No external SDK dependency; absence of valid tokens
+ * produces no delivery trail row (same semantics as other channels).
  */
+const EXPO_PUSH_URL = 'https://exp.host/--/api/v2/push/send';
+const EXPO_RECEIPTS_URL = 'https://exp.host/--/api/v2/push/getReceipts';
+const EXPO_TOKEN_RE = /^Expo(?:nent)?PushToken\[.+\]$/;
+const EXPO_BATCH_SIZE = 100;
+// token -> receiptId from the last send, checked on the next send for
+// DeviceNotRegistered receipts (Expo receipts become available shortly after).
+const pendingExpoReceipts = new Map<string, string>();
+
+function expoHeaders(): Record<string, string> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json', Accept: 'application/json' };
+  if (process.env.EXPO_ACCESS_TOKEN) headers.Authorization = `Bearer ${process.env.EXPO_ACCESS_TOKEN}`;
+  return headers;
+}
+
+async function deleteInvalidTokens(prisma: PrismaClient, tokens: string[]): Promise<void> {
+  if (tokens.length === 0) return;
+  try {
+    await prisma.deviceToken.deleteMany({ where: { token: { in: tokens } } });
+    for (const token of tokens) pendingExpoReceipts.delete(token);
+    logger.info({ count: tokens.length }, 'Push: pruned invalid/unregistered Expo device tokens');
+  } catch (err) {
+    logger.warn({ err, count: tokens.length }, 'Push: failed to prune invalid device tokens');
+  }
+}
+
+/** Check pending Expo push receipts and prune tokens reported as DeviceNotRegistered. */
+async function checkExpoReceipts(prisma: PrismaClient): Promise<void> {
+  if (pendingExpoReceipts.size === 0) return;
+  const entries = [...pendingExpoReceipts.entries()].slice(0, EXPO_BATCH_SIZE);
+  try {
+    const res = await fetch(EXPO_RECEIPTS_URL, {
+      method: 'POST',
+      headers: expoHeaders(),
+      body: JSON.stringify({ ids: entries.map(([, id]) => id) }),
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!res.ok) return;
+    const json = await res.json() as { data?: Record<string, { status?: string; details?: { error?: string } }> };
+    const invalid: string[] = [];
+    for (const [token, receiptId] of entries) {
+      const receipt = json.data?.[receiptId];
+      pendingExpoReceipts.delete(token);
+      if (receipt?.status === 'error' && receipt.details?.error === 'DeviceNotRegistered') {
+        invalid.push(token);
+      }
+    }
+    await deleteInvalidTokens(prisma, invalid);
+  } catch {
+    // Receipt checks are best-effort; drop tried entries so they don't pile up.
+    for (const [token] of entries) pendingExpoReceipts.delete(token);
+  }
+}
+
 async function deliverPush(ctx: ChannelCtx): Promise<void> {
-  const serverKey = process.env.FCM_SERVER_KEY;
+  await checkExpoReceipts(ctx.prisma);
+
   const tokens = await ctx.prisma.deviceToken.findMany({
     where: { userId: ctx.userId, lastUsedAt: { gte: new Date(Date.now() - 90 * 24 * 3600e3) } },
     select: { token: true },
@@ -211,42 +274,72 @@ async function deliverPush(ctx: ChannelCtx): Promise<void> {
     logger.debug({ userId: ctx.userId }, 'Push: no registered device tokens — skipping');
     return; // nothing to deliver — no trail row for an empty audience
   }
-  if (!serverKey) {
-    await recordDelivery(ctx, 'PUSH', 'SKIPPED', 'FCM_SERVER_KEY not set');
+
+  const valid = tokens.map((t) => t.token).filter((t) => EXPO_TOKEN_RE.test(t));
+  const invalid = tokens.map((t) => t.token).filter((t) => !EXPO_TOKEN_RE.test(t));
+  // Purge legacy `dev-...` IDs so they are never retried again.
+  await deleteInvalidTokens(ctx.prisma, invalid);
+  if (valid.length === 0) {
+    logger.debug({ userId: ctx.userId, purged: invalid.length }, 'Push: no valid Expo push tokens — skipping');
     return;
   }
+
   const { title, body, type, data } = ctx.payload;
-  const results = await Promise.allSettled(tokens.map(({ token }) =>
-    fetch('https://fcm.googleapis.com/fcm/send', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `key=${serverKey}`,
-      },
-      body: JSON.stringify({
-        to: token,
-        notification: { title, body },
-        data: { type, ...(data ?? {}) } as Record<string, string>,
-      }),
-      signal: AbortSignal.timeout(5000),
-    }).then((res) => {
-      if (!res.ok) throw new Error(`FCM HTTP ${res.status}`);
-      return res.json() as Promise<{ success?: number; results?: Array<{ error?: string }> }>;
-    }).then((json) => {
-      if (json.success !== 1 && json.results?.[0]?.error) {
-        throw new Error(`FCM error: ${json.results[0].error}`);
+  const stringData: Record<string, string> = {};
+  for (const [k, v] of Object.entries({ type, ...(data ?? {}) })) {
+    if (v !== undefined && v !== null) stringData[k] = String(v);
+  }
+
+  let okCount = 0;
+  const errors: string[] = [];
+  for (let i = 0; i < valid.length; i += EXPO_BATCH_SIZE) {
+    const batch = valid.slice(i, i + EXPO_BATCH_SIZE);
+    try {
+      const res = await fetch(EXPO_PUSH_URL, {
+        method: 'POST',
+        headers: expoHeaders(),
+        body: JSON.stringify(batch.map((to) => ({
+          to,
+          sound: 'default',
+          title,
+          body,
+          data: stringData,
+        }))),
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!res.ok) {
+        errors.push(`Expo Push HTTP ${res.status}`);
+        continue;
       }
-    }),
-  ));
-  const okCount = results.filter((r) => r.status === 'fulfilled').length;
-  const firstError = results.find((r) => r.status === 'rejected') as PromiseRejectedResult | undefined;
+      const json = await res.json() as {
+        data?: Array<{ status?: string; id?: string; message?: string; details?: { error?: string } }>;
+      };
+      const tickets = json.data ?? [];
+      const toPrune: string[] = [];
+      tickets.forEach((ticket, idx) => {
+        const token = batch[idx];
+        if (ticket.status === 'ok') {
+          okCount++;
+          if (ticket.id && pendingExpoReceipts.size < 500) pendingExpoReceipts.set(token, ticket.id);
+        } else {
+          const code = ticket.details?.error ?? ticket.message ?? 'unknown';
+          errors.push(code);
+          if (code === 'DeviceNotRegistered') toPrune.push(token);
+        }
+      });
+      await deleteInvalidTokens(ctx.prisma, toPrune);
+    } catch (err) {
+      errors.push(String((err as Error).message ?? err));
+    }
+  }
+
   await recordDelivery(
     ctx,
     'PUSH',
     okCount > 0 ? 'SENT' : 'FAILED',
-    okCount > 0 ? undefined : String(firstError?.reason ?? 'unknown'),
+    okCount > 0 && errors.length === 0 ? undefined : errors.slice(0, 3).join('; ') || undefined,
   );
-  logger.info({ userId: ctx.userId, type: ctx.payload.type, okCount, total: tokens.length }, 'Push: FCM send finished');
+  logger.info({ userId: ctx.userId, type: ctx.payload.type, okCount, total: valid.length, purged: invalid.length }, 'Push: Expo send finished');
 }
 
 /**

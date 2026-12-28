@@ -27,8 +27,12 @@ export function mapServerTripStatus(status: string): RiderPhase | null {
   switch (status) {
     case 'REQUESTED':
     case 'MATCHING':
-    case 'SCHEDULED':
       return 'searching';
+    // T-05: a SCHEDULED ride is a future booking, not a live search. Mapping it
+    // to 'searching' made the home screen show "finding a driver" for a ride
+    // days away. Scheduled rides are surfaced by their own upcoming card.
+    case 'SCHEDULED':
+      return null;
     case 'MATCHED':
       return 'driver_matched';
     case 'DRIVER_ARRIVING':

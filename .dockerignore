@@ -1,0 +1,40 @@
+# Docker build context exclusions (repo root context for all images).
+# Without this, `docker build .` ships node_modules, git history, Expo caches
+# and the 500+ file docs/ tree into every image build.
+
+# Dependencies / build output
+**/node_modules
+**/.next
+**/dist
+**/.expo
+**/.turbo
+**/.metro-cache
+**/.metro-file-map
+
+# VCS + CI
+.git
+.github
+.gitignore
+
+# Docs, design assets, audit trail, scratch
+docs
+design
+wiki
+splashes tempaltes
+*.md
+*.txt
+
+# Local env & secrets
+**/.env
+**/.env.*
+!**/.env.example
+
+# Local tooling
+.qoder
+.workbuddy-ai
+.vscode
+.idea
+coverage
+**/*.log
+playwright-report
+test-results

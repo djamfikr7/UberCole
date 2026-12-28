@@ -15,6 +15,7 @@
 import { Worker, Queue, Job } from 'bullmq';
 import { PrismaClient } from '@prisma/client';
 import { logger } from '../utils/logger.js';
+import { notifyUser } from '../services/notification.service.js';
 
 const REDIS_URL = process.env.REDIS_URL || 'redis://localhost:6379';
 const redisUrl = new URL(REDIS_URL);
@@ -52,6 +53,44 @@ export function nextDeparture(
     if (daysOfWeek.includes(candidate.getDay())) return candidate;
   }
   return null;
+}
+
+/**
+ * Cancel a departure and cascade the cancellation to its live seat bookings,
+ * notifying each affected rider (audit 2026-12-26 V-06: confirmed bookings
+ * used to stay CONFIRMED on a cancelled departure).
+ */
+async function cancelDeparture(
+  prisma: PrismaClient,
+  rideId: string,
+  reason: 'THRESHOLD_NOT_MET' | 'STALE',
+): Promise<{ cancelled: boolean; bookings: number }> {
+  const claimed = await prisma.sharedRide.updateMany({
+    where: { id: rideId, status: { in: ['PUBLISHED', 'FULL', 'GATHERING'] } },
+    data: { status: 'CANCELLED', cancellationReason: reason },
+  });
+  if (claimed.count !== 1) return { cancelled: false, bookings: 0 };
+  const bookings = await prisma.seatBooking.findMany({
+    where: { rideId, status: { in: ['CONFIRMED', 'PENDING_PAYMENT'] } },
+    select: { id: true, riderId: true },
+  });
+  if (bookings.length > 0) {
+    await prisma.seatBooking.updateMany({
+      where: { id: { in: bookings.map((b) => b.id) }, status: { in: ['CONFIRMED', 'PENDING_PAYMENT'] } },
+      data: { status: 'CANCELLED' },
+    });
+    for (const b of bookings) {
+      void notifyUser(prisma, b.riderId, {
+        type: 'TRIP_CANCELLED',
+        title: 'Departure cancelled',
+        body: reason === 'THRESHOLD_NOT_MET'
+          ? 'Your shared ride was cancelled because the minimum number of seats was not reached.'
+          : 'Your shared ride departure was cancelled.',
+        data: { rideId, reason },
+      });
+    }
+  }
+  return { cancelled: true, bookings: bookings.length };
 }
 
 export function startSharedRidesWorker(prisma: PrismaClient) {
@@ -126,6 +165,7 @@ export function startSharedRidesWorker(prisma: PrismaClient) {
       });
       let thresholdMet = 0;
       let cancelled = 0;
+      let bookingsCancelled = 0;
       for (const ride of soonRides) {
         if (ride.bookedSeats >= ride.minSeatsToDepart) {
           if (!ride.thresholdMet) {
@@ -136,23 +176,28 @@ export function startSharedRidesWorker(prisma: PrismaClient) {
             thresholdMet++;
           }
         } else if (ride.mode !== 'GATHERING') {
-          await prisma.sharedRide.update({
-            where: { id: ride.id },
-            data: { status: 'CANCELLED', cancellationReason: 'THRESHOLD_NOT_MET' },
-          });
-          cancelled++;
+          const outcome = await cancelDeparture(prisma, ride.id, 'THRESHOLD_NOT_MET');
+          if (outcome.cancelled) cancelled++;
+          bookingsCancelled += outcome.bookings;
         }
       }
 
       // ─── 3. Cleanup stale rides (departure passed, never departed) ───
-      const stale = await prisma.sharedRide.updateMany({
-        where: { status: 'PUBLISHED', departureAt: { lt: now } },
-        data: { status: 'CANCELLED', cancellationReason: 'STALE' },
+      // FULL departures are included: they used to linger FULL forever.
+      const staleRides = await prisma.sharedRide.findMany({
+        where: { status: { in: ['PUBLISHED', 'FULL'] }, departureAt: { lt: now } },
+        select: { id: true },
       });
+      let staleCount = 0;
+      for (const ride of staleRides) {
+        const outcome = await cancelDeparture(prisma, ride.id, 'STALE');
+        if (outcome.cancelled) staleCount++;
+        bookingsCancelled += outcome.bookings;
+      }
 
-      if (created > 0 || thresholdMet > 0 || cancelled > 0 || stale.count > 0) {
+      if (created > 0 || thresholdMet > 0 || cancelled > 0 || staleCount > 0 || bookingsCancelled > 0) {
         logger.info(
-          { created, thresholdMet, cancelled, stale: stale.count },
+          { created, thresholdMet, cancelled, stale: staleCount, bookingsCancelled },
           'SharedRides: tick processed',
         );
       }

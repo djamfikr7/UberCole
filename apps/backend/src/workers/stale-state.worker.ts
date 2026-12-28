@@ -92,17 +92,28 @@ export async function reapStaleState(
   }
   const deliveryCandidates = await prisma.delivery.findMany({
     where: { status: { in: ['REQUESTED', 'ASSIGNED'] }, createdAt: { lt: new Date(now.getTime() - STALE_ACTIVE_AFTER_MS) } },
-    select: { id: true, status: true, createdAt: true },
+    select: { id: true, status: true, createdAt: true, merchantOrderId: true },
   });
-  const staleDeliveryIds = deliveryCandidates
-    .filter((d) => isStaleDelivery(d, now.getTime()))
-    .map((d) => d.id);
-  const deliveries = staleDeliveryIds.length > 0
-    ? (await prisma.delivery.updateMany({
-        where: { id: { in: staleDeliveryIds } },
+  const staleDeliveries = deliveryCandidates.filter((d) => isStaleDelivery(d, now.getTime()));
+  let deliveries = 0;
+  if (staleDeliveries.length > 0) {
+    const cancelled = await prisma.delivery.updateMany({
+      where: { id: { in: staleDeliveries.map((d) => d.id) }, status: { in: ['REQUESTED', 'ASSIGNED'] } },
+      data: { status: 'CANCELLED' },
+    });
+    deliveries = cancelled.count;
+    // Keep merchant orders in sync with their cancelled delivery so they do
+    // not linger open forever (audit 2026-12-26 V-04).
+    const orderIds = staleDeliveries
+      .map((d) => d.merchantOrderId)
+      .filter((v): v is string => typeof v === 'string');
+    if (orderIds.length > 0) {
+      await prisma.merchantOrder.updateMany({
+        where: { id: { in: orderIds }, status: { in: ['CREATED', 'CONFIRMED', 'READY'] } },
         data: { status: 'CANCELLED' },
-      })).count
-    : 0;
+      });
+    }
+  }
   // Free fleet vehicles stuck IN_USE without an active ride.
   const fleet = (await prisma.fleetVehicle.updateMany({
     where: { status: 'IN_USE', rides: { none: { status: 'ACTIVE' } } },

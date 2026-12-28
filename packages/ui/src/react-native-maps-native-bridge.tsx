@@ -26,9 +26,12 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { StyleSheet, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import type { MapCameraHandle, MapCoordinate, MapEdgePadding, MapRegion } from './maps/types';
+// Bundled locally so the phone WebView never depends on an external CDN to boot MapLibre.
+import maplibreJs from './maplibre-gl.bundle.js';
+import maplibreCss from './maplibre-gl.bundle.css';
 
 // ---------------------------------------------------------------------------
 // Shared types (mirror react-native-maps API surface)
@@ -55,8 +58,10 @@ export interface LatLng {
 
 const OPENFREEMAP_LIGHT = 'https://tiles.openfreemap.org/styles/liberty';
 
-const DEFAULT_CENTER: [number, number] = [3.0588, 36.7538]; // [lng, lat] Algiers
-const DEFAULT_ZOOM = 12;
+// No fabricated GPS fallback: when no region/GPS exists the map stays neutral
+// until a real position arrives from the device or a trip/destination is set.
+const NEUTRAL_CENTER: [number, number] = [0, 0];
+const DEFAULT_ZOOM = 2;
 const CAMERA_PADDING = 60;
 
 // ---------------------------------------------------------------------------
@@ -66,21 +71,32 @@ const CAMERA_PADDING = 60;
 function buildMapHTML(params: {
   center: [number, number];
   zoom: number;
+  hasInitialCamera: boolean;
   showUserLocation: boolean;
   showLocationButton: boolean;
 }): string {
-  const { center, zoom, showUserLocation, showLocationButton } = params;
+  const { center, zoom, hasInitialCamera, showUserLocation, showLocationButton } = params;
 
   return `<!DOCTYPE html>
 <html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="initial-scale=1,maximum-scale=1,user-scalable=no">
-<link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.5.0/dist/maplibre-gl.css" integrity="sha384-MinO0mNliZ3vwppuPOUnGa+iq619pfMhLVUXfC4LHwSCvF9H+6P/KO4Q7qBOYV5V" crossorigin="anonymous">
-<script src="https://unpkg.com/maplibre-gl@4.5.0/dist/maplibre-gl.js" integrity="sha384-VAUQoNQSIRJQgxN5+SFjefCzUAXrKVRJuBtHVvssDjBVDW43OqELuDB2JZDNfx6Z" crossorigin="anonymous"></script>
+<style>
+${maplibreCss}
+</style>
 <style>
 *{margin:0;padding:0;box-sizing:border-box}
 html,body,#map{width:100%;height:100%;overflow:hidden}
+.maplibregl-map{overflow:hidden;-webkit-tap-highlight-color:rgba(0,0,0,0)}
+.maplibregl-canvas-container{position:absolute;width:100%;height:100%}
+.maplibregl-canvas{position:absolute;width:100%;height:100%}
+.maplibregl-marker{position:absolute;top:0;left:0;will-change:transform;opacity:1;transition:opacity .2s}
+.maplibregl-marker svg{display:block}
+.maplibregl-ctrl{margin:10px}
+.maplibregl-ctrl-bottom-right{position:absolute;bottom:0;right:0}
+.maplibregl-ctrl-attrib{background:rgba(255,255,255,.6);font-size:10px;line-height:14px;padding:0 5px;border-radius:4px 0 0 0}
+.maplibregl-ctrl-attrib a{color:rgba(0,0,0,.75);text-decoration:none}
 .loc-btn{position:absolute;right:12px;top:12px;width:44px;height:44px;background:#fff;border:none;border-radius:22px;box-shadow:0 2px 8px rgba(0,0,0,.25);font-size:22px;display:flex;align-items:center;justify-content:center;z-index:10;cursor:pointer}
 .loc-btn:active{background:#f0f0f0}
 a[href]{pointer-events:none;cursor:default;text-decoration:none}
@@ -88,9 +104,13 @@ a[href]{pointer-events:none;cursor:default;text-decoration:none}
 .mk-pin{width:30px;height:40px}
 .mk-label{position:absolute;bottom:-18px;left:50%;transform:translateX(-50%);white-space:nowrap;font-size:11px;font-weight:600;color:#333;background:rgba(255,255,255,.9);padding:1px 6px;border-radius:3px;box-shadow:0 1px 3px rgba(0,0,0,.15)}
 </style>
+<script>
+${maplibreJs}
+</script>
 </head>
 <body>
 <div id="map"></div>
+<div id="needGps" style="display:${hasInitialCamera ? 'none' : 'flex'};position:absolute;inset:0;align-items:center;justify-content:center;background:#eef1f4;color:#5b6670;font:600 13px sans-serif;z-index:8;pointer-events:none">Waiting for GPS location</div>
 ${showLocationButton ? '<button class="loc-btn" id="locBtn" title="My Location">\u{1F4CD}</button>' : ''}
 <script>
 var map=null;
@@ -98,6 +118,16 @@ var markers=[];
 var userDot=null;
 var userAcc=null;
 var suppressMove=false;
+var mapLoaded=false;
+var fallbackStyleUsed=false;
+
+// Raster fallback used when the OpenFreeMap vector style cannot be reached
+// (blocked/slow tile host): plain OSM tiles keep streets rendering.
+var FALLBACK_RASTER_STYLE={
+  version:8,
+  sources:{osm:{type:'raster',tiles:['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],tileSize:256,attribution:'© OpenStreetMap contributors'}},
+  layers:[{id:'osm',type:'raster',source:'osm'}]
+};
 
 function sendMsg(t,d){try{window.ReactNativeWebView.postMessage(JSON.stringify({type:t,data:d||{}}))}catch(e){}}
 
@@ -105,14 +135,36 @@ function makePin(color){
   return '<svg class="mk-pin" viewBox="0 0 30 40"><path d="M15 0C6.7 0 0 6.7 0 15c0 10 15 25 15 25s15-15 15-25C30 6.7 23.3 0 15 0z" fill="'+color+'"/><circle cx="15" cy="14" r="6" fill="#fff" fill-opacity=".85"/></svg>';
 }
 
+function hideGpsGate(){
+  var g=document.getElementById('needGps');
+  if(g){g.style.display='none';}
+}
+
 function initMap(cfg){
-  map=new maplibregl.Map({
-    container:'map',
-    style:'${OPENFREEMAP_LIGHT}',
-    center:cfg.center,
-    zoom:cfg.zoom,
-    attributionControl:{compact:true}
-  });
+  try{
+    map=new maplibregl.Map({
+      container:'map',
+      style:'${OPENFREEMAP_LIGHT}',
+      center:cfg.center,
+      zoom:cfg.zoom,
+      attributionControl:{compact:true}
+    });
+  }catch(e){
+    sendMsg('onMapError',{stage:'create',message:String((e&&e.message)||e)});
+    return;
+  }
+
+  // If the vector style never loads (tile host unreachable), swap in the
+  // raster OSM style so the map still renders streets instead of a blank frame.
+  setTimeout(function(){
+    if(mapLoaded||fallbackStyleUsed||!map)return;
+    fallbackStyleUsed=true;
+    try{
+      map.setStyle(FALLBACK_RASTER_STYLE);
+    }catch(e){
+      sendMsg('onMapError',{stage:'fallback-style',message:String((e&&e.message)||e)});
+    }
+  },9000);
 
   map.on('click',function(e){
     sendMsg('onPress',{latitude:e.lngLat.lat,longitude:e.lngLat.lng});
@@ -135,10 +187,16 @@ function initMap(cfg){
     }
   });
 
-  map.on('load',function(){ setTimeout(function(){ sendMsg('onMapLoaded',{}); },100); });
+  map.on('load',function(){
+    if(mapLoaded)return;
+    mapLoaded=true;
+    if(${hasInitialCamera}){hideGpsGate();}
+    setTimeout(function(){ sendMsg('onMapLoaded',{}); },100);
+  });
 
   if(${showUserLocation} && navigator.geolocation){
     navigator.geolocation.watchPosition(function(pos){
+      hideGpsGate();
       sendMsg('onUserLocation',{latitude:pos.coords.latitude,longitude:pos.coords.longitude});
     },function(){},{enableHighAccuracy:true,maximumAge:5000,timeout:15000});
   }
@@ -152,6 +210,7 @@ function initMap(cfg){
 }
 
 function setMarkers(list){
+  if(!map)return;
   markers.forEach(function(m){m.remove()});
   markers=[];
   list.forEach(function(mk){
@@ -178,6 +237,7 @@ function setMarkers(list){
 
 var polylineCount=0;
 function setPolylines(list){
+  if(!map)return;
   // Remove stale layers/sources from previous render (when list shrinks)
   for(var j=list.length;j<polylineCount;j++){
     var oldSid='pl-s-'+j;var oldLid='pl-l-'+j;
@@ -223,6 +283,7 @@ window.__rnMapUpdate=function(json){
         setTimeout(function(){suppressMove=false},500);
       }
       if(d.userLocation!==undefined){setUserDot(d.userLocation);}
+      if(d.region&&map){hideGpsGate();}
       if(d.markers){console.log('[MapBridge] setMarkers count='+d.markers.length);setMarkers(d.markers);}
       if(d.polylines){
         console.log('[MapBridge] setPolylines count='+d.polylines.length+' mapReady='+(map!==null));
@@ -238,6 +299,7 @@ window.__rnMapCmd=function(json){
   try{
     var msg=JSON.parse(json);
     if(!map)return;
+    hideGpsGate();
     var d=msg.data||{};
     if(msg.type==='animateToRegion'){
       var r=d.region;
@@ -266,7 +328,14 @@ window.__rnMapCmd=function(json){
   }catch(err){console.error('[MapBridge] command error',err)}
 };
 
-initMap({center:${JSON.stringify(center)},zoom:${zoom}});
+function bootMap(){
+  if(window.maplibregl){
+    initMap({center:${JSON.stringify(center)},zoom:${zoom}});
+    return;
+  }
+  sendMsg('onMapError',{stage:'cdn',message:'Bundled MapLibre failed to initialize'});
+}
+bootMap();
 </script>
 </body>
 </html>`;
@@ -326,6 +395,11 @@ export const MapView = React.forwardRef<MapCameraHandle, MapViewProps>(function 
   const regionChangeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [mapReady, setMapReady] = useState(false);
   const [userLocation, setUserLocation] = useState<LatLng | null>(null);
+  // Remount the WebView a bounded number of times when the map page fails to
+  // boot (CDN unreachable, render process gone) instead of leaving a blank frame.
+  const [reloadKey, setReloadKey] = useState(0);
+  const reloadCountRef = useRef(0);
+  const [mapUnavailable, setMapUnavailable] = useState(false);
 
   // Imperative camera commands queued until the WebView map reports ready.
   const pendingCommandsRef = useRef<Array<{ type: string; data: unknown }>>([]);
@@ -377,9 +451,10 @@ export const MapView = React.forwardRef<MapCameraHandle, MapViewProps>(function 
 
   // Resolve initial camera
   const init = initialRegion ?? region;
+  const hasInitialCamera = !!init;
   const center: [number, number] = init
     ? [init.longitude, init.latitude]
-    : DEFAULT_CENTER;
+    : NEUTRAL_CENTER;
   const zoom = init
     ? Math.min(20, Math.max(1, Math.log2(360 / init.latitudeDelta)))
     : DEFAULT_ZOOM;
@@ -455,6 +530,18 @@ export const MapView = React.forwardRef<MapCameraHandle, MapViewProps>(function 
   markerHandlersRef.current = handlers;
   markerDragHandlersRef.current = dragHandlers;
 
+  // ── Map boot failure (CDN unreachable / render process gone) ───────────
+  const handleMapFailure = useCallback((reason: string) => {
+    console.warn(`[MapBridge] map load failed (${reason}); attempts=${reloadCountRef.current}`);
+    if (reloadCountRef.current < 2) {
+      reloadCountRef.current += 1;
+      setMapReady(false);
+      setReloadKey((k) => k + 1);
+    } else {
+      setMapUnavailable(true);
+    }
+  }, []);
+
   // ── Message handler (WebView → RN) ────────────────────────────────────
   const handleMessage = useCallback((event: WebViewMessageEvent) => {
     try {
@@ -507,13 +594,19 @@ export const MapView = React.forwardRef<MapCameraHandle, MapViewProps>(function 
           break;
 
         case 'onMapLoaded':
+          reloadCountRef.current = 0;
+          setMapUnavailable(false);
           setMapReady(true);
+          break;
+
+        case 'onMapError':
+          handleMapFailure(`webview:${msg.data?.stage ?? 'unknown'}`);
           break;
       }
     } catch {
       /* ignore malformed messages */
     }
-  }, []);
+  }, [handleMapFailure]);
 
   // ── Send config updates (RN → WebView) ────────────────────────────────
   useEffect(() => {
@@ -548,6 +641,7 @@ export const MapView = React.forwardRef<MapCameraHandle, MapViewProps>(function 
       buildMapHTML({
         center,
         zoom,
+        hasInitialCamera,
         showUserLocation: showsUserLocation,
         showLocationButton: showsMyLocationButton,
       }),
@@ -559,14 +653,22 @@ export const MapView = React.forwardRef<MapCameraHandle, MapViewProps>(function 
   return (
     <View style={[StyleSheet.absoluteFill, { overflow: 'hidden' }, style]}>
       <WebView
+        key={reloadKey}
         ref={webViewRef}
-        source={{ html }}
+        // MapLibre is bundled in the HTML; no external script/CDN is needed to boot.
+        source={{ html, baseUrl: 'https://tiles.openfreemap.org/' }}
         style={StyleSheet.absoluteFill}
         onMessage={handleMessage}
         onShouldStartLoadWithRequest={() => false}
+        onError={() => handleMapFailure('webview-onError')}
+        onHttpError={() => handleMapFailure('webview-onHttpError')}
+        onRenderProcessGone={() => handleMapFailure('webview-renderProcessGone')}
         javaScriptEnabled
         domStorageEnabled
         allowFileAccess
+        androidLayerType="hardware"
+        mixedContentMode="always"
+        cacheEnabled
         originWhitelist={['*']}
         mediaPlaybackRequiresUserAction={false}
         showsHorizontalScrollIndicator={false}
@@ -575,8 +677,27 @@ export const MapView = React.forwardRef<MapCameraHandle, MapViewProps>(function 
         bounces={false}
         overScrollMode="never"
       />
+      {mapUnavailable ? (
+        <View style={styles.unavailable} pointerEvents="none">
+          <Text style={styles.unavailableText}>Map unavailable — check your connection</Text>
+        </View>
+      ) : null}
     </View>
   );
+});
+
+const styles = StyleSheet.create({
+  unavailable: {
+    ...StyleSheet.absoluteFillObject,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#eef1f4',
+  },
+  unavailableText: {
+    color: '#5b6670',
+    fontSize: 13,
+    fontWeight: '600',
+  },
 });
 
 // ---------------------------------------------------------------------------
